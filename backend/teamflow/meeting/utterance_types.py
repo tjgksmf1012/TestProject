@@ -49,7 +49,10 @@ F1 을 얼마나 올렸는가" 를 말하려면 어차피 필요합니다.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol, runtime_checkable
 
 from teamflow.db import vocab
 from teamflow.db.vocab import UtteranceType
@@ -375,3 +378,150 @@ def marks_a_decision(result: Classification) -> bool:
 def is_scored(label: str | None) -> bool:
     """이 라벨이 기여도에 값을 더하는가."""
     return label is not None and label not in ZERO_SCORE
+
+
+@runtime_checkable
+class UtteranceClassifier(Protocol):
+    """발언 유형 분류기 교체용 인터페이스 (규칙 기준선 ↔ KLUE-RoBERTa)."""
+
+    def classify(self, text: str) -> Classification: ...
+
+
+@dataclass
+class KlueRobertaClassifier:
+    """파인튜닝된 KLUE-RoBERTa 분류기 로더 (`docs/08` §9주차).
+
+    GPU/PyTorch 환경에서 `scripts/train_utterance_classifier.py` 로 학습한
+    모델 디렉터리를 받아 지연 적재(lazy load)합니다. 확신 하한(`apply_floor`)을
+    동일하게 적용하며, 분류기 이름을 `klue-roberta` 로 남깁니다.
+    """
+
+    model_dir: str | Path
+    device: str | None = None
+    _tokenizer: Any = field(default=None, repr=False, init=False)
+    _model: Any = field(default=None, repr=False, init=False)
+    _id2label: dict[int, str] = field(default_factory=dict, repr=False, init=False)
+
+    def _ensure_loaded(self) -> None:
+        if self._model is not None and self._tokenizer is not None:
+            return
+        try:
+            import torch
+            from transformers import AutoModelForSequenceClassification, AutoTokenizer
+        except ImportError as exc:
+            raise ImportError(
+                "KLUE-RoBERTa 추론에는 torch 와 transformers 가 필요합니다"
+            ) from exc
+
+        if self.device is None:
+            self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        path = str(self.model_dir)
+        self._tokenizer = AutoTokenizer.from_pretrained(path)
+        self._model = AutoModelForSequenceClassification.from_pretrained(path)
+        self._model.to(self.device)
+        self._model.eval()
+        raw_map = getattr(self._model.config, "id2label", None) or {}
+        self._id2label = {int(k): str(v) for k, v in raw_map.items()}
+
+    def classify(self, text: str) -> Classification:
+        stripped = (text or "").strip()
+        if not stripped:
+            return Classification(OTHER, 1.0, "빈 발화", classifier=CLASSIFIER_MODEL)
+        self._ensure_loaded()
+        import torch
+
+        inputs = self._tokenizer(
+            stripped, return_tensors="pt", truncation=True, max_length=256
+        )
+        inputs = {k: v.to(self.device) for k, v in inputs.items()}
+        with torch.inference_mode():
+            logits = self._model(**inputs).logits[0]
+            probs = torch.softmax(logits, dim=-1)
+            best_idx = int(torch.argmax(probs).item())
+            confidence = float(probs[best_idx].item())
+        predicted = self._id2label.get(best_idx, OTHER)
+        if predicted not in LABELS:
+            predicted = OTHER
+        return apply_floor(
+            Classification(
+                predicted,
+                round(confidence, 4),
+                f"KLUE-RoBERTa 예측({confidence:.2f})",
+                classifier=CLASSIFIER_MODEL,
+            )
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class LabelMetrics:
+    label: str
+    support: int
+    precision: float
+    recall: float
+    f1: float
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationReport:
+    """발언 유형 분류기 평가 결과 (Macro F1 · 정확도 · 혼동 행렬)."""
+
+    total: int
+    accuracy: float
+    macro_f1: float
+    per_label: list[LabelMetrics]
+    confusion: dict[str, dict[str, int]]
+
+
+def evaluate_classifier(
+    samples: Sequence[tuple[str, str]],
+    classifier: Callable[[str], Classification] = classify,
+) -> EvaluationReport:
+    """`(text, gold_label)` 목록에 대해 Macro-F1 과 혼동 행렬을 계산한다."""
+    if not samples:
+        return EvaluationReport(
+            total=0, accuracy=0.0, macro_f1=0.0, per_label=[], confusion={}
+        )
+
+    confusion: dict[str, dict[str, int]] = {}
+    gold_labels: list[str] = []
+    pred_labels: list[str] = []
+    correct = 0
+
+    for text, gold in samples:
+        pred = classifier(text).label
+        gold_labels.append(gold)
+        pred_labels.append(pred)
+        if pred == gold:
+            correct += 1
+        bucket = confusion.setdefault(gold, {})
+        bucket[pred] = bucket.get(pred, 0) + 1
+
+    present = sorted(set(gold_labels))
+    pairs = list(zip(gold_labels, pred_labels, strict=True))
+    per_label: list[LabelMetrics] = []
+    for label in present:
+        tp = sum(1 for g, p in pairs if g == label and p == label)
+        fp = sum(1 for g, p in pairs if g != label and p == label)
+        fn = sum(1 for g, p in pairs if g == label and p != label)
+        support = tp + fn
+        precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+        recall = tp / support if support > 0 else 0.0
+        f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
+        per_label.append(
+            LabelMetrics(
+                label=label,
+                support=support,
+                precision=round(precision, 4),
+                recall=round(recall, 4),
+                f1=round(f1, 4),
+            )
+        )
+
+    macro_f1 = sum(m.f1 for m in per_label) / len(per_label) if per_label else 0.0
+    return EvaluationReport(
+        total=len(samples),
+        accuracy=round(correct / len(samples), 4),
+        macro_f1=round(macro_f1, 4),
+        per_label=per_label,
+        confusion=confusion,
+    )

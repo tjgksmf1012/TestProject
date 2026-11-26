@@ -8,6 +8,7 @@ import {
   whyCannotFinishReview,
 } from '@lib/review/phase.ts';
 import { pendingNote, typeCounts } from '@lib/review/labels.ts';
+import { highlightViews } from '@lib/review/highlights.ts';
 import { plainText } from '@lib/ui/plain.ts';
 import {
   SHARE_NOTE,
@@ -618,7 +619,7 @@ export default function Review() {
             {meeting.data && (
               <>
                 <Disclosure
-                  summary={`요약 · 다음 안건 ${agendaItems(meeting.data.next_agenda).length} · 답 안 난 것 ${issueViews(meeting.data.unresolved_issues).length}`}
+                  summary={`요약 · 핵심 구간 ${highlightViews(meeting.data.highlights ?? []).length} · 다음 안건 ${agendaItems(meeting.data.next_agenda).length} · 답 안 난 것 ${issueViews(meeting.data.unresolved_issues).length}`}
                 >
                   {/* ⛔ 예전에는 여기 한 문장이 박혀 있었습니다 (결함 284) —
                       「처리가 끝나면 여기 담깁니다」. 검토까지 끝난 회의와
@@ -626,6 +627,28 @@ export default function Review() {
                       후보 칸은 이 병을 이미 고쳤는데(`reviewPhase`) 요약
                       칸만 남아 있었습니다. 판단은 `@lib`. */}
                   <p>{meeting.data.summary ?? describeMissingSummary(meeting.data.status)}</p>
+                  {highlightViews(meeting.data.highlights ?? []).map((hl, idx) => (
+                    <p key={`hl-${idx}-${hl.summary}`}>
+                      <strong>{hl.label}</strong>
+                      {hl.at !== null && (
+                        <>
+                          {' '}
+                          (<span className="num">{hl.at}</span>)
+                        </>
+                      )}{' '}
+                      — {hl.summary}
+                      {' · 근거 '}
+                      <EvidenceChips
+                        ids={hl.evidence}
+                        onOpen={(id) =>
+                          rowRefs.current.get(id)?.scrollIntoView({
+                            behavior: reduceMotion ? 'auto' : 'smooth',
+                            block: 'center',
+                          })
+                        }
+                      />
+                    </p>
+                  ))}
                   {agendaItems(meeting.data.next_agenda).map((item) => (
                     <p key={item}>다음 안건 — {item}</p>
                   ))}

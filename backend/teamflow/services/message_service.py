@@ -19,12 +19,13 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from teamflow.chat.attachments import AttachmentStore, DetectedAttachment
 from teamflow.chat.mentions import find_mentions, strip_mention_marks
 from teamflow.db import models as m
 from teamflow.db.vocab import REACTION_LABEL, ReactionMark
@@ -169,8 +170,82 @@ def delete_message(
         session.query(m.MessageMention).filter(
             m.MessageMention.message_id == message.id
         ).delete(synchronize_session=False)
+        for att in session.scalars(
+            select(m.ChatAttachment).where(
+                m.ChatAttachment.message_id == message.id,
+                m.ChatAttachment.deleted_at.is_(None),
+            )
+        ).all():
+            att.deleted_at = message.deleted_at
         session.flush()
     return message
+
+
+def send_attachment_message(
+    session: Session,
+    channel: m.Channel,
+    *,
+    author_id: int,
+    detected: DetectedAttachment,
+    raw_bytes: bytes,
+    store: AttachmentStore,
+    retention_days: int,
+    body: str = "",
+    reply_to_id: int | None = None,
+) -> tuple[m.Message, m.ChatAttachment]:
+    """이미지·파일이 붙은 메시지를 저장한다 (CHAT-006·007)."""
+    caption = body.strip()
+    if not caption:
+        prefix = "이미지" if detected.kind == "image" else "파일"
+        caption = f"[{prefix}] {detected.filename}"
+    message = send_message(
+        session,
+        channel,
+        author_id=author_id,
+        body=caption,
+        reply_to_id=reply_to_id,
+    )
+    now = datetime.now(UTC)
+    attachment = m.ChatAttachment(
+        project_id=channel.project_id,
+        channel_id=channel.id,
+        message_id=message.id,
+        uploader_id=author_id,
+        kind=detected.kind,
+        filename=detected.filename,
+        mime_type=detected.mime_type,
+        size_bytes=detected.size_bytes,
+        sha256=detected.sha256,
+        storage_key="",
+        retention_until=now + timedelta(days=max(1, int(retention_days))),
+    )
+    session.add(attachment)
+    session.flush()
+    attachment.storage_key = store.write(
+        channel.project_id, channel.id, attachment.id, raw_bytes
+    )
+    session.flush()
+    return message, attachment
+
+
+def attachments_for(
+    session: Session, message_ids: list[int]
+) -> dict[int, list[m.ChatAttachment]]:
+    """메시지별 살아 있는 첨부 파일 목록."""
+    if not message_ids:
+        return {}
+    rows = session.scalars(
+        select(m.ChatAttachment)
+        .where(
+            m.ChatAttachment.message_id.in_(message_ids),
+            m.ChatAttachment.deleted_at.is_(None),
+        )
+        .order_by(m.ChatAttachment.id)
+    ).all()
+    grouped: dict[int, list[m.ChatAttachment]] = {}
+    for row in rows:
+        grouped.setdefault(int(row.message_id), []).append(row)
+    return grouped
 
 
 def set_reaction(

@@ -69,6 +69,17 @@ class Settings(BaseSettings):
     segment_audio_retention_days: int = 30
     transcript_retention_days: int = 365
 
+    # 채팅 첨부 파일 저장 루트 및 보존기간 (CHAT-006·007).
+    # 미지정 시 audio_storage_root 형제 폴더(`chat_attachments`)를 사용해
+    # 테스트·운영 환경이 자동으로 격리됩니다.
+    chat_attachment_root: Path | None = None
+    chat_attachment_retention_days: int = 90
+
+    def resolved_chat_attachment_root(self) -> Path:
+        if self.chat_attachment_root is not None:
+            return self.chat_attachment_root
+        return self.audio_storage_root.parent / "chat_attachments"
+
     # ── GitHub App ────────────────────────────────────────
     # OAuth App이 아니라 GitHub App을 쓴다. docs/03 §4.1
     github_app_id: str | None = None
@@ -82,6 +93,16 @@ class Settings(BaseSettings):
     google_client_id: str | None = None
     google_client_secret: str | None = Field(default=None, repr=False)
     google_redirect_uri: str | None = None
+
+    # ── 이메일 발송 (SMTP, PROJECT-002) ──────────────────
+    # 미설정 시 거짓 성공 대신 503 으로 정직하게 안내합니다.
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_user: str | None = None
+    smtp_password: str | None = Field(default=None, repr=False)
+    smtp_from: str | None = None
+    smtp_use_tls: bool = True
+    app_public_url: str = "http://127.0.0.1:8811"
 
     # ── AI ────────────────────────────────────────────────
     hf_token: str | None = Field(default=None, repr=False)  # pyannote community-1은 gated

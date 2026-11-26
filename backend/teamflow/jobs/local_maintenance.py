@@ -27,6 +27,9 @@ def run_once() -> dict[str, int]:
         purged = retention.purge_expired_audio(
             session, storage_root=settings.audio_storage_root, now=now,
         )
+        purged_att = retention.purge_expired_attachments(
+            session, storage_root=settings.resolved_chat_attachment_root(), now=now,
+        )
         revoked = retention.purge_revoked_voiceprints(session)
         for project_id in session.scalars(
             select(m.Project.id).where(m.Project.status == vocab.ProjectStatus.FINISHED)
@@ -35,8 +38,13 @@ def run_once() -> dict[str, int]:
                 session, project_id, now=now,
             ).revoked_voiceprints)
         notices = notification_service.announce_upcoming_meetings(session, now=now)
-    result = {"deleted": len(purged.deleted_assets), "failed": len(purged.failed),
-              "revoked": revoked, "notices": notices}
+    result = {
+        "deleted": len(purged.deleted_assets),
+        "deleted_attachments": len(purged_att.deleted_assets),
+        "failed": len(purged.failed) + len(purged_att.failed),
+        "revoked": revoked,
+        "notices": notices,
+    }
     logger.info("로컬 보존기간 점검: %s", result)
     return result
 

@@ -62,6 +62,8 @@
 
   .shead { font-size: var(--fs-item); letter-spacing: var(--ls-item);
            margin: 0 0 var(--sp-3); }
+  .mcount { font-size: var(--fs-caption); color: var(--primary);
+            margin: 0 0 var(--sp-3); font-variant-numeric: tabular-nums; }
 
   /* ── 채널 목록 ─────────────────────────────────────── */
   .clist { list-style: none; padding: 0; margin: 0 0 var(--sp-6);
@@ -289,6 +291,25 @@
   .creply button { min-height: var(--tap); background: transparent;
                    border: 1px solid var(--line); border-radius: var(--r-ctrl);
                    color: var(--text-muted); padding: var(--sp-1) var(--sp-3); }
+
+  /* ── 첨부 이미지·파일 (CHAT-006·007) ───────────────── */
+  .mfiles { list-style: none; padding: 0; margin: var(--sp-2) 0 0; display: grid; gap: var(--sp-2); }
+  .mfile-item { max-width: 24rem; }
+  .mimg-link { display: inline-grid; gap: var(--sp-1); text-decoration: none; color: var(--text-muted); }
+  .mimg { max-width: 100%; max-height: 16rem; border-radius: var(--r-ctrl); border: 1px solid var(--line); }
+  .mfile { display: inline-flex; align-items: center; gap: var(--sp-2); min-height: var(--tap);
+           padding: var(--sp-2) var(--sp-3); background: var(--surface); border: 1px solid var(--line);
+           border-radius: var(--r-ctrl); color: var(--text); text-decoration: none; font-size: var(--fs-caption); }
+  .mfile-meta { font-size: var(--fs-caption); color: var(--text-subtle); }
+  .cattach { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+  .cattach-input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
+  .cattach-btn { display: inline-flex; align-items: center; min-height: var(--tap); padding: var(--sp-1) var(--sp-3);
+                 background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-ctrl);
+                 color: var(--text); font-size: var(--fs-caption); cursor: pointer; }
+  .cattach-chip { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-caption);
+                  color: var(--text-muted); }
+  .cattach-chip button { min-height: var(--tap); background: transparent; border: 1px solid var(--line);
+                         border-radius: var(--r-ctrl); color: var(--text-muted); padding: var(--sp-1) var(--sp-2); }
 
   /* 왜 못 보내는지. ⚠️ 버튼만 흐려 두면 사람은 계속 누릅니다. */
   .cwhy { margin: 0; font-size: var(--fs-caption); color: var(--text-muted); }

@@ -230,6 +230,15 @@ export default function Calendar() {
           >
             다음달 ›
           </button>
+          {validProjectId !== undefined && (
+            <a
+              className="btn btn--ghost btn--sm"
+              href={`/api/projects/${validProjectId}/calendar.ics`}
+              download={`teamflow-project-${validProjectId}.ics`}
+            >
+              .ics 내보내기
+            </a>
+          )}
         </div>
       }
     >

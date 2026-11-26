@@ -18,6 +18,7 @@
  */
 
 import { teamDateOf, todayInTeamCalendar } from '../time/calendar.ts';
+import type { ChatAttachment } from './attachments.ts';
 
 /**
  * 대화의 **앞부분에 닿는 길**.
@@ -139,6 +140,7 @@ export interface ChatMessage {
   mentions: string[];
   reactions: Reaction[];
   my_reaction: string | null;
+  attachments?: ChatAttachment[];
 }
 
 export interface ChatChannel {

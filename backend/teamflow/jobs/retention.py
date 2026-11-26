@@ -411,3 +411,57 @@ def revoke_project_voiceprints_for_user(
         vp.embedding = []
         report.revoked_voiceprints.append(vp.id)
     return report
+
+
+def purge_expired_attachments(
+    session: Session,
+    *,
+    storage_root: Path,
+    now: datetime | None = None,
+    dry_run: bool = False,
+) -> PurgeReport:
+    """보존기간이 지난 채팅 첨부 파일을 디스크에서 지운다 (CHAT-006·007)."""
+    now = now or datetime.now(UTC)
+    report = PurgeReport()
+
+    expired = session.scalars(
+        select(m.ChatAttachment).where(
+            m.ChatAttachment.retention_until <= now,
+            m.ChatAttachment.deleted_at.is_(None),
+        )
+    ).all()
+
+    for att in expired:
+        if dry_run:
+            report.deleted_assets.append(att.id)
+            report.freed_bytes += att.size_bytes
+            continue
+
+        removed, size, error = _safe_remove(storage_root, att.storage_key)
+        if error:
+            report.failed[att.id] = error
+            logger.error("채팅 첨부 삭제 실패 attachment=%s: %s", att.id, error)
+            continue
+
+        if not removed:
+            report.missing_files.append(att.id)
+
+        att.deleted_at = now
+        report.deleted_assets.append(att.id)
+        report.freed_bytes += size or att.size_bytes
+
+        session.add(
+            m.AuditLog(
+                project_id=None,
+                actor_id=None,
+                action="attachment_deleted",
+                target=f"chat_attachments/{att.id}",
+                before={"filename": att.filename, "kind": att.kind},
+                after={"deleted_at": now.isoformat(), "reason": REASON_RETENTION_EXPIRED},
+                at=now,
+            )
+        )
+
+    if not dry_run:
+        session.flush()
+    return report

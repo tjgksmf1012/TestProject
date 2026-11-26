@@ -58,6 +58,12 @@ import {
   type ReactionChoice,
   type QuoteView,
 } from '../lib/chat/view.ts';
+import {
+  attachmentDownloadUrl,
+  attachmentProblem,
+  formatFileSize,
+  isImageAttachment,
+} from '../lib/chat/attachments.ts';
 import { isSessionExpired, loginUrlFor, safeApiBase, type Me } from '../lib/auth/session.ts';
 import { detailText } from '../lib/http/detail.ts';
 import { blockedReason, canSearch } from '../lib/search/view.ts';
@@ -119,6 +125,23 @@ const sendJson = async (
       ...(body === undefined
         ? {}
         : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    }),
+  );
+  if (response !== null && isSessionExpired(response.status)) goToLogin();
+  return response;
+};
+
+const sendAttachment = async (
+  path: string,
+  file: File,
+  headers: Record<string, string>,
+): Promise<Response | null> => {
+  const response = await trySend(() =>
+    fetch(`${apiBase}${path}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: file,
     }),
   );
   if (response !== null && isSessionExpired(response.status)) goToLogin();
@@ -327,6 +350,41 @@ function Row({
         </p>
       )}
       <Body message={message} />
+      {!message.deleted && (message.attachments?.length ?? 0) > 0 && (
+        <ul className="mfiles">
+          {(message.attachments ?? []).map((att) => {
+            const href = attachmentDownloadUrl(apiBase, att);
+            return (
+              <li key={att.id} className="mfile-item">
+                {isImageAttachment(att) ? (
+                  <a
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mimg-link"
+                    title={`${att.filename} (${att.mime_type})`}
+                  >
+                    <img src={href} alt={att.filename} loading="lazy" className="mimg" />
+                    <span className="mfile-meta">
+                      {att.filename} ({formatFileSize(att.size_bytes)})
+                    </span>
+                  </a>
+                ) : (
+                  <a
+                    href={href}
+                    download={att.filename}
+                    className="mfile"
+                    title={`${att.filename} (${att.mime_type})`}
+                  >
+                    <span>{att.filename}</span>
+                    <span className="mfile-meta">{formatFileSize(att.size_bytes)}</span>
+                  </a>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {/* ⚠️ 반응과 [답글]·[고치기]·[지우기] 를 **한 줄에** 둡니다. 처음에는
           두 줄이었는데, 줄마다 44px 이 둘이라 메시지 하나가 세 줄짜리
           덩어리가 됐습니다 — 폰 캡처를 보고 알았습니다. */}
@@ -376,7 +434,10 @@ function App() {
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [editing, setEditing] = useState<ChatMessage | null>(null);
   const [sending, setSending] = useState(false);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [mentionTotal, setMentionTotal] = useState<number | null>(null);
   const [note, setNote] = useState<Note | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [editingChannelId, setEditingChannelId] = useState<number | null>(null);
   const [editChannelName, setEditChannelName] = useState('');
   const [newName, setNewName] = useState('');
@@ -517,6 +578,20 @@ function App() {
     setOlder(hasOlderMessages(rows.length) ? 'maybe' : 'none');
   }, []);
 
+  const loadMentions = useCallback(async (): Promise<void> => {
+    const response = await get(`/api/projects/${projectId}/mentions`);
+    if (response === null) return;
+    if (isSessionExpired(response.status)) {
+      goToLogin();
+      return;
+    }
+    if (!response.ok) return;
+    const data = (await response.json()) as { mention_total?: number };
+    if (typeof data.mention_total === 'number') {
+      setMentionTotal(data.mention_total);
+    }
+  }, []);
+
   useEffect(() => {
     void (async () => {
       const response = await get('/api/auth/me');
@@ -542,8 +617,9 @@ function App() {
       if (response === null || !response.ok) return;
       setKinds((await response.json()) as ChannelKindChoice[]);
     })();
+    void loadMentions();
     void loadChannels();
-  }, [loadChannels]);
+  }, [loadChannels, loadMentions]);
 
   useEffect(() => {
     if (openId === null) return;
@@ -637,13 +713,27 @@ function App() {
     if (open === null) return;
     setSending(true);
     try {
-      const response =
-        editing === null
-          ? await sendJson(`/api/channels/${open.id}/messages`, 'POST', {
-              body: draft,
-              reply_to_id: replyTo?.id ?? null,
-            })
-          : await sendJson(`/api/messages/${editing.id}`, 'PATCH', { body: draft });
+      let response: Response | null;
+      if (editing !== null) {
+        response = await sendJson(`/api/messages/${editing.id}`, 'PATCH', { body: draft });
+      } else if (pendingFile !== null) {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/octet-stream',
+          'X-File-Name': encodeURIComponent(pendingFile.name),
+        };
+        if (draft.trim() !== '') {
+          headers['X-Message-Body'] = encodeURIComponent(draft);
+        }
+        if (replyTo !== null) {
+          headers['X-Reply-To-Id'] = String(replyTo.id);
+        }
+        response = await sendAttachment(`/api/channels/${open.id}/attachments`, pendingFile, headers);
+      } else {
+        response = await sendJson(`/api/channels/${open.id}/messages`, 'POST', {
+          body: draft,
+          reply_to_id: replyTo?.id ?? null,
+        });
+      }
 
       if (response === null) {
         setNote({ text: unreachableText('메시지를 못 보냈습니다'), tone: 'bad' });
@@ -662,6 +752,8 @@ function App() {
       }
       setNote(null);
       setDraft('');
+      setPendingFile(null);
+      if (fileInput.current !== null) fileInput.current.value = '';
       setReplyTo(null);
       setEditing(null);
       // 소켓이 안 붙었을 수도 있으므로 보낸 것은 직접 넣습니다.
@@ -674,10 +766,11 @@ function App() {
         merged[at] = saved;
         return merged;
       });
+      void loadMentions();
     } finally {
       setSending(false);
     }
-  }, [draft, editing, open, replyTo]);
+  }, [draft, editing, loadMentions, open, pendingFile, replyTo]);
 
   const react = useCallback(
     async (message: ChatMessage, mark: string | null): Promise<void> => {
@@ -729,10 +822,11 @@ function App() {
       setMessages((current) =>
         current === null ? current : current.map((m) => (m.id === saved.id ? saved : m)),
       );
+      void loadMentions();
     } finally {
       setSending(false);
     }
-  }, []);
+  }, [loadMentions]);
 
   const addChannel = useCallback(async (): Promise<void> => {
     setSending(true);
@@ -879,11 +973,12 @@ function App() {
     [channels],
   );
 
-  const openVoiceMeeting = useCallback(async (channelName: string): Promise<void> => {
+  const openVoiceMeeting = useCallback(async (channel: ChatChannel): Promise<void> => {
     setSending(true);
     try {
       const response = await sendJson(`/api/projects/${projectId}/meetings`, 'POST', {
-        title: channelName,
+        title: channel.name,
+        channel_id: channel.id,
       });
       if (response === null) {
         setNote({ text: unreachableText('회의를 열지 못했습니다'), tone: 'bad' });
@@ -975,6 +1070,11 @@ function App() {
       <div className="cols">
         <aside className="side">
           <h2 className="shead">채널</h2>
+          {mentionTotal !== null && mentionTotal > 0 && (
+            <p className="mcount" aria-live="polite">
+              나를 부른 글 {mentionTotal}건
+            </p>
+          )}
           {channels.length === 0 ? (
             <RawHtml
               html={emptyHtml({
@@ -1215,7 +1315,7 @@ function App() {
                 <button
                   type="button"
                   disabled={sending}
-                  onClick={() => void openVoiceMeeting(open.name)}
+                  onClick={() => void openVoiceMeeting(open)}
                 >
                   새 회의 로비 열기
                 </button>
@@ -1347,8 +1447,58 @@ function App() {
               />
               {/* ⚠️ 버튼만 흐려 두면 왜 안 되는지 모른 채 계속 누릅니다. */}
               {blocked !== null && <p className="cwhy">{blocked}</p>}
-              <button type="submit" id="send" disabled={!canSend(draft, open) || sending}>
-                {editing !== null ? '고치기' : '보내기'}
+              {editing === null && (
+                <div className="cattach">
+                  <input
+                    ref={fileInput}
+                    id="chat-file"
+                    type="file"
+                    className="cattach-input"
+                    accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.zip,.docx,.xlsx,.pptx,.txt,.md,.csv,.json"
+                    onChange={(event) => {
+                      const picked = event.target.files?.[0] ?? null;
+                      if (picked === null) {
+                        setPendingFile(null);
+                        return;
+                      }
+                      const problem = attachmentProblem(picked);
+                      if (problem !== null) {
+                        setNote({ text: problem, tone: 'bad' });
+                        setPendingFile(null);
+                        event.target.value = '';
+                        return;
+                      }
+                      setNote(null);
+                      setPendingFile(picked);
+                    }}
+                  />
+                  <label htmlFor="chat-file" className="cattach-btn">
+                    이미지·파일 첨부
+                  </label>
+                  {pendingFile !== null && (
+                    <span className="cattach-chip">
+                      <span>
+                        {pendingFile.name} ({formatFileSize(pendingFile.size)})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPendingFile(null);
+                          if (fileInput.current !== null) fileInput.current.value = '';
+                        }}
+                      >
+                        첨부 취소
+                      </button>
+                    </span>
+                  )}
+                </div>
+              )}
+              <button
+                type="submit"
+                id="send"
+                disabled={(!canSend(draft, open) && (editing !== null || pendingFile === null)) || sending}
+              >
+                {editing !== null ? '고치기' : pendingFile !== null ? '첨부와 함께 보내기' : '보내기'}
               </button>
             </form>
           )}

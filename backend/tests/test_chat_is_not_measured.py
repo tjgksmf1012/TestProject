@@ -127,7 +127,7 @@ def test_the_message_table_has_no_contribution_column():
     """
     from teamflow.db import models as m
 
-    for table in (m.Message, m.MessageReaction, m.MessageMention, m.Channel):
+    for table in (m.Message, m.MessageReaction, m.MessageMention, m.Channel, m.ChatAttachment):
         names = set(table.__table__.columns.keys())
         assert not {"contribution_event_id", "score", "weight", "points"} & names, (
             f"{table.__tablename__} 에 기여도 냄새가 나는 칸이 있습니다: {names}"
@@ -172,6 +172,8 @@ def test_the_api_does_not_turn_a_message_into_an_event():
     tree = ast.parse(main)
     chat_functions = {
         "send_message",
+        "upload_attachment",
+        "download_attachment",
         "edit_message",
         "delete_message",
         "set_reaction",

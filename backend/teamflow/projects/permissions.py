@@ -40,6 +40,8 @@ class Action(StrEnum):
     EDIT_PROJECT = "edit_project"
     #: 초대 코드를 새로 뽑기 — 옛 코드가 죽으므로 팀원 관리에 가깝습니다
     ROTATE_INVITE = "rotate_invite"
+    #: 이메일로 초대 안내 보내기 — 외부 메일 발송 남용을 막기 위해 관리자 이상
+    SEND_INVITE_EMAIL = "send_invite_email"
     #: 남을 내보내기
     REMOVE_MEMBER = "remove_member"
     #: 남의 권한을 바꾸기
@@ -72,6 +74,7 @@ class Action(StrEnum):
 _ALLOWED: dict[Action, ProjectRole] = {
     Action.EDIT_PROJECT: ProjectRole.ADMIN,
     Action.ROTATE_INVITE: ProjectRole.ADMIN,
+    Action.SEND_INVITE_EMAIL: ProjectRole.ADMIN,
     Action.REMOVE_MEMBER: ProjectRole.ADMIN,
     Action.CHANGE_ROLE: ProjectRole.ADMIN,
     # ⚠️ 프로젝트 삭제만 소유자입니다. 관리자에게 주면 **되돌릴 수 없는

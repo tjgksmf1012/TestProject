@@ -17,6 +17,7 @@ from teamflow.db import vocab
 from teamflow.db.session import session_scope
 from teamflow.github.client import GitHubClient, GitHubError, build_client
 from teamflow.jobs.retention import (
+    purge_expired_attachments,
     purge_expired_audio,
     purge_revoked_voiceprints,
     revoke_project_voiceprints,
@@ -38,16 +39,26 @@ def purge_expired_audio_task(dry_run: bool = False) -> dict:
         report = purge_expired_audio(
             session, storage_root=settings.audio_storage_root, dry_run=dry_run
         )
+        att_report = purge_expired_attachments(
+            session,
+            storage_root=settings.resolved_chat_attachment_root(),
+            dry_run=dry_run,
+        )
 
-    logger.info("보존기간 정리: %s", report.summary())
+    logger.info(
+        "보존기간 정리: %s (채팅 첨부 %d건)",
+        report.summary(),
+        len(att_report.deleted_assets),
+    )
     if report.failed:
         logger.error("삭제 실패 %d건: %s", len(report.failed), report.failed)
 
     return {
         "deleted": len(report.deleted_assets),
-        "freed_bytes": report.freed_bytes,
-        "missing": len(report.missing_files),
-        "failed": len(report.failed),
+        "deleted_attachments": len(att_report.deleted_assets),
+        "freed_bytes": report.freed_bytes + att_report.freed_bytes,
+        "missing": len(report.missing_files) + len(att_report.missing_files),
+        "failed": len(report.failed) + len(att_report.failed),
         "dry_run": dry_run,
     }
 

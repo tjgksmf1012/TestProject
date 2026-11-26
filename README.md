@@ -131,7 +131,7 @@ GPU 없이 **완전히 검증 가능한 부분**부터 코드로 옮기고 있�
 | 신뢰도·조정범위 계산 | ✅ | `backend/teamflow/contribution/confidence.py` |
 | **측정 불가 처리 (0점과 구분)** | ✅ | `backend/teamflow/contribution/scoring.py` |
 | 기여도 산정 엔진 | ✅ | `backend/teamflow/contribution/scoring.py` |
-| DB 스키마 (34개 테이블) | ✅ | `backend/teamflow/db/models.py` |
+| DB 스키마 (35개 테이블) | ✅ | `backend/teamflow/db/models.py` |
 | **조작 저항성 테스트** | ✅ **11 시나리오 · 24 케이스** | `backend/tests/test_anti_gaming.py` |
 | 환경 진단 스크립트 | ✅ | `scripts/check_env.py` |
 | LLM 출력 스키마 (guided decoding) | ✅ | `backend/teamflow/meeting/schema.py` |
@@ -148,7 +148,7 @@ GPU 없이 **완전히 검증 가능한 부분**부터 코드로 옮기고 있�
 | 기여도 재계산 서비스 | ✅ | `backend/teamflow/services/scoring_service.py` |
 | docker-compose (pg/redis/api/worker/llm) | ✅ | `docker-compose.yml` |
 | **Dockerfile (api·gpu, ffmpeg 포함)** | ⚠️ 빌드 미검증 | `docker/` |
-| **Alembic 마이그레이션** | ✅ 34개 테이블 | `backend/migrations/` |
+| **Alembic 마이그레이션** | ✅ 35개 테이블 | `backend/migrations/` |
 | GPU 배타 락 (TTL·소유권 검증) | ✅ | `backend/teamflow/jobs/gpu_lock.py` |
 | **보존기간 삭제 잡** (법적 요구사항) | ✅ | `backend/teamflow/jobs/retention.py` |
 | **멀티트랙 정렬 (GCC-PHAT)** | ✅ | `backend/teamflow/audio/multitrack.py` |
@@ -201,7 +201,8 @@ GPU 없이 **완전히 검증 가능한 부분**부터 코드로 옮기고 있�
 | **GitHub 백필·웹훅·PR 연동** *(현재 제품 UI·자동 수집 제거, 백엔드 모듈만 보존)* | ➖ | `backend/teamflow/github/` |
 | 프로젝트 만들기·회의 열기·팀 관리 **화면** | ✅ | `public/home.html`(만들기·초대코드 참가), `webapp/src/screens/` |
 | **업무 완료 → 기여 이벤트** (마감 준수 포함) | ✅ | `backend/teamflow/services/task_service.py` |
-| **팀 채팅** (`#채널` · `@이름` 멘션 · 메시지 `업무로` 칸반 전환) | ✅ | `backend/teamflow/services/chat_service.py`, `webapp/src/components/ChatWorkspace.tsx` |
+| **팀 채팅** (`#채널` · `@이름` 멘션 · 이미지·파일 첨부 · 메시지 `업무로` 칸반 전환) | ✅ | `backend/teamflow/chat/attachments.py`, `backend/teamflow/services/message_service.py`, `webapp/src/components/ChatWorkspace.tsx` |
+| **회의 핵심 구간 · 이메일 초대 · 외부 캘린더(.ics)** | ✅ | `backend/teamflow/meeting/highlights.py`, `backend/teamflow/mail/smtp.py`, `backend/teamflow/calendar_ics.py`, `scripts/verify_release_readiness.py` |
 | **보고서** (회의록·주간·최종 · 글자로 내보내기) | ✅ | `backend/teamflow/reports/`, `services/report_service.py`, `public/reports.html` |
 
 ```bash

@@ -43,11 +43,13 @@ MAX_ITEMS = 100
 #: 특히 나쁩니다.
 ACTION_LABEL: dict[str, str] = {
     "ai_output_corrected": "AI 결과를 사람이 고침",
+    "attachment_deleted": "채팅 첨부 파일 삭제",
     "audio_deleted": "오디오 원본 삭제",
     "candidate_approved": "업무 후보 승인",
     "candidate_rejected": "업무 후보 거절",
     "github_login_changed": "GitHub 계정 연결 변경",
     "meeting_discarded": "빈 회의 무름",
+    "member_invited": "이메일 초대 발송",
     "member_removed": "팀원 내보내기",
     "meeting_reprocess_requested": "회의 재처리 요청",
     "score_adjusted": "기여도 확정값 조정",
@@ -268,6 +270,8 @@ KNOWN_TARGET_KINDS: frozenset[str] = frozenset(
         "final_contributions",
         "audio_assets",
         "voiceprints",
+        "chat_attachments",
+        "projects",
     }
 )
 
@@ -381,6 +385,34 @@ def _target_labels(session: Session, targets: list[str]) -> dict[str, str]:
                     select(m.Voiceprint.id, m.User.name)
                     .join(m.User, m.User.id == m.Voiceprint.user_id)
                     .where(m.Voiceprint.id.in_(print_ids))
+                ).all()
+            ],
+        )
+
+    attachment_ids = by_kind.get("chat_attachments", set())
+    if attachment_ids:
+        _fill(
+            "chat_attachments",
+            [
+                (aid, f"채팅 첨부 ({filename})")
+                for aid, filename in session.execute(
+                    select(m.ChatAttachment.id, m.ChatAttachment.filename).where(
+                        m.ChatAttachment.id.in_(attachment_ids)
+                    )
+                ).all()
+            ],
+        )
+
+    project_ids = by_kind.get("projects", set())
+    if project_ids:
+        _fill(
+            "projects",
+            [
+                (pid, str(title))
+                for pid, title in session.execute(
+                    select(m.Project.id, m.Project.title).where(
+                        m.Project.id.in_(project_ids)
+                    )
                 ).all()
             ],
         )

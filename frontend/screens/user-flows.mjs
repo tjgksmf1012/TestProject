@@ -277,7 +277,76 @@ export async function exerciseUserFlows(browser, base) {
     await demo.getByRole('button', { name: '예시: 스프린트 회의', exact: true }).click();
     await demo.getByRole('button', { name: '규칙 예시 실행', exact: true }).click();
     await demo.getByRole('heading', { name: '업무 키워드가 있는 발언' }).waitFor();
-    console.log('✅ 가입 격리·선택 동의 기본값·개별 동의·2인 통화·녹음/최소화/이동·필터·마이크 해제·초점·Ctrl+K·테마·권한/연결/데모 통과');
+
+    // CHAT-006·007 첨부 업로드·구성원 인증 다운로드·외부인 차단 + 멘션 집계
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    const chatPage = await owner.newPage();
+    chatPage.on('pageerror', (error) => errors.push(error.message));
+    await chatPage.goto(`${base}/chat.html?project=1`);
+    await chatPage.locator('#new-channel').waitFor();
+    await chatPage.locator('#new-channel').fill('스모크대화');
+    await chatPage.locator('#add-channel').click();
+    await chatPage.locator('#draft').waitFor();
+    await chatPage.locator('#chat-file').waitFor({ state: 'attached' });
+    await chatPage.locator('#chat-file').setInputFiles({
+      name: 'smoke-pixel.png',
+      mimeType: 'image/png',
+      buffer: tinyPng,
+    });
+    await chatPage.locator('#draft').fill('@이하늘 스모크 이미지 첨부 확인');
+    await chatPage.locator('#send').click();
+    const uploadedImg = chatPage.locator('img.mimg').last();
+    await uploadedImg.waitFor({ timeout: 10000 });
+    const imgSrc = await uploadedImg.getAttribute('src');
+    assert(imgSrc && imgSrc.includes('/api/attachments/'), `첨부 URL 확인 실패: ${imgSrc}`);
+    const attUrl = new URL(imgSrc, base).toString();
+    const memberDownload = await owner.request.get(attUrl);
+    assert.equal(memberDownload.status(), 200);
+    assert.equal(memberDownload.headers()['x-content-type-options'], 'nosniff');
+    assert.equal(memberDownload.headers()['content-type'], 'image/png');
+    assert.equal((await fresh.request.get(attUrl)).status(), 404);
+    const mentions = await (await teammate.request.get(`${base}/api/projects/1/mentions`)).json();
+    assert(mentions.mention_total >= 1, `멘션 집계 확인 실패: ${JSON.stringify(mentions)}`);
+
+    // CHANNEL-002 음성 채널 연동 + NFR-006 .ics 캘린더 내보내기
+    const voiceCh = await (
+      await owner.request.post(`${base}/api/projects/1/channels`, {
+        data: { name: '스모크음성방', kind: 'voice' },
+      })
+    ).json();
+    const linkedSched = await owner.request.post(`${base}/api/projects/1/scheduled-meetings`, {
+      data: {
+        title: '스모크 연동 회의',
+        at: new Date(Date.now() + 3600_000).toISOString(),
+        channel_id: voiceCh.id,
+      },
+    });
+    assert.equal(linkedSched.status(), 201);
+    const icsRes = await owner.request.get(`${base}/api/projects/1/calendar.ics`);
+    assert.equal(icsRes.status(), 200);
+    assert.match(icsRes.headers()['content-type'] ?? '', /text\/calendar/);
+    const icsText = await icsRes.text();
+    assert(icsText.includes('BEGIN:VCALENDAR') && icsText.includes('스모크 연동 회의'));
+    assert.equal((await fresh.request.get(`${base}/api/projects/1/calendar.ics`)).status(), 403);
+
+    // PROJECT-002 SMTP 미설정 시 정직한 503 안내 + AI-REVIEW-009 핵심 구간 검증
+    await page.goto(`${base}/app/project/1/settings/general`);
+    await page.locator('#invite-email-input').fill('newcomer@example.test');
+    await page.getByRole('button', { name: '초대 메일 보내기', exact: true }).click();
+    await page.getByText(/SMTP|메일 발송/).first().waitFor({ timeout: 10000 });
+    const meetingDetail = await (await owner.request.get(`${base}/api/meetings/1`)).json();
+    assert(Array.isArray(meetingDetail.highlights), 'AI-REVIEW-009 highlights 배열 확인');
+    for (const hl of meetingDetail.highlights) {
+      assert(!('speaker_name' in hl) && !('speaker_id' in hl), '핵심 구간에 화자 정보 금지');
+    }
+    await page.goto(`${base}/app/meeting/1/review`);
+    await page.locator('h1, h2').first().waitFor();
+    assert.deepEqual(errors, []);
+
+    console.log('✅ 가입 격리·선택 동의 기본값·개별 동의·2인 통화·녹음/최소화/이동·필터·마이크 해제·초점·Ctrl+K·테마·권한/연결/데모·첨부/멘션/ICS/이메일초대/핵심구간 통과');
   } finally {
     for (const ctx of contexts) await ctx.close();
   }

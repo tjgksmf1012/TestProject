@@ -1,0 +1,63 @@
+# TeamFlow AI Electron 데스크톱 앱 패키징 구성 (docs/21 Phase 6).
+#
+# 사전 빌드:
+#   npm --prefix frontend run build
+# 패키징 (서명 인증서 환경변수 준비 후):
+#   npx --yes electron-builder --config frontend/electron-builder.yml --projectDir frontend
+#
+# 주의:
+# - 앱 코드에 `--no-sandbox` 를 절대 넣지 않습니다 (guards.test.ts 가 검사).
+# - macOS 자동 업데이트는 Apple Developer 서명·공증 없이 활성화하지 않습니다.
+
+appId: ai.teamflow.desktop
+productName: TeamFlow AI
+copyright: Copyright © 2026 TeamFlow AI
+
+directories:
+  output: release
+
+files:
+  - out/main/**/*
+  - out/preload/**/*
+  - public/icon-512.png
+  - public/icon.svg
+  - package.json
+
+extraMetadata:
+  main: out/main/index.cjs
+
+asar: true
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  icon: public/icon-512.png
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+
+mac:
+  category: public.app-category.productivity
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+  icon: public/icon-512.png
+  hardenedRuntime: true
+  entitlements: null
+
+linux:
+  category: Office
+  target:
+    - target: AppImage
+      arch:
+        - x64
+  icon: public/icon-512.png

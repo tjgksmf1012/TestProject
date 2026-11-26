@@ -15,6 +15,7 @@ import {
   disconnectConfirm,
   formatCode,
   githubLoginStatus,
+  inviteEmailProblem,
   isDisconnect,
   nextStepAfterCreate,
   NO_CODE,
@@ -288,6 +289,8 @@ function ProjectSettings() {
   const [meetingTitle, setMeetingTitle] = useState('');
   const [copyNote, setCopyNote] = useState<Note | null>(null);
   const [copyLabel, setCopyLabel] = useState('코드 복사');
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteEmailNote, setInviteEmailNote] = useState<Note | null>(null);
   const [health, setHealth] = useState<HealthView | null>(null);
   const [team, setTeam] = useState<TeamMember[]>([]);
   const [myId, setMyId] = useState<number | null>(null);
@@ -938,6 +941,59 @@ function ProjectSettings() {
           )}
         </div>
         <NoteLine note={copyNote} className="status" id="copy-note" />
+        <div className="row" style={{ marginTop: 'var(--sp-3)' }}>
+          <input
+            id="invite-email"
+            type="email"
+            placeholder="teammate@example.com"
+            aria-label="초대할 팀원 이메일"
+            value={inviteEmail}
+            onChange={(e) => setInviteEmail(e.target.value)}
+          />
+          <button
+            id="send-invite-email"
+            type="button"
+            disabled={busy}
+            aria-disabled={rotateBlocked !== null}
+            onClick={() => {
+              if (rotateBlocked !== null) return;
+              const bad = inviteEmailProblem(inviteEmail);
+              if (bad !== null) {
+                setInviteEmailNote({ text: bad, tone: 'bad' });
+                return;
+              }
+              void guarded(async () => {
+                const r = await send(`/api/projects/${projectId}/invite/email`, {
+                  method: 'POST',
+                  body: JSON.stringify({ email: inviteEmail.trim() }),
+                });
+                if (r === null) {
+                  setInviteEmailNote({ text: unreachableText('초대 메일을 못 보냈습니다'), tone: 'bad' });
+                  return;
+                }
+                const body: unknown = await r.json().catch(() => null);
+                if (!r.ok) {
+                  setInviteEmailNote({
+                    text: detailText(body, `초대 메일을 못 보냈습니다 (HTTP ${r.status})`),
+                    tone: 'bad',
+                  });
+                  return;
+                }
+                setInviteEmail('');
+                setInviteEmailNote({
+                  text:
+                    body !== null && typeof body === 'object' && 'message' in body && typeof body.message === 'string'
+                      ? body.message
+                      : '초대 메일을 보냈습니다.',
+                  tone: 'plain',
+                });
+              });
+            }}
+          >
+            이메일로 초대
+          </button>
+        </div>
+        <NoteLine note={inviteEmailNote} className="status" id="invite-email-note" />
         <p id="next">{detail === null ? '' : nextStepAfterCreate(detail.member_count)}</p>
       </section>
 

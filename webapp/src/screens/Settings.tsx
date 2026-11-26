@@ -20,6 +20,7 @@ import {
 import { describeRoles } from '@lib/contribution/roles.ts';
 import {
   codeToCopy,
+  inviteEmailProblem,
   titleProblem,
   unknownSectionNote,
   whyCannotCopyCode,
@@ -525,6 +526,7 @@ function GeneralSection({
   status,
   save,
   rotate,
+  sendInvite,
   myRole,
 }: {
   title: string;
@@ -536,6 +538,7 @@ function GeneralSection({
   myRole: string | null | undefined;
   save: ReturnType<typeof useSettingsMutations>['saveProject'];
   rotate: ReturnType<typeof useSettingsMutations>['rotateInvite'];
+  sendInvite: ReturnType<typeof useSettingsMutations>['sendEmailInvite'];
 }) {
   const [value, setValue] = useState<string | null>(null);
   const [startVal, setStartVal] = useState<string | null>(null);
@@ -568,6 +571,15 @@ function GeneralSection({
   const copyBlocked = whyCannotCopyCode(inviteCode);
   const [copyLabel, setCopyLabel] = useState('코드 복사');
   const [copyNote, setCopyNote] = useState<string | null>(null);
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteNote, setInviteNote] = useState<string | null>(null);
+  const emailInvitePerm = manageBlockedBecause(myRole, '이메일 초대 보내기');
+  const emailProblem = inviteEmail !== '' ? inviteEmailProblem(inviteEmail) : null;
+  const emailInviteBlocked = whyCannotSave({
+    noPermission: emailInvitePerm,
+    problem: inviteEmail === '' ? '이메일을 입력하세요' : emailProblem,
+    saving: sendInvite.isPending,
+  });
   return (
     <div className="sec">
       <h2 className="sec__title">이름과 초대</h2>
@@ -754,6 +766,50 @@ function GeneralSection({
       <Disclosure summary="코드를 새로 만들면 어떻게 되나요">
         <p>이전 코드는 그 즉시 무효가 됩니다. 이미 들어온 팀원은 그대로 남습니다.</p>
       </Disclosure>
+      <label className="field" style={{ marginTop: 'var(--sp-5)' }}>
+        <span className="field__label">이메일로 초대 보내기 (SMTP 설정 시)</span>
+        <div className="sec__row">
+          <input
+            className="input"
+            id="invite-email-input"
+            type="email"
+            placeholder="teammate@example.com"
+            value={inviteEmail}
+            onChange={(e) => {
+              setInviteEmail(e.target.value);
+              setInviteNote(null);
+            }}
+          />
+          <button
+            type="button"
+            className={`btn btn--secondary${emailInviteBlocked !== null ? ' btn--unmet' : ''}`}
+            aria-disabled={emailInviteBlocked !== null}
+            aria-describedby={emailInviteBlocked !== null ? 'invite-email-blocked' : undefined}
+            onClick={() => {
+              if (sendInvite.isPending) return;
+              if (emailInviteBlocked !== null) {
+                document.getElementById('invite-email-input')?.focus();
+                return;
+              }
+              sendInvite.mutate(inviteEmail.trim(), {
+                onSuccess: (res) => {
+                  if (res.sent) {
+                    setInviteEmail('');
+                    setInviteNote(res.message);
+                  }
+                },
+              });
+            }}
+          >
+            {sendInvite.isPending ? '보내는 중…' : '초대 메일 보내기'}
+          </button>
+        </div>
+      </label>
+      <Problem id="invite-email-blocked" tone="incomplete">
+        {emailInvitePerm ?? emailProblem}
+      </Problem>
+      {inviteNote !== null && <p className="status-ok" role="status">{inviteNote}</p>}
+      <Problem>{sendInvite.isError ? mutationError(sendInvite.error) : null}</Problem>
       <Problem id="copy-blocked" tone="incomplete">{copyBlocked}</Problem>
       <Problem>{copyNote}</Problem>
       <Problem id="rotate-blocked" tone="incomplete">{rotateBlocked}</Problem>
@@ -982,6 +1038,7 @@ export default function Settings() {
                 status={project.data.status}
                 save={m.saveProject}
                 rotate={m.rotateInvite}
+                sendInvite={m.sendEmailInvite}
               />
             )}
             {cannotLoad === null && section === 'danger' && <DangerSection revoke={m.revokeMyData} />}

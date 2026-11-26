@@ -62,6 +62,8 @@ class CalendarItem:
     who: str | None = None
     #: 이미 끝난 것인가. 마감일이 지났어도 끝났으면 빨갛게 그릴 일이 아닙니다.
     done: bool = False
+    #: 회의가 특정 음성 채널과 연결된 경우 그 방 이름 (CHANNEL-002).
+    channel_name: str | None = None
 
 
 class CalendarError(Exception):
@@ -147,8 +149,23 @@ def collect(
             ),
         )
     ).all()
+    channel_ids = {mt.channel_id for mt in meetings if mt.channel_id is not None}
+    channel_names: dict[int, str] = (
+        dict(
+            session.execute(
+                select(m.Channel.id, m.Channel.name).where(m.Channel.id.in_(channel_ids))
+            ).all()
+        )
+        if channel_ids
+        else {}
+    )
     for meeting in meetings:
         title = meeting_label(meeting.title, meeting.id)
+        channel_name = (
+            channel_names.get(meeting.channel_id)
+            if meeting.channel_id is not None
+            else None
+        )
         # ⚠️ **연 회의는 연 시각으로** 놓습니다. 예정 시각으로 놓으면
         #    30분 늦게 시작한 회의가 달력에서는 제때 열린 것으로 보입니다.
         if within(meeting.started_at):
@@ -159,6 +176,7 @@ def collect(
                     title=title,
                     meeting_id=meeting.id,
                     done=True,
+                    channel_name=channel_name,
                 )
             )
         elif within(meeting.scheduled_at):
@@ -168,6 +186,7 @@ def collect(
                     at=meeting.scheduled_at,
                     title=title,
                     meeting_id=meeting.id,
+                    channel_name=channel_name,
                 )
             )
 

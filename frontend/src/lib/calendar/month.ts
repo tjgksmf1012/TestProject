@@ -29,6 +29,7 @@ export interface CalendarItem {
   meeting_id: number | null;
   who: string | null;
   done: boolean;
+  channel_name?: string | null;
 }
 
 export interface DayCell {

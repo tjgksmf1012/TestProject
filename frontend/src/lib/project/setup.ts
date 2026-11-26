@@ -205,3 +205,15 @@ export function githubLoginStatus(login: string | null): string {
   // ㄹ 받침은 받침이 있어도 `로` 라, 셋이 각각 갈립니다.
   return `지금 ${withJosa(value, '으로로')} 이어져 있습니다.`;
 }
+
+const SIMPLE_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** 이메일 초대 주소 형식 점검 (PROJECT-002). */
+export function inviteEmailProblem(raw: string): string | null {
+  const value = raw.trim();
+  if (value === '') return '초대할 팀원의 이메일 주소를 입력하세요';
+  if (value.length > 254 || !SIMPLE_EMAIL.test(value)) {
+    return '올바른 이메일 주소 형식이 아닙니다';
+  }
+  return null;
+}

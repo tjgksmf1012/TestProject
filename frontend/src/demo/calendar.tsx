@@ -104,6 +104,13 @@ function Cell({
   );
 }
 
+interface VoiceChannel {
+  id: number;
+  kind: string;
+  name: string;
+  position: number;
+}
+
 function App() {
   const [at, setAt] = useState(startingMonth);
   const [items, setItems] = useState<CalendarItem[] | null>(null);
@@ -113,6 +120,8 @@ function App() {
   const [note, setNote] = useState<Note | null>(null);
   const [title, setTitle] = useState('');
   const [when, setWhen] = useState('');
+  const [voiceChannels, setVoiceChannels] = useState<VoiceChannel[]>([]);
+  const [channelId, setChannelId] = useState('');
   const [editingId, setEditingId] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
 
@@ -150,6 +159,22 @@ function App() {
   useEffect(() => {
     void load(at.year, at.month);
   }, [at, load]);
+
+  useEffect(() => {
+    void (async () => {
+      const response = await get(`/api/projects/${projectId}/channels`);
+      if (response === null) return;
+      if (isSessionExpired(response.status)) {
+        goToLogin();
+        return;
+      }
+      if (!response.ok) return;
+      const rows = (await response.json()) as VoiceChannel[];
+      setVoiceChannels(
+        rows.filter((c) => c.kind === 'voice').sort((a, b) => a.position - b.position),
+      );
+    })();
+  }, []);
 
   /* ⛔ **만들어 놓고 아무도 안 부르던 것**입니다 (결함 298).
      `DELETE /api/scheduled-meetings/{id}` 는 서버에 처음부터 있었고 검사도
@@ -231,7 +256,15 @@ function App() {
             method: isEditing ? 'PATCH' : 'POST',
             credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ title, at: instant }),
+            body: JSON.stringify(
+              isEditing
+                ? { title, at: instant }
+                : {
+                    title,
+                    at: instant,
+                    ...(channelId !== '' ? { channel_id: Number(channelId) } : {}),
+                  },
+            ),
           },
         ),
       );
@@ -268,11 +301,12 @@ function App() {
       setEditingId(null);
       setTitle('');
       setWhen('');
+      setChannelId('');
       await load(at.year, at.month);
     } finally {
       setSending(false);
     }
-  }, [title, when, at, load, editingId]);
+  }, [title, when, channelId, at, load, editingId]);
 
   const header = (
     <header className="head">
@@ -297,6 +331,15 @@ function App() {
         업무 마감일과 회의를 한 달로 봅니다. 따로 적어 두는 것이
         아니라 <b>그때그때 읽어서</b> 만들기 때문에, 회의를 새로 잡거나 업무
         후보를 승인하면 여기가 바로 따라옵니다.
+      </p>
+      <p className="hact">
+        <a
+          className="ics-link"
+          href={`${apiBase}/api/projects/${projectId}/calendar.ics`}
+          download={`teamflow-project-${projectId}.ics`}
+        >
+          외부 캘린더로 내보내기 (.ics)
+        </a>
       </p>
     </header>
   );
@@ -401,6 +444,9 @@ function App() {
                         </a>
                       )}
                       {thing.who !== null && <span className="iwho">{thing.who}</span>}
+                      {thing.channel_name !== null && thing.channel_name !== undefined && (
+                        <span className="ichannel">음성: {thing.channel_name}</span>
+                      )}
                       {/* 잡아 둔 일정은 **고치거나 무를 자리**가 있어야 합니다 (결함 298). */}
                       {canCancelMeeting(thing) && (
                         <>
@@ -469,6 +515,25 @@ function App() {
                 value={when}
                 onChange={(event) => setWhen(event.target.value)}
               />
+              {editingId === null && voiceChannels.length > 0 && (
+                <>
+                  <label className="clabel" htmlFor="mchannel">
+                    음성 채널 (선택)
+                  </label>
+                  <select
+                    id="mchannel"
+                    value={channelId}
+                    onChange={(event) => setChannelId(event.target.value)}
+                  >
+                    <option value="">지정 안 함</option>
+                    {voiceChannels.map((ch) => (
+                      <option key={ch.id} value={String(ch.id)}>
+                        {ch.name}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
               <button
                 type="submit"
                 id="schedule"

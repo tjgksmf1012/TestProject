@@ -69,15 +69,8 @@ SERVER_ONLY_OR_ASSEMBLED: dict[str, str] = {
     "POST /api/meetings/{meeting_id}/tracks/{track_id}/complete": (
         "`demo/main.ts` 가 `${trackUrl}/complete` 로 이어 붙입니다"
     ),
-    # ⚠️ 채널 관리(CHANNEL-003, CHANNEL-004, CHANNEL-005)는 chat.tsx 에 이었습니다.
-    "GET /api/projects/{project_id}/mentions": (
-        "내가 불린 **횟수**(`mention_total`) — 서버만 있고 화면에 아직 안 "
-        "이었습니다. ⚠️ 예전에 이 줄은 「멘션 자동완성」이라고 적혀 "
-        "있었는데 **거짓**입니다: 이 갈래가 돌려주는 것은 후보 목록이 "
-        "아니라 숫자 하나라, 이었어도 자동완성은 못 만듭니다(결함 417 "
-        "회차에 세다가 찾았습니다). 멘션 자체는 서버가 본문에서 찾아 "
-        "내므로 동작하고, 자동완성은 이 저장소에 아예 없습니다"
-    ),
+    # ⚠️ 채널 관리(CHANNEL-003, CHANNEL-004, CHANNEL-005)와 멘션 건수(CHAT-005)는
+    #    chat.tsx 에 이었습니다.
 }
 
 
@@ -797,6 +790,20 @@ PAIRED_CONSTANTS = [
         "MAX_BODY",
         "frontend/src/lib/chat/view.ts",
         "MAX_BODY",
+    ),
+    (
+        "채팅 이미지 첨부 상한 — 갈라지면 화면 통과 후 서버가 거절합니다",
+        "backend/teamflow/chat/attachments.py",
+        "MAX_IMAGE_BYTES",
+        "frontend/src/lib/chat/attachments.ts",
+        "MAX_IMAGE_BYTES",
+    ),
+    (
+        "채팅 파일 첨부 상한 — 갈라지면 화면 통과 후 서버가 거절합니다",
+        "backend/teamflow/chat/attachments.py",
+        "MAX_FILE_BYTES",
+        "frontend/src/lib/chat/attachments.ts",
+        "MAX_FILE_BYTES",
     ),
     (
         "비밀번호 최소 길이 — 갈라지면 가입이 화면 통과 후 실패합니다",

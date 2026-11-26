@@ -349,6 +349,41 @@ class MessageReaction(Base):
     )
 
 
+class ChatAttachment(Base):
+    """채팅 이미지·파일 첨부 (CHAT-006·007).
+
+    저장 경로·인증 다운로드·매직 바이트 MIME 검증·크기 상한·보존기간을
+    한 벌로 다룹니다. 기여도와는 완전히 격리됩니다.
+    """
+
+    __tablename__ = "chat_attachments"
+
+    id: Mapped[int] = _pk()
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    channel_id: Mapped[int] = mapped_column(ForeignKey("channels.id"), nullable=False)
+    message_id: Mapped[int] = mapped_column(ForeignKey("messages.id"), nullable=False)
+    uploader_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    # image | file
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    filename: Mapped[str] = mapped_column(String(150), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(120), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(300), nullable=False)
+    retention_until: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    created_at: Mapped[datetime] = _now()
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('file','image')", name="ck_chat_attachment_kind"),
+        CheckConstraint("size_bytes > 0", name="ck_chat_attachment_size"),
+        Index("ix_chat_attachments_message", "message_id"),
+        Index("ix_chat_attachments_retention", "retention_until", "deleted_at"),
+    )
+
+
 class Member(Base):
     __tablename__ = "members"
 

@@ -16,6 +16,7 @@ import {
   repoProblem,
   titleProblem,
   githubLoginStatus,
+  inviteEmailProblem,
 } from './setup.ts';
 
 describe('normalizeCode', () => {
@@ -232,5 +233,13 @@ describe('결함 266 — 없는 설정 구역이 백지였다', () => {
 
   it('⚠️ **아는 구역에는 아무 말도 안 한다** — 안 그러면 모든 화면에 뜹니다', () => {
     for (const k of KNOWN) strictEqual(unknownSectionNote(k, KNOWN), null, k);
+  });
+});
+
+describe('inviteEmailProblem (PROJECT-002)', () => {
+  it('올바른 이메일은 통과하고 빈 값이나 잘못된 형식은 막는다', () => {
+    strictEqual(inviteEmailProblem('teammate@example.com'), null);
+    strictEqual(inviteEmailProblem('   ') !== null, true);
+    strictEqual(inviteEmailProblem('not-an-email') !== null, true);
   });
 });

@@ -34,6 +34,7 @@ import type { TimelineUtterance } from '@lib/review/timeline.ts';
 import type { Speaking } from '@lib/review/speaking.ts';
 import type { UnresolvedIssue } from '@lib/review/minutes.ts';
 import type { Finding } from '@lib/review/findings.ts';
+import type { MeetingHighlight } from '@lib/review/highlights.ts';
 
 /** 서버 `MeetingDetail` 과 같은 모양. */
 export interface MeetingDetail {
@@ -50,6 +51,7 @@ export interface MeetingDetail {
   next_agenda: string[];
   unresolved_issues: UnresolvedIssue[];
   findings: Finding[];
+  highlights?: MeetingHighlight[];
 }
 
 /** 서버 `TimelineOut` 과 같은 모양. */
@@ -350,6 +352,13 @@ export function useSettingsMutations(projectId: number | undefined) {
     rotateInvite: useMutation({
       mutationFn: () => api.post<ProjectDetail>(`/api/projects/${projectId}/invite/rotate`),
       onSuccess: refreshProject,
+    }),
+    sendEmailInvite: useMutation({
+      mutationFn: (email: string) =>
+        api.post<{ sent: boolean; message: string }>(
+          `/api/projects/${projectId}/invite/email`,
+          { email },
+        ),
     }),
     backfill: useMutation({
       mutationFn: () => api.post<unknown>(`/api/projects/${projectId}/github/backfill`, {}),

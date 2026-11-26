@@ -60,6 +60,7 @@ import {
   issueViews,
   type UnresolvedIssue,
 } from '../lib/review/minutes.ts';
+import { highlightViews, type MeetingHighlight } from '../lib/review/highlights.ts';
 import { pendingNote, typeCounts, type TypeCount } from '../lib/review/labels.ts';
 import {
   inGivenOrder,
@@ -108,6 +109,8 @@ interface MeetingInfo {
   unresolved_issues: UnresolvedIssue[];
   /** 비효율 구간 (§12). 없으면 빈 배열 — 옛 서버면 아예 안 옵니다. */
   findings?: Finding[];
+  /** 핵심 구간 (§12 `AI-REVIEW-009`). 없으면 빈 배열. */
+  highlights?: MeetingHighlight[];
 }
 
 const params = new URLSearchParams(location.search);
@@ -162,16 +165,18 @@ function Icon({ name }: { name: 'person' | 'calendar' }) {
 function Brief({ meeting }: { meeting: MeetingInfo }) {
   const agenda = agendaItems(meeting.next_agenda ?? []);
   const issues = issueViews(meeting.unresolved_issues ?? []);
+  const highlights = highlightViews(meeting.highlights ?? []);
   const summary = meeting.summary ?? '';
   const extra = hasExtraMinutes({
     next_agenda: meeting.next_agenda ?? [],
     unresolved_issues: meeting.unresolved_issues ?? [],
   });
-  if (!extra && summary === '') return null;
+  if (!extra && summary === '' && highlights.length === 0) return null;
 
   // ⚠️ 숫자를 **지어내지 않습니다.** 있는 것만 셉니다.
   const parts: string[] = [];
   if (summary !== '') parts.push('회의 요약');
+  if (highlights.length > 0) parts.push(`핵심 구간 ${highlights.length}`);
   if (agenda.length > 0) parts.push(`다음 안건 ${agenda.length}`);
   if (issues.length > 0) parts.push(`답 안 난 것 ${issues.length}`);
 
@@ -183,6 +188,28 @@ function Brief({ meeting }: { meeting: MeetingInfo }) {
       </summary>
       <div className="brief-body">
         {summary !== '' && <p id="meeting-summary">{summary}</p>}
+        {highlights.length > 0 && (
+          <>
+            <h2 className="minutes-head">핵심 구간</h2>
+            <ul id="highlights">
+              {highlights.map((view, i) => (
+                <li key={i}>
+                  {view.at !== null && <span className="at">{view.at}</span>}
+                  <span className="what">
+                    {view.label} — {view.summary}
+                  </span>
+                  <button
+                    type="button"
+                    className="src"
+                    onClick={() => openEvidence(meetingId, view.evidence, view.summary)}
+                  >
+                    근거 발화 {view.evidence.length}건
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
         {agenda.length > 0 && (
           <>
             <h2 className="minutes-head">다음 회의에서 다룰 안건</h2>

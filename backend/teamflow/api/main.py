@@ -10,9 +10,10 @@ import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import quote, unquote
 from uuid import uuid4
 
 from fastapi import (
@@ -35,10 +36,12 @@ from pydantic import BaseModel, Field, PlainSerializer
 from sqlalchemy import delete, event, func, select
 from sqlalchemy.orm import Session
 
+from teamflow import calendar_ics
 from teamflow.audio.chunk_store import ChunkStore
 from teamflow.auth import passwords
 from teamflow.call import rooms as call_rooms
 from teamflow.call import signaling as call_signaling_module
+from teamflow.chat import attachments as chat_attachments
 from teamflow.chat import hub as chat_hub
 from teamflow.clock import as_utc, local_date
 from teamflow.config import Settings, get_settings, safe_dump
@@ -53,6 +56,8 @@ from teamflow.github import webhook as gh
 from teamflow.github.client import credentials_present
 from teamflow.jobs import retention
 from teamflow.logging_config import configure_logging
+from teamflow.mail import smtp as mail_smtp
+from teamflow.meeting import highlights as meeting_highlights
 from teamflow.meeting import speaking
 from teamflow.meeting.approval import ApprovalRequest
 from teamflow.projects import invites, permissions
@@ -1414,6 +1419,78 @@ def rotate_invite_code(
     return get_project(project_id, session, user)
 
 
+class EmailInviteIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class EmailInviteOut(BaseModel):
+    sent: bool
+    message: str
+
+
+@app.post("/api/projects/{project_id}/invite/email", response_model=EmailInviteOut)
+def send_email_invite(
+    project_id: int,
+    payload: EmailInviteIn,
+    session: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+) -> EmailInviteOut:
+    """PROJECT-002 — 이메일로 프로젝트 초대 코드를 보낸다.
+
+    ⚠️ 사용자 열거 방지: 수신 이메일의 가입·합류 여부를 조회하거나
+    응답 문구를 달리하지 않습니다.
+    ⚠️ SMTP 미설정 시 거짓 성공 대신 503 으로 정직하게 알립니다.
+    """
+    project = session.get(m.Project, project_id)
+    if project is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "프로젝트를 찾을 수 없습니다")
+    _require_can(session, project_id, user, permissions.Action.SEND_INVITE_EMAIL)
+
+    try:
+        recipient = mail_smtp.validate_email(payload.email)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+    if not project.invite_code:
+        project.invite_code = _fresh_invite_code(session)
+        session.flush()
+
+    formatted_code = invites.format_code(project.invite_code)
+    join_url = settings.app_public_url.rstrip("/") + "/app"
+
+    try:
+        mail_smtp.send_invite_email(
+            settings,
+            to_email=recipient,
+            project_title=project.title,
+            inviter_name=user.name,
+            invite_code=formatted_code,
+            join_url=join_url,
+        )
+    except mail_smtp.MailNotConfiguredError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    except mail_smtp.MailError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+
+    session.add(
+        m.AuditLog(
+            project_id=project.id,
+            actor_id=user.id,
+            action="member_invited",
+            target=f"projects/{project.id}",
+            before=None,
+            after={"recipient": mail_smtp.mask_email(recipient)},
+            at=datetime.now(UTC),
+        )
+    )
+    session.flush()
+    return EmailInviteOut(
+        sent=True,
+        message="초대 메일을 보냈습니다. 가입 여부와 관계없이 안내가 전달됩니다.",
+    )
+
+
 class GithubHealthOut(BaseModel):
     """GitHub 연결 진단. docs/15 §4.2 의 1번.
 
@@ -1744,6 +1821,8 @@ class MeetingIn(BaseModel):
     #: multitrack 만 받는다. 단일 마이크(모드 B)는 화자 분리 구현이 없어
     #: 만들어 두면 처리 단계에서 빈 결과가 나온다 — 만들 수 없게 막는다.
     capture_mode: str = "multitrack"
+    #: 이 회의가 열린 음성 채널 (선택, CHANNEL-002).
+    channel_id: int | None = None
 
 
 class MeetingOut(BaseModel):
@@ -1778,9 +1857,15 @@ def create_meeting(
     # 통신비밀보호법 L1 — 녹음을 시작하는 사람은 회의 당사자여야 한다.
     _require_project_member(session, project_id, user)
 
+    if payload.channel_id is not None:
+        channel = session.get(m.Channel, payload.channel_id)
+        if channel is None or channel.project_id != project_id:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "채널을 찾을 수 없습니다")
+
     meeting = m.Meeting(
         project_id=project_id,
         title=payload.title,
+        channel_id=payload.channel_id,
         started_at=datetime.now(UTC),
         started_by=user.id,
         capture_mode=payload.capture_mode,
@@ -2522,6 +2607,20 @@ class MeetingFindingOut(BaseModel):
     detail: dict
 
 
+class MeetingHighlightOut(BaseModel):
+    """회의 핵심 구간 하나 (정의서 §12 `AI-REVIEW-009`).
+
+    판정이 아니라 선별입니다. 화자 이름·점수 없이 시간 순으로 내려보냅니다.
+    """
+
+    kind: str
+    label: str
+    summary: str
+    start_ms: int
+    end_ms: int
+    evidence_utterance_ids: list[int]
+
+
 class MeetingDetail(BaseModel):
     id: int
     project_id: int
@@ -2551,6 +2650,9 @@ class MeetingDetail(BaseModel):
     # 만든 회의록의 일부이고 이쪽은 규칙 기반 관찰이라, 섞으면 어느 쪽이
     # 어디서 왔는지 알 수 없게 됩니다.
     findings: list[MeetingFindingOut] = []
+    # 회의 핵심 구간 (§12 `AI-REVIEW-009`). 결정·업무 도출·제안 후 합의를
+    # 시간 순으로 선별합니다.
+    highlights: list[MeetingHighlightOut] = []
 
 
 @app.get("/api/meetings/{meeting_id}", response_model=MeetingDetail)
@@ -2587,6 +2689,50 @@ def get_meeting(meeting_id: int, session: DbSession, user: CurrentUser) -> Meeti
         .order_by(m.MeetingEvent.start_ms, m.MeetingEvent.id)
     ).all()
 
+    utterance_rows = session.scalars(
+        select(m.Utterance)
+        .where(m.Utterance.meeting_id == meeting.id)
+        .order_by(m.Utterance.start_ms, m.Utterance.id)
+    ).all()
+    decision_rows = session.scalars(
+        select(m.Decision)
+        .where(m.Decision.meeting_id == meeting.id)
+        .order_by(m.Decision.id)
+    ).all()
+    candidate_rows = session.scalars(
+        select(m.MeetingTaskCandidate)
+        .where(m.MeetingTaskCandidate.meeting_id == meeting.id)
+        .order_by(m.MeetingTaskCandidate.id)
+    ).all()
+    selected_highlights = meeting_highlights.select_highlights(
+        [
+            meeting_highlights.UtteranceBrief(
+                id=u.id,
+                start_ms=u.start_ms,
+                end_ms=u.end_ms,
+                text=u.text,
+                label=u.utterance_type,
+            )
+            for u in utterance_rows
+        ],
+        [
+            meeting_highlights.DecisionBrief(
+                id=d.id,
+                content=d.content,
+                evidence=list(d.evidence_utterance_ids or []),
+            )
+            for d in decision_rows
+        ],
+        [
+            meeting_highlights.CandidateBrief(
+                id=c.id,
+                title=c.title,
+                evidence=list(c.evidence_utterance_ids or []),
+            )
+            for c in candidate_rows
+        ],
+    )
+
     return MeetingDetail(
         id=meeting.id,
         project_id=meeting.project_id,
@@ -2615,6 +2761,17 @@ def get_meeting(meeting_id: int, session: DbSession, user: CurrentUser) -> Meeti
                 detail=dict(row.detail or {}),
             )
             for row in findings
+        ],
+        highlights=[
+            MeetingHighlightOut(
+                kind=h.kind,
+                label=h.label,
+                summary=h.summary,
+                start_ms=h.start_ms,
+                end_ms=h.end_ms,
+                evidence_utterance_ids=list(h.evidence),
+            )
+            for h in selected_highlights
         ],
     )
 
@@ -5153,6 +5310,15 @@ class ReactionOut(BaseModel):
     count: int
 
 
+class AttachmentOut(BaseModel):
+    id: int
+    kind: str
+    filename: str
+    mime_type: str
+    size_bytes: int
+    url: str
+
+
 class MessageOut(BaseModel):
     id: int
     channel_id: int
@@ -5169,6 +5335,7 @@ class MessageOut(BaseModel):
     reactions: list[ReactionOut]
     #: 내가 단 반응. 없으면 `null`. 이게 없으면 누른 사람이 뗄 길을 못 찾습니다.
     my_reaction: str | None
+    attachments: list[AttachmentOut] = []
 
 
 def _for_everyone(out: MessageOut) -> dict[str, Any]:
@@ -5240,6 +5407,7 @@ def _messages_out(
     reactions = message_service.reactions_for(session, ids)
     mine = message_service.mine_for(session, ids, viewer_id)
     mentions = message_service.mentioned_names(session, ids)
+    attachments = message_service.attachments_for(session, ids)
 
     return [
         MessageOut(
@@ -5257,6 +5425,19 @@ def _messages_out(
             mentions=mentions.get(row.id, []),
             reactions=[ReactionOut(**r) for r in reactions.get(row.id, [])],
             my_reaction=mine.get(row.id),
+            attachments=[]
+            if row.deleted_at is not None
+            else [
+                AttachmentOut(
+                    id=att.id,
+                    kind=att.kind,
+                    filename=att.filename,
+                    mime_type=att.mime_type,
+                    size_bytes=att.size_bytes,
+                    url=f"/api/attachments/{att.id}",
+                )
+                for att in attachments.get(row.id, [])
+            ],
         )
         for row in rows
     ]
@@ -5462,6 +5643,105 @@ async def send_message(
     return out
 
 
+@app.post(
+    "/api/channels/{channel_id}/attachments",
+    response_model=MessageOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_attachment(
+    channel_id: int,
+    request: Request,
+    session: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    x_file_name: Annotated[str | None, Header(alias="X-File-Name")] = None,
+    x_message_body: Annotated[str | None, Header(alias="X-Message-Body")] = None,
+    x_reply_to_id: Annotated[int | None, Header(alias="X-Reply-To-Id")] = None,
+) -> MessageOut:
+    """CHAT-006·007 — 이미지·파일을 매직 바이트 검증 후 원자적으로 저장한다."""
+    _load_channel_for(session, channel_id, user)
+    raw_bytes = await request.body()
+    filename = unquote(x_file_name or "attachment")
+    caption = unquote(x_message_body or "")
+    try:
+        channel = channel_service.load_for_message(session, channel_id)
+        detected = chat_attachments.sniff_attachment(raw_bytes, filename)
+        store = chat_attachments.AttachmentStore(settings.resolved_chat_attachment_root())
+        message, _attachment = message_service.send_attachment_message(
+            session,
+            channel,
+            author_id=user.id,
+            detected=detected,
+            raw_bytes=raw_bytes,
+            store=store,
+            retention_days=settings.chat_attachment_retention_days,
+            body=caption,
+            reply_to_id=x_reply_to_id,
+        )
+    except (
+        channel_service.ChannelError,
+        message_service.MessageError,
+        chat_attachments.AttachmentError,
+    ) as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+    notification_service.record_mentions(
+        session, message, project_id=channel.project_id, author_id=user.id
+    )
+    out = _messages_out(session, [message], user.id)[0]
+    session.commit()
+    await chat_hub.hub.publish(
+        channel_id, {"kind": "message", "message": _for_everyone(out)}
+    )
+    return out
+
+
+@app.get("/api/attachments/{attachment_id}")
+def download_attachment(
+    attachment_id: int,
+    session: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+) -> Response:
+    """CHAT-006·007 — 프로젝트 구성원 인증을 거쳐 안전하게 내려보낸다."""
+    att = session.get(m.ChatAttachment, attachment_id)
+    if att is None or att.deleted_at is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "첨부 파일을 찾을 수 없습니다")
+    member = session.scalar(
+        select(m.Member.id).where(
+            m.Member.project_id == att.project_id,
+            m.Member.user_id == user.id,
+        )
+    )
+    if member is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "첨부 파일을 찾을 수 없습니다")
+    parent = session.get(m.Message, att.message_id)
+    if parent is None or parent.deleted_at is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "첨부 파일을 찾을 수 없습니다")
+    if as_utc(att.retention_until) <= datetime.now(UTC):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "보존기간이 지난 파일입니다")
+
+    store = chat_attachments.AttachmentStore(settings.resolved_chat_attachment_root())
+    try:
+        data = store.read(att.storage_key)
+    except (FileNotFoundError, chat_attachments.AttachmentError):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "첨부 파일을 찾을 수 없습니다") from None
+
+    disposition = (
+        "inline" if att.mime_type in chat_attachments.INLINE_IMAGE_MIMES else "attachment"
+    )
+    encoded_name = quote(att.filename)
+    return Response(
+        content=data,
+        media_type=att.mime_type,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": f"{disposition}; filename*=UTF-8''{encoded_name}",
+        },
+    )
+
+
 @app.patch("/api/messages/{message_id}", response_model=MessageOut)
 async def edit_message(
     message_id: int, payload: MessageEditIn, session: DbSession, user: CurrentUser
@@ -5486,11 +5766,20 @@ async def edit_message(
 
 @app.delete("/api/messages/{message_id}", response_model=MessageOut)
 async def delete_message(
-    message_id: int, session: DbSession, user: CurrentUser
+    message_id: int, session: DbSession, user: CurrentUser, settings: AppSettings
 ) -> MessageOut:
     """CHAT-003 — **행을 지우지 않습니다.** 답글이 가리킬 자리는 남습니다."""
     message = message_service.load_message(session, message_id)
     _load_channel_for(session, message.channel_id, user)
+    keys_to_remove = [
+        att.storage_key
+        for att in session.scalars(
+            select(m.ChatAttachment).where(
+                m.ChatAttachment.message_id == message.id,
+                m.ChatAttachment.deleted_at.is_(None),
+            )
+        ).all()
+    ]
     try:
         message_service.delete_message(session, message, actor_id=user.id)
     except message_service.MessageError as exc:
@@ -5498,6 +5787,10 @@ async def delete_message(
 
     out = _messages_out(session, [message], user.id)[0]
     session.commit()
+    if keys_to_remove:
+        store = chat_attachments.AttachmentStore(settings.resolved_chat_attachment_root())
+        for key in keys_to_remove:
+            store.remove(key)
     await chat_hub.hub.publish(
         message.channel_id, {"kind": "delete", "message": _for_everyone(out)}
     )
@@ -5641,6 +5934,7 @@ class CalendarItemOut(BaseModel):
     meeting_id: int | None
     who: str | None
     done: bool
+    channel_name: str | None = None
 
 
 class ScheduleIn(BaseModel):
@@ -5699,9 +5993,48 @@ def read_calendar(
             meeting_id=item.meeting_id,
             who=item.who,
             done=item.done,
+            channel_name=item.channel_name,
         )
         for item in items
     ]
+
+
+@app.get("/api/projects/{project_id}/calendar.ics")
+def export_calendar_ics(
+    project_id: int,
+    session: DbSession,
+    user: CurrentUser,
+    since: UtcDatetime | None = None,
+    until: UtcDatetime | None = None,
+) -> Response:
+    """NFR-006 — 프로젝트 일정을 RFC 5545 `.ics` 로 내보낸다.
+
+    구글·애플·아웃룩 캘린더에서 그대로 가져올 수 있으며,
+    구성원 인증을 통과한 사용자에게만 내려보냅니다.
+    """
+    _require_project_member(session, project_id, user)
+    project = session.get(m.Project, project_id)
+    if project is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "프로젝트를 찾을 수 없습니다")
+
+    now = datetime.now(UTC)
+    start = since if since is not None else now - timedelta(days=90)
+    end = until if until is not None else now + timedelta(days=365)
+    try:
+        items = calendar_service.collect(session, project_id, since=start, until=end)
+    except calendar_service.CalendarError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+    body = calendar_ics.render_ics(project.title, items, now=now)
+    return Response(
+        content=body.encode("utf-8"),
+        media_type="text/calendar; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="teamflow-project-{project_id}.ics"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @app.post(
