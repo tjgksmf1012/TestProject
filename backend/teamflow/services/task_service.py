@@ -104,7 +104,10 @@ def list_tasks(session: Session, project_id: int) -> list[dict]:
     blocked_map: dict[int, list[int]] = {}
     if task_ids:
         for dep in session.scalars(
-            select(m.TaskDependency).where(m.TaskDependency.successor_id.in_(task_ids))
+            select(m.TaskDependency).where(
+                m.TaskDependency.successor_id.in_(task_ids),
+                m.TaskDependency.predecessor_id.in_(live.live_task_ids()),
+            )
         ).all():
             blocked_map.setdefault(dep.successor_id, []).append(dep.predecessor_id)
 
@@ -128,6 +131,56 @@ def list_tasks(session: Session, project_id: int) -> list[dict]:
         }
         for task in rows
     ]
+
+
+def get_task_dict(session: Session, project_id: int, task_id: int) -> dict | None:
+    """단일 업무 1건만 `list_tasks` 와 동일한 사전 형태로 직렬화한다."""
+    task = session.scalars(
+        live.live_tasks().where(
+            m.Task.project_id == project_id,
+            m.Task.id == task_id,
+        )
+    ).one_or_none()
+    if task is None:
+        return None
+    origin: dict | None = None
+    if task.origin_candidate_id:
+        pair = session.execute(
+            select(m.MeetingTaskCandidate, m.Meeting)
+            .join(m.Meeting, m.Meeting.id == m.MeetingTaskCandidate.meeting_id)
+            .where(m.MeetingTaskCandidate.id == task.origin_candidate_id)
+        ).one_or_none()
+        if pair is not None:
+            candidate, meeting = pair
+            origin = {
+                "candidate_id": candidate.id,
+                "meeting_id": meeting.id,
+                "meeting_title": meeting.title,
+                "evidence_utterance_ids": list(candidate.evidence_utterance_ids or []),
+            }
+    who = assignees.of_tasks(session, [task.id])
+    preds = sorted(
+        session.scalars(
+            select(m.TaskDependency.predecessor_id).where(
+                m.TaskDependency.successor_id == task.id,
+                m.TaskDependency.predecessor_id.in_(live.live_task_ids()),
+            )
+        ).all()
+    )
+    return {
+        "id": task.id,
+        "title": task.title,
+        "assignee_ids": who.get(task.id, []),
+        "status": task.status,
+        "priority": task.priority,
+        "start_date": task.start_date.date().isoformat() if task.start_date else None,
+        "deadline": task.deadline.date().isoformat() if task.deadline else None,
+        "completed_at": (
+            _aware(task.completed_at).isoformat() if task.completed_at else None
+        ),
+        "origin": origin,
+        "blocked_by": preds,
+    }
 
 
 def _emit(
@@ -340,6 +393,7 @@ def create_task(
     start_date: date | None = None,
     deadline: date | None = None,
     assignee_ids: list[int] | None = None,
+    blocked_by: list[int] | None = None,
 ) -> m.Task:
     """새 업무를 생성한다 (수동 생성).
 
@@ -377,6 +431,19 @@ def create_task(
                 "이 프로젝트의 팀원이 아닌 사람은 담당자로 지정할 수 없습니다"
             )
 
+    clean_preds = sorted(set(blocked_by or []))
+    if clean_preds:
+        valid_ids = set(
+            session.scalars(
+                live.live_task_ids().where(
+                    m.Task.project_id == project_id,
+                    m.Task.id.in_(clean_preds),
+                )
+            ).all()
+        )
+        if len(valid_ids) != len(clean_preds):
+            raise TaskError("이 프로젝트의 업무만 선행 업무로 지정할 수 없습니다")
+
     start_val = (
         datetime.combine(start_date, datetime.min.time(), tzinfo=UTC) if start_date else None
     )
@@ -391,6 +458,7 @@ def create_task(
         priority=priority,
         start_date=start_val,
         deadline=deadline_val,
+        completed_at=_now() if status == vocab.TaskStatus.DONE else None,
         origin_candidate_id=None,
     )
     session.add(task)
@@ -398,6 +466,8 @@ def create_task(
 
     if wanted:
         assignees.replace(session, task.id, wanted)
+    for pred_id in clean_preds:
+        session.add(m.TaskDependency(predecessor_id=pred_id, successor_id=task.id))
 
     session.flush()
     return task
@@ -462,22 +532,28 @@ def change_task(
     if priority is not None and priority not in PRIORITIES:
         raise TaskError(f"알 수 없는 우선순위입니다: {priority}")
 
+    effective_start = (
+        datetime.combine(start_date, datetime.min.time(), tzinfo=UTC)
+        if start_date_provided and start_date is not None
+        else (None if start_date_provided else task.start_date)
+    )
+    effective_deadline = (
+        datetime.combine(deadline, datetime.min.time(), tzinfo=UTC)
+        if deadline_provided and deadline is not None
+        else (None if deadline_provided else task.deadline)
+    )
+    if (
+        effective_start is not None
+        and effective_deadline is not None
+        and effective_start.date() > effective_deadline.date()
+    ):
+        raise TaskError("마감일은 시작일 이후여야 합니다")
+
     if deadline_provided:
         _change_deadline(session, task, deadline, actor_id, reason)
 
     if start_date_provided:
-        new_start = (
-            datetime.combine(start_date, datetime.min.time(), tzinfo=UTC)
-            if start_date
-            else None
-        )
-        if (
-            new_start is not None
-            and task.deadline is not None
-            and new_start.date() > task.deadline.date()
-        ):
-            raise TaskError("마감일은 시작일 이후여야 합니다")
-        task.start_date = new_start
+        task.start_date = effective_start
 
     if status is not None and status != task.status:
         _change_status(session, task, status, actor_id)
@@ -500,6 +576,30 @@ def change_task(
             )
             if len(valid_ids) != len(clean_preds):
                 raise TaskError("이 프로젝트의 업무만 선행 업무로 지정할 수 있습니다")
+            # 순환 의존성 검사 (A -> B -> ... -> A 금지)
+            proj_task_ids = set(
+                session.scalars(
+                    live.live_task_ids().where(m.Task.project_id == project_id)
+                ).all()
+            )
+            pred_of: dict[int, list[int]] = {}
+            for p_id, s_id in session.execute(
+                select(m.TaskDependency.predecessor_id, m.TaskDependency.successor_id).where(
+                    m.TaskDependency.successor_id.in_(proj_task_ids)
+                )
+            ).all():
+                if s_id != task.id:
+                    pred_of.setdefault(int(s_id), []).append(int(p_id))
+            stack = list(clean_preds)
+            visited: set[int] = set()
+            while stack:
+                cur = stack.pop()
+                if cur == task.id:
+                    raise TaskError("순환하는 선행 업무 관계는 지정할 수 없습니다")
+                if cur in visited:
+                    continue
+                visited.add(cur)
+                stack.extend(pred_of.get(cur, ()))
         existing = session.scalars(
             select(m.TaskDependency).where(m.TaskDependency.successor_id == task.id)
         ).all()
@@ -609,7 +709,7 @@ def _log_deletion(session: Session, task: m.Task, actor_id: int) -> None:
             actor_id=actor_id,
             action="task_deleted",
             target=f"task:{task.id}",
-            before={"status": task.status},
+            before={"status": task.status, "title": task.title},
             after={"deleted": True},
             at=task.deleted_at,
         )

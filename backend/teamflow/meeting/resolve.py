@@ -111,10 +111,15 @@ def resolve_assignee(hint: str | None, members: list[TeamMemberName]) -> Assigne
     if cleaned in _ROLE_WORDS or hint.strip() in _ROLE_WORDS:
         return AssigneeMatch(None, None, 0.0, f"역할 표현이지 이름이 아님: {hint!r}")
 
-    # 1) 정확히 일치
-    for member in members:
-        if cleaned in member.candidates():
-            return AssigneeMatch(member.user_id, member.name, 1.0, "정확히 일치")
+    # 1) 정확히 일치 — 동명이인·같은 이름(예: 김민수/이민수 → "민수")이 여럿이면 모호함 처리
+    exact = [member for member in members if cleaned in member.candidates()]
+    if len(exact) == 1:
+        return AssigneeMatch(exact[0].user_id, exact[0].name, 1.0, "정확히 일치")
+    if len(exact) > 1:
+        names = "/".join(m.name for m in exact[:3])
+        return AssigneeMatch(
+            None, None, 1.0, f"모호함: {cleaned!r} 가 {names} 여러 명과 정확히 일치"
+        )
 
     # 2) 퍼지 매칭. 후보 문자열 중 가장 높은 점수를 그 멤버의 점수로 쓴다.
     scored: list[tuple[float, TeamMemberName, str]] = []
@@ -219,7 +224,11 @@ def resolve_deadline(hint: str | None, meeting_date: date) -> DeadlineMatch:
             return DeadlineMatch(None, 0.0, f"잘못된 날짜: {hint!r}")
         # 이미 지난 달이면 내년으로 (12월 회의에서 "1월 5일")
         if result < meeting_date - timedelta(days=180):
-            result = date(year + 1, mo, d)
+            try:
+                result = date(year + 1, mo, d)
+            except ValueError:
+                # 윤년 2월 29일 → 평년이면 2월 28일로 보정하지 않고 모호/잘못된 날짜로 거절
+                return DeadlineMatch(None, 0.0, f"잘못된 날짜: {hint!r}")
         return DeadlineMatch(result, 1.0, "절대 날짜(월일)")
 
     # ── 상대 표현 ────────────────────────────────────────────
@@ -245,14 +254,16 @@ def resolve_deadline(hint: str | None, meeting_date: date) -> DeadlineMatch:
         return DeadlineMatch(meeting_date + timedelta(days=7), 0.9, "일주일 이내")
     m = re.search(r"(\d+)일\s*" + _WITHIN, text)
     if m:
-        return DeadlineMatch(
-            meeting_date + timedelta(days=int(m.group(1))), 0.9, "N일 이내"
-        )
+        days_val = int(m.group(1))
+        if days_val > 3650:
+            return DeadlineMatch(None, 0.0, f"허용 범위를 넘는 기간: {hint!r}")
+        return DeadlineMatch(meeting_date + timedelta(days=days_val), 0.9, "N일 이내")
     m = re.search(r"(\d+)주\s*" + _WITHIN, text)
     if m:
-        return DeadlineMatch(
-            meeting_date + timedelta(weeks=int(m.group(1))), 0.9, "N주 이내"
-        )
+        weeks_val = int(m.group(1))
+        if weeks_val > 520:
+            return DeadlineMatch(None, 0.0, f"허용 범위를 넘는 기간: {hint!r}")
+        return DeadlineMatch(meeting_date + timedelta(weeks=weeks_val), 0.9, "N주 이내")
 
     # ── 일자만: "8일까지". 이번 달 기준, 이미 지났으면 다음 달 ──
     m = re.fullmatch(r"(\d{1,2})일(?:까지|에)?", text)

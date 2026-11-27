@@ -198,7 +198,8 @@ def apply_approval(
         )
 
     # ── 승인 ────────────────────────────────────────────────
-    title = (request.title_override or candidate.title).strip()
+    raw_override = request.title_override.strip() if request.title_override is not None else ""
+    title = (raw_override or candidate.title).strip()
     assignee_id = (
         request.assignee_override
         if request.assignee_override is not None
@@ -331,8 +332,9 @@ def apply_batch(
     호출자가 `failures` 를 보고 해당 항목만 다시 요청하면 된다.
     """
     outcome = BatchOutcome()
+    working = dict(candidates)
     for request in requests:
-        candidate = candidates.get(request.candidate_id)
+        candidate = working.get(request.candidate_id)
         if candidate is None:
             # ⚠️ 예전에는 `continue` 로 조용히 넘어갔다.
             #
@@ -356,6 +358,7 @@ def apply_batch(
         if not result.ok:
             outcome.failures[request.candidate_id] = result.errors
             continue
+        working[request.candidate_id] = result.candidate
         outcome.updated.append(result.candidate)
         outcome.audit.extend(result.audit)
         if result.task is not None:

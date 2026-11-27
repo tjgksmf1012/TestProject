@@ -94,8 +94,10 @@ def send_email(
                 if user and password:
                     server.login(user, password)
                 server.send_message(msg)
-    except OSError as exc:
-        raise MailError(f"SMTP 전송에 실패했습니다: {exc}") from exc
+    except (OSError, smtplib.SMTPException) as exc:
+        raise MailError(
+            "메일 서버(SMTP) 연결 또는 전송에 실패했습니다. 잠시 후 다시 시도해 주세요."
+        ) from exc
 
 
 def send_invite_email(

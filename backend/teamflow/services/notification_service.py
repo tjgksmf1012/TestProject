@@ -30,8 +30,9 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from teamflow.clock import as_utc
-from teamflow.db import assignees, live, vocab
+from teamflow.clock import as_utc, local_date
+from teamflow.db import assignees, vocab
+from teamflow.db import live as task_live
 from teamflow.db import models as m
 from teamflow.db.vocab import NotificationKind
 from teamflow.github import linking as gh_linking
@@ -251,23 +252,29 @@ def github_event_word() -> str:
     return presenting.event_label(str(next(iter(kinds))))
 
 
-def mark_read(session: Session, user_id: int, notification_ids: list[int]) -> int:
+def mark_read(
+    session: Session,
+    user_id: int,
+    notification_ids: list[int],
+    *,
+    project_id: int | None = None,
+) -> int:
     """읽음 표시.
 
     ⚠️ **남의 알림은 못 읽습니다.** `user_id` 로 한 번 더 거릅니다 —
     번호만 알면 남의 알림을 지울 수 있으면 안 됩니다.
+    `project_id` 가 주어지면 다른 프로젝트의 알림도 건드리지 않습니다.
     """
     if not notification_ids:
         return 0
-    rows = list(
-        session.scalars(
-            select(m.Notification).where(
-                m.Notification.id.in_(notification_ids),
-                m.Notification.user_id == user_id,
-                m.Notification.read_at.is_(None),
-            )
-        ).all()
-    )
+    conditions = [
+        m.Notification.id.in_(notification_ids),
+        m.Notification.user_id == user_id,
+        m.Notification.read_at.is_(None),
+    ]
+    if project_id is not None:
+        conditions.append(m.Notification.project_id == project_id)
+    rows = list(session.scalars(select(m.Notification).where(*conditions)).all())
     now = datetime.now(UTC)
     for row in rows:
         row.read_at = now
@@ -314,7 +321,115 @@ def mark_all_read(session: Session, user_id: int, project_id: int) -> int:
 # ══════════════════════════════════════════════════════════════
 
 
-def _text_for(session: Session, row: m.Notification) -> str:
+@dataclass(frozen=True)
+class _NotificationLookup:
+    """`collect` 가 행마다 `session.get` 을 반복하지 않도록 한 번에 모아 둔 맵."""
+
+    messages: dict[int, m.Message]
+    channels: dict[int, m.Channel]
+    users: dict[int, m.User]
+    tasks: dict[int, m.Task]
+    meetings: dict[int, m.Meeting]
+    github_events: dict[int, m.GithubEvent]
+    github_links: dict[tuple[int, int], m.TaskGithubLink]
+
+
+def _preload_lookup(session: Session, rows: list[m.Notification]) -> _NotificationLookup:
+    msg_ids = {r.message_id for r in rows if r.message_id is not None}
+    task_ids = {r.task_id for r in rows if r.task_id is not None}
+    meeting_ids = {r.meeting_id for r in rows if r.meeting_id is not None}
+    gh_ids = {r.github_event_id for r in rows if r.github_event_id is not None}
+
+    messages = (
+        {
+            msg.id: msg
+            for msg in session.scalars(select(m.Message).where(m.Message.id.in_(msg_ids))).all()
+        }
+        if msg_ids
+        else {}
+    )
+    channel_ids = {msg.channel_id for msg in messages.values()}
+    author_ids = {msg.author_id for msg in messages.values() if msg.deleted_at is None}
+
+    channels = (
+        {
+            ch.id: ch
+            for ch in session.scalars(
+                select(m.Channel).where(m.Channel.id.in_(channel_ids))
+            ).all()
+        }
+        if channel_ids
+        else {}
+    )
+    users = (
+        {
+            u.id: u
+            for u in session.scalars(select(m.User).where(m.User.id.in_(author_ids))).all()
+        }
+        if author_ids
+        else {}
+    )
+    tasks = (
+        {
+            t.id: t
+            for t in session.scalars(select(m.Task).where(m.Task.id.in_(task_ids))).all()
+        }
+        if task_ids
+        else {}
+    )
+    meetings = (
+        {
+            mt.id: mt
+            for mt in session.scalars(
+                select(m.Meeting).where(m.Meeting.id.in_(meeting_ids))
+            ).all()
+        }
+        if meeting_ids
+        else {}
+    )
+    github_events = (
+        {
+            ev.id: ev
+            for ev in session.scalars(
+                select(m.GithubEvent).where(m.GithubEvent.id.in_(gh_ids))
+            ).all()
+        }
+        if gh_ids
+        else {}
+    )
+    link_pairs = {
+        (r.task_id, r.github_event_id)
+        for r in rows
+        if r.task_id is not None and r.github_event_id is not None
+    }
+    github_links: dict[tuple[int, int], m.TaskGithubLink] = {}
+    if link_pairs:
+        link_task_ids = {t_id for t_id, _ in link_pairs}
+        link_ev_ids = {e_id for _, e_id in link_pairs}
+        for lnk in session.scalars(
+            select(m.TaskGithubLink).where(
+                m.TaskGithubLink.task_id.in_(link_task_ids),
+                m.TaskGithubLink.github_event_id.in_(link_ev_ids),
+            )
+        ).all():
+            github_links[(lnk.task_id, lnk.github_event_id)] = lnk
+
+    return _NotificationLookup(
+        messages=messages,
+        channels=channels,
+        users=users,
+        tasks=tasks,
+        meetings=meetings,
+        github_events=github_events,
+        github_links=github_links,
+    )
+
+
+def _text_for(
+    session: Session,
+    row: m.Notification,
+    lookup: _NotificationLookup | None = None,
+) -> str:
     """저장된 알림을 **지금** 문장으로 만든다.
 
     ⚠️ 문장을 저장하지 않는 이유가 여기 있습니다 — 업무 이름을 고치면
@@ -322,21 +437,33 @@ def _text_for(session: Session, row: m.Notification) -> str:
     """
     kind = row.kind
     if kind == NotificationKind.MENTION and row.message_id is not None:
-        message = session.get(m.Message, row.message_id)
+        message = (
+            lookup.messages.get(row.message_id)
+            if lookup is not None
+            else session.get(m.Message, row.message_id)
+        )
         if message is None:
             return "부른 메시지를 찾을 수 없습니다"
-        where = _which_channel(session, message)
+        where = _which_channel(session, message, lookup)
         if message.deleted_at is not None:
             # ⚠️ 지운 글의 본문을 알림으로 되살리면 지운 것이 지운 것이 아닙니다.
             #    ⚠️ **이 갈래에도 자리를 적습니다** (결함 397) — 안 적으면
             #    지워진 부름이 둘일 때 또 똑같은 두 줄이 됩니다.
             return f"{where}에서 나를 부른 메시지가 지워졌습니다"
-        author = session.get(m.User, message.author_id)
+        author = (
+            lookup.users.get(message.author_id)
+            if lookup is not None
+            else session.get(m.User, message.author_id)
+        )
         who = author.name if author is not None else "누군가"
         return f"{who} 님이 {where}에서 나를 불렀습니다"
 
     if kind == NotificationKind.ASSIGNED and row.task_id is not None:
-        task = session.get(m.Task, row.task_id)
+        task = (
+            lookup.tasks.get(row.task_id)
+            if lookup is not None
+            else session.get(m.Task, row.task_id)
+        )
         return (
             f"업무를 맡았습니다 — {task.title}"
             if task is not None
@@ -344,7 +471,11 @@ def _text_for(session: Session, row: m.Notification) -> str:
         )
 
     if kind == NotificationKind.MEETING_SOON and row.meeting_id is not None:
-        meeting = session.get(m.Meeting, row.meeting_id)
+        meeting = (
+            lookup.meetings.get(row.meeting_id)
+            if lookup is not None
+            else session.get(m.Meeting, row.meeting_id)
+        )
         # ⚠️ 예전에는 여기만 「이름 없는 회의」였습니다 (결함 285) —
         #    화면은 「제목 없는 회의」라고 부릅니다. 낱말 하나가 달라도
         #    사람은 다른 것으로 읽습니다. 이름은 한 벌에서 옵니다.
@@ -352,16 +483,24 @@ def _text_for(session: Session, row: m.Notification) -> str:
         return f"곧 회의가 시작됩니다 — {title or '회의를 찾을 수 없습니다'}"
 
     if kind == NotificationKind.GITHUB and row.task_id is not None:
-        task = session.get(m.Task, row.task_id)
+        task = (
+            lookup.tasks.get(row.task_id)
+            if lookup is not None
+            else session.get(m.Task, row.task_id)
+        )
         if task is None:
             return "연결된 업무를 찾을 수 없습니다"
-        return f"{github_event_word()} — {task.title}{_which_pull(session, row)}"
+        return f"{github_event_word()} — {task.title}{_which_pull(session, row, lookup)}"
 
     # ⚠️ 모르는 종류를 그럴듯한 문장으로 지어내지 않습니다.
     return "알림"
 
 
-def _channel_of(session: Session, row: m.Notification) -> int | None:
+def _channel_of(
+    session: Session,
+    row: m.Notification,
+    lookup: _NotificationLookup | None = None,
+) -> int | None:
     """이 부름이 **어느 채널**의 것인가 — 번호로 (결함 417).
 
     ⚠️ `_which_channel` 은 사람이 읽을 **이름**을 만듭니다. 화면이 그
@@ -376,11 +515,19 @@ def _channel_of(session: Session, row: m.Notification) -> int | None:
     """
     if row.kind != NotificationKind.MENTION or row.message_id is None:
         return None
-    message = session.get(m.Message, row.message_id)
+    message = (
+        lookup.messages.get(row.message_id)
+        if lookup is not None
+        else session.get(m.Message, row.message_id)
+    )
     return None if message is None else message.channel_id
 
 
-def _which_channel(session: Session, message: m.Message) -> str:
+def _which_channel(
+    session: Session,
+    message: m.Message,
+    lookup: _NotificationLookup | None = None,
+) -> str:
     """이 부름이 **어느 채널**에서 왔는가 (결함 397).
 
     ## ⚠️ 왜 필요한가
@@ -405,13 +552,21 @@ def _which_channel(session: Session, message: m.Message) -> str:
     ⚠️ **모르면 옛 낱말로 돌아갑니다.** 채널이 지워졌거나 못 찾으면
     「대화」입니다 — 없는 이름을 지어내지 않습니다.
     """
-    channel = session.get(m.Channel, message.channel_id)
+    channel = (
+        lookup.channels.get(message.channel_id)
+        if lookup is not None
+        else session.get(m.Channel, message.channel_id)
+    )
     if channel is None or not (channel.name or "").strip():
         return "대화"
     return f"{channel.name.strip()} 채널"
 
 
-def _which_pull(session: Session, row: m.Notification) -> str:
+def _which_pull(
+    session: Session,
+    row: m.Notification,
+    lookup: _NotificationLookup | None = None,
+) -> str:
     """어느 PR 인가, 그리고 그 연결이 **확정인가 추정인가** (결함 396).
 
     ## ⚠️ 왜 필요한가
@@ -438,14 +593,22 @@ def _which_pull(session: Session, row: m.Notification) -> str:
     """
     if row.github_event_id is None:
         return ""
-    event = session.get(m.GithubEvent, row.github_event_id)
+    event = (
+        lookup.github_events.get(row.github_event_id)
+        if lookup is not None
+        else session.get(m.GithubEvent, row.github_event_id)
+    )
     if event is None:
         return ""
     pull = (event.payload or {}).get("pull_request") or {}
     number = pull.get("number")
     where = f"{event.repo}#{number}" if number is not None else event.repo
 
-    link = session.get(m.TaskGithubLink, (row.task_id, row.github_event_id))
+    link = (
+        lookup.github_links.get((row.task_id, row.github_event_id))
+        if (lookup is not None and row.task_id is not None)
+        else session.get(m.TaskGithubLink, (row.task_id, row.github_event_id))
+    )
     if link is not None and float(link.relevance) < gh_linking.CONFIRMED_THRESHOLD:
         return f" · {where} (추정 — 확인 필요)"
     return f" · {where}"
@@ -460,25 +623,28 @@ def collect(
     """
     notices: list[Notice] = []
 
-    rows = session.scalars(
-        select(m.Notification)
-        .where(
-            m.Notification.user_id == user_id,
-            m.Notification.project_id == project_id,
-        )
-        .order_by(m.Notification.id.desc())
-        .limit(MAX_ITEMS)
-    ).all()
+    rows = list(
+        session.scalars(
+            select(m.Notification)
+            .where(
+                m.Notification.user_id == user_id,
+                m.Notification.project_id == project_id,
+            )
+            .order_by(m.Notification.id.desc())
+            .limit(MAX_ITEMS)
+        ).all()
+    )
+    lookup = _preload_lookup(session, rows)
     for row in rows:
         notices.append(
             Notice(
                 kind=row.kind,
                 at=as_utc(row.created_at),
-                text=_text_for(session, row),
+                text=_text_for(session, row, lookup),
                 task_id=row.task_id,
                 meeting_id=row.meeting_id,
                 message_id=row.message_id,
-                channel_id=_channel_of(session, row),
+                channel_id=_channel_of(session, row, lookup),
                 notification_id=row.id,
                 read=row.read_at is not None,
             )
@@ -525,7 +691,7 @@ def deadline_notices(
     ⚠️ 끝난 업무는 안 나옵니다. 마감일이 지났어도 끝냈으면 지연이 아닙니다.
     """
     tasks = session.scalars(
-        live.live_tasks().where(
+        task_live.live_tasks().where(
             m.Task.project_id == project_id,
             m.Task.id.in_(assignees.task_ids_of(user_id)),
             m.Task.deadline.is_not(None),
@@ -534,12 +700,14 @@ def deadline_notices(
     ).all()
 
     out: list[Notice] = []
-    soon_edge = now + timedelta(days=SOON_DAYS)
+    today = local_date(now)
+    soon_edge = today + timedelta(days=SOON_DAYS)
     for task in tasks:
         due = as_utc(task.deadline) if task.deadline is not None else None
         if due is None:
             continue
-        if due < now:
+        due_day = local_date(due)
+        if due_day < today:
             out.append(
                 Notice(
                     kind=str(NotificationKind.OVERDUE),
@@ -548,7 +716,7 @@ def deadline_notices(
                     task_id=task.id,
                 )
             )
-        elif due <= soon_edge:
+        elif due_day <= soon_edge:
             out.append(
                 Notice(
                     kind=str(NotificationKind.DUE_SOON),

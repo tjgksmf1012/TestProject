@@ -13,9 +13,10 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
+from teamflow.clock import as_utc
 from teamflow.contribution import sharing
 from teamflow.contribution.confidence import CoverageStats
 from teamflow.contribution.events import (
@@ -272,9 +273,18 @@ def _remembered_role_shares(session: Session, project_id: int) -> dict[int, dict
 
 def load_coverage(session: Session, project_id: int) -> CoverageStats:
     """신뢰도 계산의 입력. 데이터가 얼마나 갖춰졌는지."""
+    now_utc = datetime.now(UTC)
+    # 아직 열리지 않은 미래 예약 회의는 신뢰도 분모(meetings_total)에서 제외한다.
     meetings_total = (
         session.scalar(
-            select(func.count(m.Meeting.id)).where(m.Meeting.project_id == project_id)
+            select(func.count(m.Meeting.id)).where(
+                m.Meeting.project_id == project_id,
+                or_(
+                    m.Meeting.started_at.is_not(None),
+                    m.Meeting.scheduled_at.is_(None),
+                    m.Meeting.scheduled_at <= now_utc,
+                ),
+            )
         )
         or 0
     )
@@ -301,6 +311,7 @@ def load_coverage(session: Session, project_id: int) -> CoverageStats:
         session.scalar(
             select(func.count(m.Utterance.id)).where(
                 m.Utterance.meeting_id.in_(meeting_ids),
+                m.Utterance.speaker_id.is_not(None),
                 m.Utterance.speaker_source.in_(vocab.certain_values()),
             )
         )
@@ -356,8 +367,9 @@ def load_coverage(session: Session, project_id: int) -> CoverageStats:
     # GitHub 연동 UI가 제거된 프로젝트(github_repo 미설정)는
     # 연결 전 커버리지 감점을 적용하지 않는다.
     if project and project.started_at and project.github_repo:
-        end = project.deadline or datetime.now(project.started_at.tzinfo)
-        project_days = max(0, (end - project.started_at).days)
+        started_utc = as_utc(project.started_at)
+        end_utc = as_utc(project.deadline) if project.deadline is not None else now_utc
+        project_days = max(0, (end_utc - started_utc).days)
         # ⚠️ `github_connected_at`(이름을 **적어 넣은** 시각)이 아니라
         # `github_verified_at`(서명된 배달이 **처음 도착한** 시각)입니다.
         #
@@ -370,7 +382,8 @@ def load_coverage(session: Session, project_id: int) -> CoverageStats:
         # 높게 나오면 그건 신뢰도가 아니라 거짓말이고, 이 시스템에서는
         # 성적에 쓰일 수 있는 값을 뒷받침하는 숫자입니다.
         if project.github_verified_at:
-            github_days = max(0, (end - project.github_verified_at).days)
+            verified_days = (end_utc - as_utc(project.github_verified_at)).days
+            github_days = max(0, min(project_days, verified_days))
 
     member_count = (
         session.scalar(

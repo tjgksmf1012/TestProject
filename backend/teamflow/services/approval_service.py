@@ -81,7 +81,7 @@ def review_candidates(
         today = (
             local_date(meeting.started_at)
             if meeting and meeting.started_at
-            else now.date()
+            else local_date(now)
         )
 
     candidates = load_candidates(session, meeting_id)

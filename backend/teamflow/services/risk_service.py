@@ -68,8 +68,12 @@ def _edges(session: Session, project_id: int) -> list[tuple[int, int]]:
     mine = set(
         session.scalars(live.live_task_ids().where(m.Task.project_id == project_id))
     )
+    if not mine:
+        return []
     rows = session.execute(
-        select(m.TaskDependency.predecessor_id, m.TaskDependency.successor_id)
+        select(m.TaskDependency.predecessor_id, m.TaskDependency.successor_id).where(
+            m.TaskDependency.successor_id.in_(mine)
+        )
     ).all()
     return [(p, s) for p, s in rows if p in mine and s in mine]
 

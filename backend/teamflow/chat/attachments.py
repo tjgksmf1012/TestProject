@@ -112,7 +112,7 @@ def _extension(filename: str) -> str:
 
 
 def _looks_like_markup_or_script(data: bytes) -> bool:
-    head = data[:512].lstrip().lower()
+    head = data[:512].lstrip(b"\xef\xbb\xbf").lstrip().lower()
     return (
         head.startswith(b"<svg")
         or head.startswith(b"<!doctype html")

@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class PurgeReport:
     deleted_assets: list[int] = field(default_factory=list)
+    deleted_untracked_tracks: list[int] = field(default_factory=list)
     freed_bytes: int = 0
     missing_files: list[int] = field(default_factory=list)
     failed: dict[int, str] = field(default_factory=dict)
@@ -45,8 +46,9 @@ class PurgeReport:
         return not self.failed
 
     def summary(self) -> str:
+        total_audio = len(self.deleted_assets) + len(self.deleted_untracked_tracks)
         return (
-            f"오디오 {len(self.deleted_assets)}건 삭제 "
+            f"오디오 {total_audio}건 삭제 "
             f"({self.freed_bytes / 1024 / 1024:.1f}MB 확보), "
             f"성문 {len(self.revoked_voiceprints)}건 폐기, "
             f"실패 {len(self.failed)}건"
@@ -344,15 +346,17 @@ def revoke_user_data(
     #
     # 그 약속은 **이 프로젝트 안에서** 한 것입니다. 동의한 범위를 넘는
     # 삭제는 되돌릴 수 없으므로, 넓게 지우는 쪽으로 기울면 안 됩니다.
-    track_ids = session.scalars(
-        select(m.MeetingTrack.id)
+    track_rows = session.execute(
+        select(m.MeetingTrack.id, m.MeetingTrack.meeting_id)
         .join(m.Meeting, m.Meeting.id == m.MeetingTrack.meeting_id)
         .where(
             m.MeetingTrack.user_id == user_id,
             m.Meeting.project_id == project_id,
         )
     ).all()
+    track_ids = [int(tid) for tid, _ in track_rows]
 
+    handled_keys: set[str] = set()
     if track_ids:
         assets = session.scalars(
             select(m.AudioAsset).where(
@@ -361,6 +365,7 @@ def revoke_user_data(
             )
         ).all()
         for asset in assets:
+            handled_keys.add(asset.storage_key)
             removed, size, error = _safe_remove(storage_root, asset.storage_key)
             if error:
                 report.failed[asset.id] = error
@@ -371,6 +376,19 @@ def revoke_user_data(
             asset.deleted_reason = REASON_USER_REQUEST
             report.deleted_assets.append(asset.id)
             report.freed_bytes += size or (asset.bytes or 0)
+
+        # AudioAsset 이 아직 생기지 않은 미완료/중단 트랙의 원본 청크도 디스크에서 반드시 제거한다.
+        for track_id, meeting_id in track_rows:
+            key = f"meetings/{int(meeting_id)}/tracks/{int(track_id)}"
+            if key in handled_keys:
+                continue
+            removed, size, error = _safe_remove(storage_root, key)
+            if error:
+                report.failed[-int(track_id)] = error
+                continue
+            if removed:
+                report.deleted_untracked_tracks.append(int(track_id))
+                report.freed_bytes += size
 
     vp_report = revoke_project_voiceprints_for_user(session, user_id, project_id, now=now)
     report.revoked_voiceprints = vp_report.revoked_voiceprints
@@ -383,7 +401,8 @@ def revoke_user_data(
             target=f"users/{user_id}",
             before={},
             after={
-                "deleted_assets": len(report.deleted_assets),
+                "deleted_assets": len(report.deleted_assets)
+                + len(report.deleted_untracked_tracks),
                 "revoked_voiceprints": len(report.revoked_voiceprints),
                 "at": now.isoformat(),
             },

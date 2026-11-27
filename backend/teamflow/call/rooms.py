@@ -104,7 +104,11 @@ class CallRooms:
             # 없다고만 답합니다 — 여기서도 존재 여부를 흘리지 않습니다.
             return Decision(False, "not_in_room", "받을 사람이 통화에 없습니다")
 
-        await send(plan.payload or {})
+        try:
+            await send(plan.payload or {})
+        except Exception:
+            logger.debug("중계 전송 실패 connection=%s", plan.to_connection)
+            return Decision(False, "not_in_room", "받을 사람이 통화에 없습니다")
         return Decision(True)
 
     async def announce(self, meeting_id: int) -> None:

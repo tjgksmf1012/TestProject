@@ -102,7 +102,7 @@ def search_tasks(
 
     conditions = []
     if len(query.strip()) >= MIN_QUERY:
-        conditions.append(m.Task.title.like(_like(query.strip()), escape="\\"))
+        conditions.append(m.Task.title.ilike(_like(query.strip()), escape="\\"))
     if assignee_id is not None:
         # 담당자가 여럿이면 **그 안에 있으면** 걸립니다 (`TASK-006`).
         conditions.append(m.Task.id.in_(assignees.task_ids_of(assignee_id)))
@@ -151,7 +151,9 @@ def search_meetings(
     """
     conditions = []
     if len(query.strip()) >= MIN_QUERY:
-        conditions.append(m.Meeting.title.like(_like(query.strip()), escape="\\"))
+        conditions.append(m.Meeting.title.ilike(_like(query.strip()), escape="\\"))
+    if since is not None and until is not None and as_utc(until) < as_utc(since):
+        raise SearchError("끝나는 날이 시작하는 날보다 앞섭니다")
     if since is not None:
         conditions.append(
             or_(m.Meeting.started_at >= since, m.Meeting.scheduled_at >= since)
@@ -198,12 +200,12 @@ def search_utterances(session: Session, project_id: int, query: str) -> list[Hit
         return []
 
     rows = session.execute(
-        select(m.Utterance, m.Meeting.title, m.User.name)
+        select(m.Utterance.meeting_id, m.Utterance.text, m.Meeting.title, m.User.name)
         .join(m.Meeting, m.Meeting.id == m.Utterance.meeting_id)
         .outerjoin(m.User, m.User.id == m.Utterance.speaker_id)
         .where(
             m.Meeting.project_id == project_id,
-            m.Utterance.text.like(_like(query.strip()), escape="\\"),
+            m.Utterance.text.ilike(_like(query.strip()), escape="\\"),
         )
         .order_by(m.Utterance.id.desc())
         .limit(MAX_PER_KIND)
@@ -212,12 +214,12 @@ def search_utterances(session: Session, project_id: int, query: str) -> list[Hit
     return [
         Hit(
             kind="utterance",
-            meeting_id=utterance.meeting_id,
-            title=(title or "").strip() or f"회의 {utterance.meeting_id}",
-            body=utterance.text or "",
+            meeting_id=meeting_id,
+            title=(title or "").strip() or f"회의 {meeting_id}",
+            body=text or "",
             who=who,
         )
-        for utterance, title, who in rows
+        for meeting_id, text, title, who in rows
     ]
 
 
@@ -240,9 +242,9 @@ def search_github(session: Session, project_id: int, query: str) -> list[Hit]:
         .where(
             m.GithubEvent.project_id == project_id,
             or_(
-                m.GithubEvent.ref.like(pattern, escape="\\"),
-                m.GithubEvent.repo.like(pattern, escape="\\"),
-                m.GithubEvent.event_type.like(pattern, escape="\\"),
+                m.GithubEvent.ref.ilike(pattern, escape="\\"),
+                m.GithubEvent.repo.ilike(pattern, escape="\\"),
+                m.GithubEvent.event_type.ilike(pattern, escape="\\"),
             ),
         )
         .order_by(m.GithubEvent.id.desc())

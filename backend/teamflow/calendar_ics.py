@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 from teamflow.clock import as_utc, local_date
+from teamflow.config import get_settings
 from teamflow.services.calendar_service import CalendarItem
 
 #: 일정 종류 → `.ics` 요약 말머리. 화면(`lib/calendar/month.ts`)과 같은 어휘.
@@ -109,7 +110,8 @@ def _event_lines(item: CalendarItem, dtstamp: str) -> list[str]:
     lines.append(f"SUMMARY:{_escape_text(summary)}")
     if details:
         lines.append(f"DESCRIPTION:{_escape_text(' / '.join(details))}")
-    lines.append(f"STATUS:{'COMPLETED' if item.done else 'CONFIRMED'}")
+    # RFC 5545 §3.8.1.11: VEVENT STATUS 는 TENTATIVE/CONFIRMED/CANCELLED 만 유효
+    lines.append("STATUS:CONFIRMED")
     lines.append("END:VEVENT")
     return lines
 
@@ -122,6 +124,7 @@ def render_ics(
 ) -> str:
     """`CalendarItem` 목록을 RFC 5545 `.ics` 문자열(CRLF 종료)로 직렬화한다."""
     dtstamp = _utc_stamp(now if now is not None else datetime.now(UTC))
+    tz_name = get_settings().project_timezone or "Asia/Seoul"
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
@@ -129,7 +132,7 @@ def render_ics(
         "CALSCALE:GREGORIAN",
         "METHOD:PUBLISH",
         f"X-WR-CALNAME:{_escape_text(project_title)}",
-        "X-WR-TIMEZONE:Asia/Seoul",
+        f"X-WR-TIMEZONE:{_escape_text(tz_name)}",
     ]
     for item in items:
         lines.extend(_event_lines(item, dtstamp))

@@ -37,6 +37,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from teamflow.clock import as_utc
 from teamflow.db import models as m
 from teamflow.db import vocab
 from teamflow.github import backfill as bf
@@ -244,7 +245,9 @@ def run_backfill(
         current = project.github_backfilled_to
         # 더 오래된 쪽으로만 넓힙니다. 좁히면 이미 채운 구간을 안 채운
         # 것으로 만들고, 화면이 사실보다 나쁘게 말합니다.
-        if oldest is not None and (current is None or oldest < current):
+        if oldest is not None and (
+            current is None or as_utc(oldest) < as_utc(current)
+        ):
             project.github_backfilled_to = oldest
         elif oldest is None and current is None:
             # 가져올 것이 없었습니다 — 그것도 "훑었다" 입니다.

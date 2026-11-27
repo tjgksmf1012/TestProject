@@ -12,7 +12,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -76,7 +77,7 @@ def _upsert(
         existing.meeting_id = meeting_id
         existing.period_start = period_start
         existing.period_end = period_end
-        existing.generated_at = datetime.now(existing.generated_at.tzinfo)
+        existing.generated_at = datetime.now(UTC)
         session.flush()
         return existing
 
@@ -178,14 +179,19 @@ def generate_minutes(session: Session, meeting_id: int) -> m.Report:
 # ══════════════════════════════════════════════════════════════
 
 
-def _people(session: Session, project_id: int) -> list[period_builder.Person]:
+def _people(
+    session: Session,
+    project_id: int,
+    *,
+    scoring_result: scoring_service.TeamScoreResult | None = None,
+) -> list[period_builder.Person]:
     """사람별 몫을 모은다.
 
     ⚠️ **정렬하지 않습니다.** 순서를 정하는 것은 `blocks.people()` 하나이고,
     거기서 이름 순으로 다시 세웁니다. 여기서도 정렬하면 판단이 두 곳이 되고,
     한쪽이 언젠가 점수 순이 됩니다.
     """
-    result = scoring_service.compute(session, project_id)
+    result = scoring_result or scoring_service.compute(session, project_id)
 
     # ⚠️ 역할 비중도 같이 읽습니다 (결함 291). 예전에는 `score.role` 만
     #    실어서 「기획 60% · 개발 40%」 인 사람이 문서에 「기획」 하나로
@@ -197,20 +203,31 @@ def _people(session: Session, project_id: int) -> list[period_builder.Person]:
             m.Member.project_id == project_id
         )
     ).all()
-    shares = {user_id: share for user_id, _, share, _ in rows}
+    shares: dict[int, Any] = {user_id: share for user_id, _, share, _ in rows}
+    active_ids = {user_id for user_id, _, _, _ in rows}
 
-    # ⚠️ **같은 이름이 둘이면 갈라 부릅니다** (결함 345). 이 문서는 사람
-    #    이름 옆에 기여 구간을 붙이므로, 이름이 같으면 두 항목이 누구
-    #    것인지 알 수 없습니다 — 팀 **밖으로 나가는** 문서입니다.
-    #
-    # ⚠️ 화면이 아니라 **여기서** 붙입니다. `reports.body` 는 만든 순간의
-    #    글자를 저장하고 화면은 그것을 그대로 그립니다(「글자로 복사」도
-    #    같은 글자입니다). 화면에서 붙이면 저장된 기록과 사람이 읽는 글이
-    #    갈라집니다. 두 벌인 것은 `people/label_cases.json` 짝 검사가
-    #    지킵니다.
+    # 프로젝트에서 나간 팀원(former_members)도 활동 근거가 남아 있으면
+    # '#3' 같은 숫자 대신 실제 이름과 퇴장 시점 역할 비중을 복원한다.
+    former_ids = [uid for uid in result.members if uid not in active_ids]
+    former_rows: list[tuple[int, str]] = []
+    if former_ids:
+        former_rows = [
+            (int(uid), str(name))
+            for uid, name in session.execute(
+                select(m.User.id, m.User.name).where(m.User.id.in_(former_ids))
+            ).all()
+        ]
+        departed_shares = scoring_service._departed_role_shares(session, project_id)
+        for uid, dep_share in departed_shares.items():
+            if uid not in shares:
+                shares[uid] = {role.value: weight for role, weight in dep_share.items()}
+
     refs = [
         people_labels.PersonRef(user_id=user_id, name=name, github_login=login)
         for user_id, name, _, login in rows
+    ] + [
+        people_labels.PersonRef(user_id=uid, name=name, github_login=None)
+        for uid, name in former_rows
     ]
     names = {
         ref.user_id: people_labels.label_in_list(ref, refs) for ref in refs
@@ -384,7 +401,7 @@ def generate_period(
     result = scoring_service.compute(session, project_id)
     data = period_builder.PeriodInput(
         project_name=project.title,
-        people=_people(session, project_id),
+        people=_people(session, project_id, scoring_result=result),
         period_start=period_start,
         period_end=period_end,
         github_backfilled=True,

@@ -41,8 +41,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
+from teamflow.clock import as_utc
 from teamflow.db.vocab import REPORT_SCOPE, ReportScope, ReportType
 
 #: 내용 구조가 바뀌면 올립니다. 화면이 모르는 판을 만나면 그렇다고 말할 수
@@ -85,7 +86,9 @@ def scope_key(
                 f"{report_type} 는 기간에 매입니다 — period_start·period_end 가 "
                 "필요합니다"
             )
-        if period_end < period_start:
+        start_utc = as_utc(period_start).astimezone(UTC)
+        end_utc = as_utc(period_end).astimezone(UTC)
+        if end_utc < start_utc:
             raise ValueError("기간의 끝이 시작보다 앞섭니다")
         # ⚠️ 여기만 **UTC 로 찍습니다.** 이 글자는 사람이 읽는 것이 아니라
         #    `uq_report_scope` 가 쓰는 **열쇠**입니다 (결함 290). 열쇠는
@@ -93,6 +96,6 @@ def scope_key(
         #    순간 같은 보고서가 다른 열쇠를 갖고, 유일 제약이 아무것도 안
         #    막습니다. 사람에게 보이는 기간은 `period.py` 가 팀 달력으로
         #    따로 만듭니다. (표시가 아니라 열쇠 — `teamtz-ok`)
-        return f"{period_start:%Y-%m-%d}..{period_end:%Y-%m-%d}"  # teamtz-ok
+        return f"{start_utc:%Y-%m-%d}..{end_utc:%Y-%m-%d}"  # teamtz-ok
 
     return "project"

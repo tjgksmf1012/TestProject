@@ -170,22 +170,27 @@ def revoke(session: Session, token: str | None) -> bool:
     return True
 
 
-def revoke_all_for_user(session: Session, user_id: int) -> int:
-    """이 사용자의 모든 세션을 끊습니다.
+def revoke_all_for_user(
+    session: Session, user_id: int, *, except_token: str | None = None
+) -> int:
+    """이 사용자의 모든 세션을 끊습니다 (`except_token` 이 있으면 그 세션만 유지).
 
-    비밀번호를 바꿨거나 기기를 잃었을 때 쓰는 경로입니다. 지금은
-    화면이 없지만 함수는 있어야 합니다 — 사고가 났을 때 파이썬 셸에서
-    한 줄로 끊을 수 있는 것과, 그때부터 코드를 짜는 것은 다릅니다.
+    비밀번호를 바꿨거나 기기를 잃었을 때 쓰는 경로입니다.
     """
+    keep_hash = _hash_token(except_token) if except_token else None
     rows = session.scalars(
         select(m.UserSession).where(
             m.UserSession.user_id == user_id, m.UserSession.revoked_at.is_(None)
         )
     ).all()
     now = _now()
+    revoked = 0
     for row in rows:
+        if keep_hash is not None and row.token_hash == keep_hash:
+            continue
         row.revoked_at = now
-    return len(rows)
+        revoked += 1
+    return revoked
 
 
 # ⚠️ **세션 정리 잡은 없습니다. 일부러 없습니다** (결함 116).

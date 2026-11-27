@@ -54,7 +54,6 @@ UNREAD_FIELDS: dict[str, str] = {
         "서버가 `message` 로 **한 줄을 지어 보냅니다** — 「화면에 그대로 쓸 "
         "한 줄. 서버와 화면이 같은 문장을 씁니다」(모델 주석)"
     ),
-    "MeetingProgressOut.percent": "위와 같음",
     "TrackOut.stored_seqs": (
         "재개는 이 값이 아니라 `client.resumeFrom` 이 다른 경로로 합니다. "
         "그 함수가 「새로고침하면 seq 가 0부터 다시 시작하는데 서버가 가진 "

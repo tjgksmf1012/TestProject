@@ -154,20 +154,27 @@ class Entry:
     touches_contribution: bool
 
 
-def recent(session: Session, project_id: int, *, limit: int = MAX_ITEMS) -> list[Entry]:
+def recent(
+    session: Session,
+    project_id: int,
+    *,
+    limit: int = MAX_ITEMS,
+    before_id: int | None = None,
+) -> list[Entry]:
     """이 프로젝트의 활동 기록. **최근 것부터.**
 
     ⚠️ 오래된 것부터 두면 기록이 쌓일수록 방금 일어난 일이 아래로 밀립니다
     (`list_project_meetings` 가 같은 이유로 같은 결정을 했습니다).
     """
     capped = max(1, min(int(limit), MAX_ITEMS))
-    rows = session.execute(
+    stmt = (
         select(m.AuditLog, m.User.name)
         .outerjoin(m.User, m.User.id == m.AuditLog.actor_id)
         .where(m.AuditLog.project_id == project_id)
-        .order_by(m.AuditLog.id.desc())
-        .limit(capped)
-    ).all()
+    )
+    if before_id is not None:
+        stmt = stmt.where(m.AuditLog.id < before_id)
+    rows = session.execute(stmt.order_by(m.AuditLog.id.desc()).limit(capped)).all()
 
     labels = _target_labels(session, [row.target or "" for row, _ in rows])
 

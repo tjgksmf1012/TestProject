@@ -604,7 +604,7 @@ def direct_oauth_login() -> None:
 @app.get("/api/auth/providers")
 def auth_providers(settings: AppSettings) -> dict[str, bool]:
     """로그인 화면에서 표시할 수 있는 외부 OAuth 공급자 사용 가능 여부."""
-    return {"google": bool(settings.google_client_id)}
+    return {"google": bool(settings.google_client_id and settings.google_client_secret)}
 
 
 @app.get("/api/auth/google/login")
@@ -758,7 +758,9 @@ class ProfileIn(BaseModel):
 
 
 @app.patch("/api/auth/me/profile", response_model=MeOut)
-def set_my_profile(payload: ProfileIn, session: DbSession, user: CurrentUser) -> MeOut:
+def set_my_profile(
+    payload: ProfileIn, request: Request, session: DbSession, user: CurrentUser
+) -> MeOut:
     """내 프로필 이미지·자기소개·이름·비밀번호를 적는다 (`USER-004`).
 
     ## ⚠️ 파일 업로드 통로가 아닙니다
@@ -791,6 +793,12 @@ def set_my_profile(payload: ProfileIn, session: DbSession, user: CurrentUser) ->
             if not passwords.verify_password(payload.current_password or "", user.password_hash):
                 raise ValueError("지금 비밀번호가 올바르지 않습니다")
             user.password_hash = passwords.hash_password(payload.new_password)
+            # 비밀번호 변경 시 다른 기기의 기존 세션을 모두 폐기한다.
+            auth_service.revoke_all_for_user(
+                session,
+                user.id,
+                except_token=request.cookies.get(auth_service.COOKIE_NAME),
+            )
         if payload.bio is not None:
             user.bio = clean_bio(payload.bio)
         if payload.avatar is not None:
@@ -1305,6 +1313,8 @@ def patch_project(
         if not gh_connection.same_repo(project.github_repo, repo):
             project.github_verified_at = None
             project.github_installation_id = None
+            project.github_backfilled_at = None
+            project.github_backfilled_to = None
 
         project.github_repo = repo or None
         project.github_connected_at = datetime.now(UTC) if repo else None
@@ -1859,8 +1869,15 @@ def create_meeting(
 
     if payload.channel_id is not None:
         channel = session.get(m.Channel, payload.channel_id)
-        if channel is None or channel.project_id != project_id:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "채널을 찾을 수 없습니다")
+        if (
+            channel is None
+            or channel.project_id != project_id
+            or channel.archived_at is not None
+            or channel.kind != vocab.ChannelKind.VOICE
+        ):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, "유효한 음성 채널을 찾을 수 없습니다"
+            )
 
     meeting = m.Meeting(
         project_id=project_id,
@@ -2315,20 +2332,23 @@ def revoke_my_data(
 
     kept = [
         "전사 텍스트 — 다른 참석자의 회의록이기도 하므로 남깁니다",
-        "칸반 업무와 GitHub 활동 기록 — 음성이 아니라 작업 기록입니다",
+        "칸반 업무와 기여 기록 — 음성이 아니라 작업 기록입니다",
     ]
 
+    deleted_audio_count = len(report.deleted_assets) + len(
+        report.deleted_untracked_tracks
+    )
     if report.failed:
         message = (
             f"일부를 지우지 못했습니다 ({len(report.failed)}건). "
             "다시 요청해 주세요 — 남아 있는 것은 그대로입니다."
         )
-    elif not report.deleted_assets and not report.revoked_voiceprints:
+    elif not deleted_audio_count and not report.revoked_voiceprints:
         # ⭐ "0건 삭제" 를 성공으로만 답하면 사람은 지워진 줄 압니다.
         message = "지울 녹음이 없습니다. 이 프로젝트에 남아 있던 음성 자료가 없습니다."
     else:
         message = (
-            f"녹음 원본 {len(report.deleted_assets)}건과 "
+            f"녹음 원본 {deleted_audio_count}건과 "
             f"성문 {len(report.revoked_voiceprints)}건을 지웠습니다."
         )
 
@@ -2336,13 +2356,13 @@ def revoke_my_data(
         "개인 삭제 요청 user=%s project=%s — 오디오 %d건, 성문 %d건, 실패 %d건",
         user.id,
         project_id,
-        len(report.deleted_assets),
+        deleted_audio_count,
         len(report.revoked_voiceprints),
         len(report.failed),
     )
 
     return RevokeOut(
-        deleted_assets=len(report.deleted_assets),
+        deleted_assets=deleted_audio_count,
         revoked_voiceprints=len(report.revoked_voiceprints),
         freed_bytes=report.freed_bytes,
         failed=report.failed,
@@ -3523,11 +3543,16 @@ def set_my_role(
         )
     session.flush()
 
+    presence_map = _presence_of(session, [user.id])
     return MemberOut(
         user_id=user.id,
         name=user.name,
         role_shares={k: float(v) for k, v in cleaned.items()},
         github_login=member.github_login,
+        project_role=member.project_role,
+        presence=presence_map.get(user.id, "offline"),
+        bio=user.bio,
+        avatar=user.avatar,
     )
 
 
@@ -3624,11 +3649,16 @@ def set_my_github_login(
                         _enqueue_github_after_commit(session, evt.id)
     session.flush()
 
+    presence_map = _presence_of(session, [user.id])
     return MemberOut(
         user_id=user.id,
         name=user.name,
         role_shares={k: float(v) for k, v in (mine.role_shares or {}).items()},
         github_login=mine.github_login,
+        project_role=mine.project_role,
+        presence=presence_map.get(user.id, "offline"),
+        bio=user.bio,
+        avatar=user.avatar,
     )
 
 
@@ -3849,6 +3879,9 @@ def patch_utterance_speaker(
         utterance.speaker_confidence = None
 
     session.flush()
+    meeting_contribution_service.sync_utterance_speaker_event(
+        session, meeting, utterance
+    )
     return _utterances_out(session, [utterance])[0]
 
 
@@ -3936,25 +3969,14 @@ def meeting_timeline(
 def track_audio(
     meeting_id: int,
     track_id: int,
+    request: Request,
     session: DbSession,
     settings: AppSettings,
     user: CurrentUser,
-) -> StreamingResponse:
+) -> Response:
     """트랙 소리 원본 — 청크를 seq 순서로 이어 붙인 webm (`REVIEW-004`).
 
-    ## 누가 듣는가
-
-    회의를 볼 수 있는 사람(프로젝트 구성원)이 듣습니다 — 발화 **원문**과
-    같은 문입니다. 소리는 동의의 산물이고, 그 동의가 향한 곳이 팀입니다
-    (docs/07 §1 — 회의 분석·기여 산정 목적).
-
-    ## 재인코딩하지 않는다
-
-    서버에 인코더가 없습니다(FFmpeg 없음 — 파이프라인 디코더와 다른
-    경로). `MediaRecorder.start(timeslice)` 의 조각은 이어 붙이면 그대로
-    하나의 webm 스트림이라, 조각을 순서대로 흘리기만 합니다. ⚠️ 그래서
-    **공백은 소리에 없습니다** — 위치 계산이 그걸 보정합니다
-    (`audio/playback.py`).
+    HTTP Range (`206 Partial Content`)를 지원해 발화 근거 시점으로 즉시 탐색할 수 있다.
     """
     _load_meeting_for(session, meeting_id, user)
     track = session.get(m.MeetingTrack, track_id)
@@ -3962,16 +3984,77 @@ def track_audio(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "트랙이 없습니다")
 
     store = _chunk_store(settings)
-    if not store.stored_seqs(meeting_id, track_id):
+    seqs = store.stored_seqs(meeting_id, track_id)
+    if not seqs:
         # 행이 있어도 파일이 없으면(업로드 전·보존기간 삭제) 들을 수 없다.
         raise HTTPException(
             status.HTTP_404_NOT_FOUND, "이 트랙은 소리가 보관돼 있지 않습니다"
         )
+
+    total = store.total_bytes(meeting_id, track_id)
+    range_header = request.headers.get("range")
+    if range_header and total > 0:
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+        if match:
+            start_s, end_s = match.groups()
+            if start_s == "" and end_s != "":
+                suffix = int(end_s)
+                start = max(0, total - suffix)
+                end = total - 1
+            else:
+                start = int(start_s) if start_s else 0
+                end = int(end_s) if end_s else total - 1
+            if start >= total or start > end:
+                return Response(
+                    status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+                    headers={"Content-Range": f"bytes */{total}"},
+                )
+            end = min(end, total - 1)
+            length = end - start + 1
+
+            def _iter_slice():
+                offset = 0
+                remaining = length
+                for chunk in recording_service.iter_track_audio(
+                    store, meeting_id=meeting_id, track_id=track_id
+                ):
+                    c_len = len(chunk)
+                    if offset + c_len <= start:
+                        offset += c_len
+                        continue
+                    s_idx = max(0, start - offset)
+                    take = min(c_len - s_idx, remaining)
+                    if take > 0:
+                        yield chunk[s_idx : s_idx + take]
+                        remaining -= take
+                    offset += c_len
+                    if remaining <= 0:
+                        break
+
+            return StreamingResponse(
+                _iter_slice(),
+                status_code=status.HTTP_206_PARTIAL_CONTENT,
+                media_type="audio/webm",
+                headers={
+                    "Accept-Ranges": "bytes",
+                    "Content-Range": f"bytes {start}-{end}/{total}",
+                    "Content-Length": str(length),
+                    "Cache-Control": "private, no-store",
+                },
+            )
+
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, no-store",
+    }
+    if total > 0:
+        headers["Content-Length"] = str(total)
     return StreamingResponse(
         recording_service.iter_track_audio(
             store, meeting_id=meeting_id, track_id=track_id
         ),
         media_type="audio/webm",
+        headers=headers,
     )
 
 
@@ -4061,15 +4144,14 @@ def read_speaking_shares(
 
     # ⚠️ **이름 순**으로 사람을 고정합니다. 여기서 순서가 정해지고,
     #    아래 `shares()` 는 이 순서를 그대로 지킵니다.
-    members = sorted(
+    active_members = list(
         session.execute(
             select(m.User.id, m.User.name)
             .join(m.Member, m.Member.user_id == m.User.id)
             .where(m.Member.project_id == meeting.project_id)
-        ).all(),
-        key=lambda row: row[1],
+        ).all()
     )
-    names = {uid: name for uid, name in members}
+    names = {int(uid): str(name) for uid, name in active_members}
 
     spans = [
         speaking.Span(user_id=uid, start_ms=start, end_ms=end)
@@ -4083,7 +4165,16 @@ def read_speaking_shares(
         if uid is not None
     ]
 
-    computed = speaking.shares(spans, [uid for uid, _ in members])
+    # 퇴장한 팀원의 발화도 비중 계산에서 누락하지 않고 이름 순으로 포함한다.
+    extra_ids = {s.user_id for s in spans if s.user_id not in names}
+    if extra_ids:
+        for uid, name in session.execute(
+            select(m.User.id, m.User.name).where(m.User.id.in_(extra_ids))
+        ).all():
+            names[int(uid)] = str(name)
+
+    ordered_ids = [uid for uid, _ in sorted(names.items(), key=lambda row: row[1])]
+    computed = speaking.shares(spans, ordered_ids)
     return SpeakingOut(
         shares=[
             ShareOut(
@@ -4516,6 +4607,7 @@ class TaskCreateIn(BaseModel):
     start_date: date | None = None
     deadline: date | None = None
     assignee_ids: list[int] = Field(default_factory=list)
+    blocked_by: list[int] = Field(default_factory=list)
 
 
 @app.post(
@@ -4545,12 +4637,17 @@ def create_task(
             start_date=payload.start_date,
             deadline=payload.deadline,
             assignee_ids=payload.assignee_ids,
+            blocked_by=payload.blocked_by,
         )
     except task_service.TaskError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
-    rows = task_service.list_tasks(session, project_id)
-    created = next((row for row in rows if row["id"] == task.id), None)
+    if payload.assignee_ids:
+        notification_service.record_assignment(
+            session, task, list(payload.assignee_ids), actor_id=user.id
+        )
+
+    created = task_service.get_task_dict(session, project_id, task.id)
     if created is None:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "업무 생성 실패")
     return TaskOut(
@@ -4615,31 +4712,24 @@ def delete_task(
 
 
 @app.patch("/api/projects/{project_id}/tasks/{task_id}", response_model=TaskOut)
-async def patch_task(
+def patch_task(
     project_id: int,
     task_id: int,
     payload: TaskPatch,
-    request: Request,
     session: DbSession,
     user: CurrentUser,
 ) -> TaskOut:
     """상태·마감일·우선순위 변경.
 
-    ⚠️ `deadline: null` 이 **"마감일을 지운다"** 인지 **"마감일은 안
-    건드린다"** 인지 본문만으로는 알 수 없습니다. pydantic 은 둘 다 None 으로
-    만듭니다. 그래서 원본 JSON 에 키가 있었는지를 직접 봅니다 — 이걸 구분하지
-    않으면 상태만 바꾸려는 요청이 마감일을 **조용히 지웁니다.**
+    `payload.model_fields_set` 으로 명시적 `null` 과 미전달을 구분해
+    동기 핸들러에서 이벤트 루프를 막지 않고 처리한다.
     """
     if session.get(m.Project, project_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "프로젝트를 찾을 수 없습니다")
     _require_project_member(session, project_id, user)
 
-    try:
-        raw = await request.json()
-    except Exception:
-        raw = {}
-    deadline_provided = isinstance(raw, dict) and "deadline" in raw
-    start_date_provided = isinstance(raw, dict) and "start_date" in raw
+    deadline_provided = "deadline" in payload.model_fields_set
+    start_date_provided = "start_date" in payload.model_fields_set
 
     try:
         task = task_service.change_task(
@@ -4665,18 +4755,14 @@ async def patch_task(
         )
         raise HTTPException(code, str(exc)) from exc
 
-    # ⚠️ **`next()` 에 기본값을 줍니다.**
-    #
-    # 없으면 `StopIteration` 이 나는데, 이 함수는 `async` 라 파이썬이
-    # 그것을 `RuntimeError: coroutine raised StopIteration` 으로 바꿉니다 —
-    # 즉 사람이 보는 것은 **500** 이고 로그에는 트레이스백입니다. 위에서
-    # 지운 업무를 막았으니 지금은 날 일이 없지만, 이 자리는 "못 찾으면
-    # 조용히 터진다" 라서 다시 같은 사고가 날 수 있습니다.
-    rows = task_service.list_tasks(session, project_id)
-    updated = next((row for row in rows if row["id"] == task.id), None)
+    updated = task_service.get_task_dict(session, project_id, task.id)
     if updated is None:  # pragma: no cover - 위 검사가 막고 있습니다
         raise HTTPException(status.HTTP_404_NOT_FOUND, "업무를 찾을 수 없습니다")
-    return TaskOut(**updated)
+    return TaskOut(
+        **updated,
+        marker=gh_linking.task_marker(task.id),
+        github=_github_for_tasks(session, [task.id]).get(task.id, []),
+    )
 
 
 @app.put(
@@ -4721,8 +4807,9 @@ def set_task_assignees(
     # NOTIFICATION-002 — 새로 맡은 사람에게만.
     notification_service.record_assignment(session, task, added, actor_id=user.id)
 
-    rows = task_service.list_tasks(session, project_id)
-    updated = next(row for row in rows if row["id"] == task.id)
+    updated = task_service.get_task_dict(session, project_id, task.id)
+    if updated is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "업무를 찾을 수 없습니다")
     return TaskOut(
         **updated,
         marker=gh_linking.task_marker(task.id),
@@ -4900,13 +4987,31 @@ def confirm_contributions(
             "확정할 기여도가 없습니다. 활동 기록이 하나도 없습니다",
         )
 
+    if not payload.finals:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "확정할 팀원 기여도가 비어 있습니다"
+        )
+    seen_uids: set[int] = set()
+    dup_uids: list[int] = []
+    for item in payload.finals:
+        if item.user_id in seen_uids:
+            dup_uids.append(item.user_id)
+        seen_uids.add(item.user_id)
+    if dup_uids:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"같은 팀원을 중복으로 확정할 수 없습니다: {sorted(set(dup_uids))}",
+        )
+
     members = {
         uid
         for uid in session.scalars(
             select(m.Member.user_id).where(m.Member.project_id == project_id)
         ).all()
     }
-    unknown = sorted({f.user_id for f in payload.finals} - members)
+    # 과거 활동이 남아 계산 결과에 포함된 퇴장 팀원(former_members)도 함께 확정할 수 있다.
+    allowed_users = members | set(result.members.keys())
+    unknown = sorted({f.user_id for f in payload.finals} - allowed_users)
     if unknown:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, f"이 프로젝트의 구성원이 아닙니다: {unknown}"
@@ -5747,14 +5852,50 @@ async def edit_message(
     message_id: int, payload: MessageEditIn, session: DbSession, user: CurrentUser
 ) -> MessageOut:
     """CHAT-002 — 쓴 사람만. `edited_at` 이 반드시 남습니다."""
-    message = message_service.load_message(session, message_id)
-    _load_channel_for(session, message.channel_id, user)
+    try:
+        message = message_service.load_message(session, message_id)
+    except message_service.MessageError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    channel = _load_channel_for(session, message.channel_id, user)
+    if channel.archived_at is not None:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "보관된 채널의 메시지는 고칠 수 없습니다"
+        )
+    before_mentions = set(
+        session.scalars(
+            select(m.MessageMention.user_id).where(
+                m.MessageMention.message_id == message.id
+            )
+        ).all()
+    )
     try:
         message_service.edit_message(
             session, message, editor_id=user.id, body=payload.body
         )
     except message_service.MessageError as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
+        code = (
+            status.HTTP_403_FORBIDDEN
+            if "자기가 쓴" in str(exc)
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(code, str(exc)) from exc
+
+    after_mentions = set(
+        session.scalars(
+            select(m.MessageMention.user_id).where(
+                m.MessageMention.message_id == message.id
+            )
+        ).all()
+    )
+    added_mentions = sorted(after_mentions - before_mentions)
+    if added_mentions:
+        notification_service.record_mentions(
+            session,
+            project_id=channel.project_id,
+            message_id=message.id,
+            mentioned_ids=added_mentions,
+            author_id=user.id,
+        )
 
     out = _messages_out(session, [message], user.id)[0]
     session.commit()
@@ -5769,8 +5910,15 @@ async def delete_message(
     message_id: int, session: DbSession, user: CurrentUser, settings: AppSettings
 ) -> MessageOut:
     """CHAT-003 — **행을 지우지 않습니다.** 답글이 가리킬 자리는 남습니다."""
-    message = message_service.load_message(session, message_id)
-    _load_channel_for(session, message.channel_id, user)
+    try:
+        message = message_service.load_message(session, message_id)
+    except message_service.MessageError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    channel = _load_channel_for(session, message.channel_id, user)
+    if channel.archived_at is not None:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "보관된 채널의 메시지는 지울 수 없습니다"
+        )
     keys_to_remove = [
         att.storage_key
         for att in session.scalars(
@@ -5802,8 +5950,15 @@ async def set_reaction(
     message_id: int, payload: ReactionIn, session: DbSession, user: CurrentUser
 ) -> MessageOut:
     """CHAT-008 — **한 사람당 하나.** `mark: null` 이면 뗍니다."""
-    message = message_service.load_message(session, message_id)
-    _load_channel_for(session, message.channel_id, user)
+    try:
+        message = message_service.load_message(session, message_id)
+    except message_service.MessageError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    channel = _load_channel_for(session, message.channel_id, user)
+    if channel.archived_at is not None:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "보관된 채널에서는 반응할 수 없습니다"
+        )
     try:
         message_service.set_reaction(
             session, message, user_id=user.id, mark=payload.mark
@@ -5883,7 +6038,7 @@ async def channel_stream(websocket: WebSocket, channel_id: int) -> None:
             return
 
         channel = session.get(m.Channel, channel_id)
-        if channel is None:
+        if channel is None or channel.archived_at is not None:
             await websocket.close(code=1008, reason="채널을 찾을 수 없습니다")
             return
 
@@ -5908,7 +6063,9 @@ async def channel_stream(websocket: WebSocket, channel_id: int) -> None:
     try:
         while True:
             # ⚠️ 받은 것을 **쓰지 않습니다.** 소켓을 살려 두기 위해 읽을 뿐입니다.
-            await websocket.receive_text()
+            frame = await websocket.receive()
+            if frame.get("type") == "websocket.disconnect":
+                break
     except WebSocketDisconnect:
         pass
     finally:
@@ -6194,7 +6351,7 @@ def mark_notifications_read(
         marked = notification_service.mark_all_read(session, user.id, project_id)
     else:
         marked = notification_service.mark_read(
-            session, user.id, payload.notification_ids
+            session, user.id, payload.notification_ids, project_id=project_id
         )
     session.commit()
     return {"marked": marked}
@@ -6227,7 +6384,11 @@ class ActivityOut(BaseModel):
 
 @app.get("/api/projects/{project_id}/activity", response_model=list[ActivityOut])
 def read_activity(
-    project_id: int, session: DbSession, user: CurrentUser, limit: int = 100
+    project_id: int,
+    session: DbSession,
+    user: CurrentUser,
+    limit: int = 100,
+    before_id: int | None = None,
 ) -> list[ActivityOut]:
     """ACTIVITY-001 — 이 프로젝트에서 일어난 일. 최근 것부터.
 
@@ -6246,7 +6407,9 @@ def read_activity(
             target_label=entry.target_label,
             touches_contribution=entry.touches_contribution,
         )
-        for entry in activity_service.recent(session, project_id, limit=limit)
+        for entry in activity_service.recent(
+            session, project_id, limit=limit, before_id=before_id
+        )
     ]
 
 

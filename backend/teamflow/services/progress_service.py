@@ -124,7 +124,12 @@ def progress_client(redis_url: str | None) -> object | None:
     try:
         import redis as redis_lib
 
-        client = redis_lib.Redis.from_url(redis_url, decode_responses=True)
+        client = redis_lib.Redis.from_url(
+            redis_url,
+            decode_responses=True,
+            socket_connect_timeout=1.0,
+            socket_timeout=1.0,
+        )
     except Exception as exc:  # Redis 는 선택 부품이다
         logger.warning("진행률용 Redis 를 만들지 못했습니다: %s", exc)
         return None

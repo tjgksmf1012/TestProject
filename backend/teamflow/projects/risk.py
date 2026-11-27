@@ -459,4 +459,8 @@ def as_date(value: datetime | date | None) -> date | None:
     """`datetime` 도 `date` 도 받는다. ⚠️ `None` 은 `None` 그대로."""
     if value is None:
         return None
-    return value.date() if isinstance(value, datetime) else value
+    if isinstance(value, datetime):
+        from teamflow.clock import local_date
+
+        return local_date(value)
+    return value

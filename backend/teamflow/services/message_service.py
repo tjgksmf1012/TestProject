@@ -22,7 +22,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from teamflow.chat.attachments import AttachmentStore, DetectedAttachment
@@ -231,14 +231,16 @@ def send_attachment_message(
 def attachments_for(
     session: Session, message_ids: list[int]
 ) -> dict[int, list[m.ChatAttachment]]:
-    """메시지별 살아 있는 첨부 파일 목록."""
+    """메시지별 살아 있는 첨부 파일 목록 (보존기간 만료 전)."""
     if not message_ids:
         return {}
+    now = datetime.now(UTC)
     rows = session.scalars(
         select(m.ChatAttachment)
         .where(
             m.ChatAttachment.message_id.in_(message_ids),
             m.ChatAttachment.deleted_at.is_(None),
+            m.ChatAttachment.retention_until > now,
         )
         .order_by(m.ChatAttachment.id)
     ).all()
@@ -327,14 +329,15 @@ def search(
         return []
 
     capped = max(1, min(int(limit), MAX_PAGE))
-    pattern = f"%{needle}%"
+    escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    pattern = f"%{escaped}%"
     stmt = (
         select(m.Message)
         .join(m.Channel, m.Channel.id == m.Message.channel_id)
         .where(
             m.Channel.project_id == project_id,
             m.Message.deleted_at.is_(None),
-            or_(m.Message.body.ilike(pattern), m.Message.body.like(pattern)),
+            m.Message.body.ilike(pattern, escape="\\"),
         )
         .order_by(m.Message.id.desc())
         .limit(capped)

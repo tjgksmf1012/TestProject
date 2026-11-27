@@ -80,13 +80,30 @@ class ChatHub:
         async with self._lock:
             targets = list(self._subs.get(channel_id, {}).items())
 
-        for connection_id, send in targets:
+        async def _deliver(connection_id: str, send: Send) -> str | None:
             try:
-                await send(body)
+                await asyncio.wait_for(send(body), timeout=5.0)
+                return None
             except Exception:
                 # ⚠️ 한 사람에게 못 보냈다고 나머지에게도 안 보내면 안 됩니다.
-                #    끊긴 소켓은 곧 part() 로 정리됩니다.
                 logger.debug("채팅 전송 실패 connection=%s", connection_id)
+                return connection_id
+
+        if not targets:
+            return
+        results = await asyncio.gather(
+            *(_deliver(cid, send) for cid, send in targets),
+            return_exceptions=False,
+        )
+        dead = [cid for cid in results if cid is not None]
+        if dead:
+            async with self._lock:
+                room = self._subs.get(channel_id)
+                if room is not None:
+                    for cid in dead:
+                        room.pop(cid, None)
+                    if not room:
+                        self._subs.pop(channel_id, None)
 
 
 #: 앱 하나가 쓰는 보관소. 프로세스 메모리라는 한계는 모듈 주석에.

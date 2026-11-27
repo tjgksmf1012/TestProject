@@ -419,6 +419,16 @@ def join_track(
     require_own_consent(session, meeting_id, user_id)
     require_consent(session, meeting_id)
 
+    meeting = session.get(m.Meeting, meeting_id)
+    if meeting is not None and meeting.status in _MEETING_AUDIO_FROZEN:
+        raise TrackError(
+            "이 회의는 이미 처리에 들어가 새로 녹음에 참여할 수 없습니다 — "
+            "로비에서 회의 상태를 확인하세요."
+        )
+    if meeting is not None and meeting.started_at is None:
+        # 달력에서 예약만 해 둔 회의를 실제로 녹음 시작하는 순간 열린 시각을 기록한다.
+        meeting.started_at = started_at
+
     track = session.scalars(
         select(m.MeetingTrack).where(
             m.MeetingTrack.meeting_id == meeting_id,
@@ -477,15 +487,13 @@ def store_chunk(
         raise TrackError(
             f"{describe_track_state(track.status)} — 더 이상 녹음을 보낼 수 없습니다."
         )
-    # 끝난 트랙에도 **늦은 조각**은 받습니다 (결함 244) — 다만 회의가 처리에
-    # 들어간 뒤는 아닙니다. 그때는 소리가 이미 글이 돼 있습니다.
-    if track.status != "recording":
-        meeting = session.get(m.Meeting, meeting_id)
-        if meeting is not None and meeting.status in _MEETING_AUDIO_FROZEN:
-            raise TrackError(
-                "이 회의는 이미 처리에 들어가 늦은 조각을 받을 수 없습니다 — "
-                "처리 전에 올려야 합니다."
-            )
+    # 이미 처리에 들어간 회의에는 어떤 상태의 트랙이든 새 청크를 받지 않는다.
+    meeting = session.get(m.Meeting, meeting_id)
+    if meeting is not None and meeting.status in _MEETING_AUDIO_FROZEN:
+        raise TrackError(
+            "이 회의는 이미 처리에 들어가 더 이상 녹음 조각을 받을 수 없습니다 — "
+            "처리 전에 올려야 합니다."
+        )
 
     # 매 청크마다 확인한다. 회의 도중에 철회할 수 있기 때문이다.
     # 본인 동의를 먼저 본다 — 혼자 철회한 경우 전체 검사만으로는 막히지 않는다
@@ -511,6 +519,10 @@ def store_chunk(
     else:
         chunk.bytes = len(data)
         chunk.client_at_ms = client_at_ms
+
+    # 이미 끝난 트랙에 뒤늦게 올라온 조각도 보존기간·개인 삭제 대상에 반드시 잡히게 한다.
+    if track.status != "recording":
+        register_audio_asset(session, store, meeting_id=meeting_id, track_id=track_id)
 
     return chunk
 
@@ -588,6 +600,15 @@ def complete_track(
     클라이언트 보고를 그대로 받는다.
     """
     track = _load_track(session, meeting_id, track_id)
+    meeting = session.get(m.Meeting, meeting_id)
+    if meeting is not None and meeting.status in _MEETING_AUDIO_FROZEN:
+        raise TrackError(
+            "이 회의는 이미 처리에 들어가 트랙을 다시 마감할 수 없습니다."
+        )
+    if track.status == "aborted":
+        raise TrackError(
+            f"{describe_track_state(track.status)} — 강제 종료된 트랙은 다시 마감할 수 없습니다."
+        )
     track.ended_at = summary.ended_at
 
     # ⛔ **트랙이 열린 시각과 소리가 시작된 시각은 다르다** (결함 230).
@@ -704,6 +725,9 @@ def register_audio_asset(
         )
     ).one_or_none()
     if existing is not None:
+        stored_bytes = store.total_bytes(meeting_id, track_id)
+        if stored_bytes > 0 and existing.deleted_at is None:
+            existing.bytes = stored_bytes
         return existing
 
     stored_bytes = store.total_bytes(meeting_id, track_id)

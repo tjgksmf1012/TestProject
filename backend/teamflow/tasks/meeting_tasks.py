@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from teamflow.clock import local_date
 from teamflow.config import get_settings
-from teamflow.db import live
+from teamflow.db import live, vocab
 from teamflow.db import models as m
 from teamflow.db.session import session_scope
 from teamflow.jobs import retention
@@ -142,7 +142,10 @@ def process_meeting_task(self: Task, meeting_id: int) -> dict:
         #     "내일까지"        UTC기준 09-07  팀달력 09-08
         #     "다음 주 월요일"   UTC기준 09-07  팀달력 09-14
         #                       ↑ 회의 당일이 마감이 된다
-        meeting_date = local_date(meeting.started_at)
+        # 예약 회의(`scheduled_at`만 있고 `started_at`이 비어 있을 수 있음)도 안전하게 처리
+        meeting_date = local_date(
+            meeting.started_at or meeting.scheduled_at or datetime.now(UTC)
+        )
 
         members = [
             TeamMemberName(user_id=user_id, name=name)
@@ -165,7 +168,13 @@ def process_meeting_task(self: Task, meeting_id: int) -> dict:
                 select(m.Task.title).where(
                     live.not_deleted(),
                     m.Task.project_id == project_id,
-                    m.Task.status.in_(("todo", "in_progress")),
+                    m.Task.status.in_(
+                        (
+                            vocab.TaskStatus.TODO,
+                            vocab.TaskStatus.IN_PROGRESS,
+                            vocab.TaskStatus.REVIEW,
+                        )
+                    ),
                 )
             ).all()
         )
@@ -228,7 +237,10 @@ def process_meeting_sync(meeting_id: int) -> dict:
         meeting.status = "processing"
         project_id = meeting.project_id
         capture_mode = meeting.capture_mode
-        meeting_date = local_date(meeting.started_at)
+        # 예약 회의(`scheduled_at`만 있고 `started_at`이 비어 있을 수 있음)도 안전하게 처리
+        meeting_date = local_date(
+            meeting.started_at or meeting.scheduled_at or datetime.now(UTC)
+        )
 
         members = [
             TeamMemberName(user_id=user_id, name=name)
@@ -251,7 +263,13 @@ def process_meeting_sync(meeting_id: int) -> dict:
                 select(m.Task.title).where(
                     live.not_deleted(),
                     m.Task.project_id == project_id,
-                    m.Task.status.in_(("todo", "in_progress")),
+                    m.Task.status.in_(
+                        (
+                            vocab.TaskStatus.TODO,
+                            vocab.TaskStatus.IN_PROGRESS,
+                            vocab.TaskStatus.REVIEW,
+                        )
+                    ),
                 )
             ).all()
         )
@@ -373,6 +391,7 @@ def _parse_deadline(value: str | None) -> datetime | None:
 
 
 @app.task(name="teamflow.tasks.meeting_tasks.persist_results_task")
+@_record_processing_failure
 def persist_results_task(meeting_id: int, payload: dict) -> dict:
     """파이프라인 결과를 DB에 쓴다. CPU 큐에서 돈다.
 
@@ -410,6 +429,21 @@ def persist_results_task(meeting_id: int, payload: dict) -> dict:
             # 발화를 지우고 새로 만들면 승인된 후보(이미 칸반의 업무가 된 것)의
             # 근거가 끊어진다. 그건 데이터 정정이 아니라 **분쟁 근거의 훼손**이다.
             # 다시 처리해야 한다면 사람이 먼저 승인을 되돌려야 한다.
+            # 단, meeting.status 가 'processing' 에 영영 갇히지 않게 되돌린다.
+            if meeting.status == m.MeetingStatus.PROCESSING:
+                still_pending = session.scalar(
+                    select(m.MeetingTaskCandidate.id)
+                    .where(
+                        m.MeetingTaskCandidate.meeting_id == meeting_id,
+                        m.MeetingTaskCandidate.review_status == "pending",
+                    )
+                    .limit(1)
+                )
+                meeting.status = (
+                    m.MeetingStatus.NEEDS_REVIEW
+                    if still_pending is not None
+                    else m.MeetingStatus.CONFIRMED
+                )
             logger.warning(
                 "meeting=%s 는 이미 검토된 후보가 %d건 있어 재처리를 건너뜁니다",
                 meeting_id,
@@ -435,6 +469,26 @@ def persist_results_task(meeting_id: int, payload: dict) -> dict:
         # 결함 111 **전에는 아무도 못 봤습니다** — 그 표를 읽는 화면이
         # 0곳이었기 때문입니다. 화면에 올리자 중복이 그대로 보이게
         # 됐습니다. **안 보이던 것이 안 틀렸던 것은 아닙니다.**
+        # Decision self-FK(`supersedes_id`) 및 이전 회의 결정 복원
+        meeting_decisions = session.scalars(
+            select(m.Decision).where(m.Decision.meeting_id == meeting_id)
+        ).all()
+        superseded_prior_ids = [
+            d.supersedes_id for d in meeting_decisions if d.supersedes_id is not None
+        ]
+        for d in meeting_decisions:
+            d.supersedes_id = None
+        session.flush()
+        if superseded_prior_ids:
+            prior_rows = session.scalars(
+                select(m.Decision).where(
+                    m.Decision.id.in_(superseded_prior_ids),
+                    m.Decision.meeting_id != meeting_id,
+                    m.Decision.status == vocab.DecisionStatus.SUPERSEDED,
+                )
+            ).all()
+            for prior in prior_rows:
+                prior.status = vocab.DecisionStatus.ACTIVE
         for model in (m.Utterance, m.MeetingTaskCandidate, m.Decision, m.MeetingEvent):
             for row in session.scalars(
                 select(model).where(model.meeting_id == meeting_id)
