@@ -81,6 +81,8 @@ export function CommandPalette({
     [searchQuery.data],
   );
   const chatHits = useMemo(() => chatSearchQuery.data ?? [], [chatSearchQuery.data]);
+  const isSearching = searchQuery.isFetching || chatSearchQuery.isFetching;
+  const hasSearchError = searchQuery.isError || chatSearchQuery.isError;
 
   const commands = useMemo<PaletteItem[]>(() => {
     const closeAnd = (fn: () => void, suppressRestore = true) => {
@@ -252,7 +254,7 @@ export function CommandPalette({
       run: () => {
         suppressRestoreRef.current = true;
         onClose();
-        navigate(`/project/${projectId}/chat?channel=${hit.channel_id}`);
+        navigate(`${appSecondaryHref('chat', projectId)}?channel=${hit.channel_id}`);
       },
     }));
     const openFullSearch: PaletteItem = {
@@ -278,10 +280,11 @@ export function CommandPalette({
         .map((g) => describeKind(g.kind)),
     [hits],
   );
+  const chatTruncated = chatHits.length > 12;
 
   useEffect(() => {
     setActiveIndex(0);
-  }, [query, hits.length]);
+  }, [query, hits.length, chatHits.length]);
 
   useEffect(() => {
     const activeEl = itemRefs.current[activeIndex];
@@ -294,6 +297,7 @@ export function CommandPalette({
   };
 
   const searchHint = projectId !== undefined ? blockedReason(query, null) : null;
+  const activeOptionId = items[activeIndex] ? `cmdk-opt-${items[activeIndex].id}` : undefined;
 
   return (
     <Dialog.Root
@@ -321,21 +325,25 @@ export function CommandPalette({
         >
           <Dialog.Title className="visually-hidden">빠른 명령 및 통합 검색</Dialog.Title>
           <Dialog.Description className="visually-hidden">
-            화면을 이동하거나 현재 프로젝트의 업무, 회의, 발언을 검색합니다.
+            화면을 이동하거나 현재 프로젝트의 업무, 회의, 발언, 채팅을 검색합니다.
           </Dialog.Description>
           <input
             ref={inputRef}
             type="search"
+            aria-controls="cmdk-listbox"
+            aria-autocomplete="list"
+            aria-activedescendant={activeOptionId}
             className="dc-cmdk__input"
             placeholder={
               projectId !== undefined
-                ? '화면 이동 또는 업무·회의·발언 검색… (2글자 이상)'
+                ? '화면 이동 또는 업무·회의·발언·채팅 검색… (2글자 이상)'
                 : '화면 이동 또는 빠른 실행 검색…'
             }
             aria-label="검색어 입력"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
               if (event.key === 'ArrowDown') {
                 event.preventDefault();
                 moveIndex(1);
@@ -355,18 +363,20 @@ export function CommandPalette({
             }}
           />
 
-          <div className="dc-cmdk__list" role="listbox" aria-label="실행 및 검색 결과">
+          <div id="cmdk-listbox" className="dc-cmdk__list" role="listbox" aria-label="실행 및 검색 결과">
             {commands.length > 0 && (
               <div className="dc-cmdk__section">빠른 이동 · 실행</div>
             )}
             {commands.map((cmd, idx) => (
               <button
                 key={cmd.id}
+                id={`cmdk-opt-${cmd.id}`}
                 ref={(el) => {
                   itemRefs.current[idx] = el;
                 }}
                 type="button"
                 role="option"
+                tabIndex={-1}
                 aria-selected={idx === activeIndex}
                 className={`dc-cmdk__item ${idx === activeIndex ? 'dc-cmdk__item--active' : ''}`}
                 onMouseEnter={() => setActiveIndex(idx)}
@@ -393,13 +403,13 @@ export function CommandPalette({
               </div>
             )}
 
-            {canSearch(debouncedQuery, null) && searchQuery.isFetching && (
+            {canSearch(debouncedQuery, null) && isSearching && (
               <div className="dc-cmdk__status" role="status">
                 프로젝트에서 찾는 중입니다…
               </div>
             )}
 
-            {canSearch(debouncedQuery, null) && searchQuery.isError && (
+            {canSearch(debouncedQuery, null) && hasSearchError && (
               <div className="dc-cmdk__status dc-cmdk__status--error" role="alert">
                 검색 결과를 불러오지 못했습니다.
               </div>
@@ -410,11 +420,13 @@ export function CommandPalette({
               return (
                 <button
                   key={item.id}
+                  id={`cmdk-opt-${item.id}`}
                   ref={(el) => {
                     itemRefs.current[idx] = el;
                   }}
                   type="button"
                   role="option"
+                  tabIndex={-1}
                   aria-selected={idx === activeIndex}
                   aria-disabled={item.disabled}
                   className={`dc-cmdk__item ${idx === activeIndex ? 'dc-cmdk__item--active' : ''}`}
@@ -433,13 +445,14 @@ export function CommandPalette({
               );
             })}
 
-            {truncatedKinds.length > 0 && (
+            {(truncatedKinds.length > 0 || chatTruncated) && (
               <div className="dc-cmdk__status">
-                {truncatedKinds.join('·')} 결과는 최대 건수에 도달했습니다 — 검색어를 더 구체적으로 입력해 좁혀 보세요.
+                {[...truncatedKinds, ...(chatTruncated ? [`채팅(상위 12/${chatHits.length}건)`] : [])].join('·')}{' '}
+                결과가 더 있습니다 — 통합 검색 화면에서 전체를 보거나 검색어를 좁혀 보세요.
               </div>
             )}
 
-            {items.length === 0 && !searchQuery.isFetching && searchHint === null && (
+            {items.length === 0 && !isSearching && searchHint === null && (
               <div className="dc-cmdk__status">일치하는 기능이나 검색 결과가 없습니다.</div>
             )}
           </div>

@@ -40,21 +40,47 @@ export function parseDemoScript(raw: string): ParsedScript {
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
-  if (!rows.length || rows.length > 100 || rows.some((line) => !line.includes(':'))) {
+  if (!rows.length || rows.length > 100) {
     return { ok: false, message: '발언자: 내용 형식으로 1~100줄을 입력해 주세요' };
   }
-  return {
-    ok: true,
-    lines: rows.map((line, index) => {
-      const colon = line.indexOf(':');
+  const lines: DemoScriptLine[] = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    const line = rows[index]!;
+    const colon = line.indexOf(':');
+    if (colon === -1) {
       return {
-        speaker: line.slice(0, colon).trim(),
-        text: line.slice(colon + 1).trim(),
-        start_sec: index * 5,
-        end_sec: (index + 1) * 5,
+        ok: false,
+        message: `${index + 1}번째 줄을 '발언자: 내용' 형식으로 입력해 주세요`,
       };
-    }),
-  };
+    }
+    const speaker = line.slice(0, colon).trim();
+    const text = line.slice(colon + 1).trim();
+    if (!speaker || !text) {
+      return {
+        ok: false,
+        message: `${index + 1}번째 줄의 발언자와 발언 내용을 모두 입력해 주세요`,
+      };
+    }
+    if (speaker.length > 80) {
+      return {
+        ok: false,
+        message: `${index + 1}번째 줄의 발언자 이름은 80자 이하로 입력해 주세요`,
+      };
+    }
+    if (text.length > 2000) {
+      return {
+        ok: false,
+        message: `${index + 1}번째 줄의 발언 내용은 2,000자 이하로 입력해 주세요`,
+      };
+    }
+    lines.push({
+      speaker,
+      text,
+      start_sec: index * 5,
+      end_sec: (index + 1) * 5,
+    });
+  }
+  return { ok: true, lines };
 }
 
 export function similarityPercent(similarity: number | undefined): number {

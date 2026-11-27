@@ -82,6 +82,11 @@ export function describeActionFailure(
   if (status === 401) return '로그인이 풀렸습니다. 다시 로그인한 뒤 시도해 주세요.';
   if (status === 403) return `이 ${를} 할 권한이 없습니다.`;
   if (status === 404) return `대상이 없습니다 — 정하는 사이에 지워졌을 수 있습니다. 새로고침해 보세요.`;
+  if (status === 400 || status === 422) {
+    const said = (detail ?? '').trim();
+    if (said !== '') return said;
+    return `입력한 값을 확인한 뒤 ${를} 진행해 주세요.`;
+  }
   if (status === 409) {
     /* ⛔ 예전에는 「**다른 사람이 먼저 처리했습니다.** 새로고침해서 지금
        상태를 보고 다시 정해 주세요」였습니다 (결함 300).

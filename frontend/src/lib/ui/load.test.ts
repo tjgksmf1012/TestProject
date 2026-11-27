@@ -120,6 +120,16 @@ describe('보냈는데 안 됐을 때 (결함 218)', () => {
     strictEqual(describeActionFailure('업무 옮기기', 409, null), '지금 상태에서는 업무 옮기기를 할 수 없습니다.');
   });
 
+  it('⭐ 400·422 도 서버가 쓴 한국어 검증 문장을 그대로 보여 준다', () => {
+    const said = '같은 이름의 채널이 이미 있습니다.';
+    strictEqual(describeActionFailure('채널 만들기', 400, said), said);
+    strictEqual(describeActionFailure('일정 잡기', 422, '보낸 값이 올바르지 않습니다 (at)'), '보낸 값이 올바르지 않습니다 (at)');
+    strictEqual(
+      describeActionFailure('일정 잡기', 400, '   '),
+      '입력한 값을 확인한 뒤 일정 잡기를 진행해 주세요.',
+    );
+  });
+
   it('⚠️ 다른 상태 코드는 서버 문장에 안 흔들린다 — 문구가 한 벌이어야 합니다', () => {
     // 500 의 서버 문장은 사람에게 쓴 것이 아닙니다 (스택·내부 이름).
     strictEqual(

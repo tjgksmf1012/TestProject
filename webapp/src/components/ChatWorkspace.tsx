@@ -1,14 +1,36 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { api, ApiError } from '../api/client.ts';
 import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type ClipboardEvent,
+  type MouseEvent,
+} from 'react';
+import { api, detailOf, statusOf } from '../api/client.ts';
+import {
+  useChannelKinds,
+  useChannels,
+  useChatMentions,
   useChatMutations,
+  useChatReactions,
   useMe,
   useMembers,
   useTaskMutations,
   type ChatMessageSearchHit,
 } from '../api/hooks.ts';
 import { DatePicker } from './DatePicker.tsx';
+import { Picker } from './Picker.tsx';
 import { Problem } from './Problem.tsx';
+import {
+  attachmentDownloadUrl,
+  attachmentProblem,
+  formatFileSize,
+  isImageAttachment,
+} from '@lib/chat/attachments.ts';
 import {
   canEdit,
   canSend,
@@ -36,37 +58,21 @@ import {
   voiceChannelNote,
   type ChatChannel,
   type ChatMessage,
-  type ReactionChoice,
 } from '@lib/chat/view.ts';
 import { PRIORITY_DEFAULT } from '@lib/kanban/priority.ts';
 import { labelInList } from '@lib/people/labels.ts';
 import { blockedReason, canSearch, excerpt } from '@lib/search/view.ts';
 import { describeActionFailure, describeLoadFailure } from '@lib/ui/load.ts';
 
-interface ChannelKindChoice {
-  kind: string;
-  label: string;
+interface StreamFrame {
+  kind?: string;
+  message?: ChatMessage;
 }
 
-type StreamEvent =
-  | { type: 'message.created'; message: ChatMessage }
-  | { type: 'message.updated'; message: ChatMessage }
-  | { type: 'message.deleted'; message_id: number }
-  | {
-      type: 'reaction.changed';
-      message_id: number;
-      reactions: ChatMessage['reactions'];
-      actor_id: number;
-      actor_reaction: string | null;
-    };
-
-function statusOf(error: unknown): number | null {
-  return error instanceof ApiError ? error.status : null;
-}
-
-function detailOf(error: unknown): string | null {
-  return error instanceof ApiError ? error.detail : null;
-}
+const FALLBACK_CHANNEL_KINDS = [
+  { kind: 'text', label: '텍스트 채널', hint: '메시지와 파일·이미지를 주고받습니다.' },
+  { kind: 'voice', label: '음성 채널', hint: '회의실과 연결해 실시간 통화·녹음을 엽니다.' },
+];
 
 function ReactionGlyph({ mark }: { mark: string }) {
   const kind = reactionIcon(mark);
@@ -133,7 +139,7 @@ export interface ChatWorkspaceProps {
   showSearch?: boolean;
   onShowSearchChange?: (open: boolean) => void;
   onActiveChannelChange?: (channel: ChatChannel | null) => void;
-  onChannelUrlSync?: (channelId: number) => void;
+  onChannelUrlSync?: (channelId: number | null) => void;
   onNavigate?: (to: string) => void;
 }
 
@@ -164,11 +170,15 @@ export function ChatWorkspace({
     },
     [onNavigate],
   );
+
   const { data: me } = useMe();
   const meId = me?.user_id ?? null;
   const membersQuery = useMembers(projectId);
   const members = useMemo(() => membersQuery.data ?? [], [membersQuery.data]);
-  const memberNames = useMemo(() => members.map((m) => m.name), [members]);
+  const channelsQuery = useChannels(projectId);
+  const reactionsQuery = useChatReactions();
+  const kindsQuery = useChannelKinds();
+  const mentionsQuery = useChatMentions(projectId);
   const chatMutations = useChatMutations(projectId);
   const taskMutations = useTaskMutations(projectId);
 
@@ -177,24 +187,26 @@ export function ChatWorkspace({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [hasOlder, setHasOlder] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [reactionChoices, setReactionChoices] = useState<ReactionChoice[]>([]);
-  const [channelKinds, setChannelKinds] = useState<ChannelKindChoice[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadFailed, setLoadFailed] = useState<string | null>(null);
+  const [loadingMessages, setLoadingMessages] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [streamWarning, setStreamWarning] = useState<string | null>(null);
+  const [wsNonce, setWsNonce] = useState(0);
 
-  // 작성·답글·수정·멘션 상태
+  // 작성·첨부·답글·수정·멘션 상태
   const [draft, setDraft] = useState('');
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [dragOverStream, setDragOverStream] = useState(false);
   const [sending, setSending] = useState(false);
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [openReactionPickerFor, setOpenReactionPickerFor] = useState<number | null>(null);
   const [showMentionBar, setShowMentionBar] = useState(false);
+  const [mentionDismissed, setMentionDismissed] = useState(false);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const [cursorPos, setCursorPos] = useState(0);
 
-  // 채팅 → 칸반 업무 변환 인라인 모달/폼 상태
+  // 채팅 → 칸반 업무 변환 인라인 폼 상태
   const [promotingMsg, setPromotingMsg] = useState<ChatMessage | null>(null);
   const [promoteTitle, setPromoteTitle] = useState('');
   const [promoteStatus, setPromoteStatus] = useState<'todo' | 'in_progress'>('todo');
@@ -220,7 +232,7 @@ export function ChatWorkspace({
   const [renamingChannelId, setRenamingChannelId] = useState<number | null>(null);
   const [renameChannelDraft, setRenameChannelDraft] = useState('');
 
-  // 대화 검색 상태 (본문 상단에 깔끔하게 열립니다)
+  // 대화 검색 상태
   const [localSearch, setLocalSearch] = useState(false);
   const showSearch = controlledSearch ?? localSearch;
   const setShowSearch = useCallback(
@@ -232,6 +244,7 @@ export function ChatWorkspace({
     [onShowSearchChange, showSearch],
   );
   const [searchQuery, setSearchQuery] = useState('');
+  const [submittedSearchQuery, setSubmittedSearchQuery] = useState('');
   const [searchHits, setSearchHits] = useState<ChatMessageSearchHit[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [creatingVoiceMeeting, setCreatingVoiceMeeting] = useState(false);
@@ -242,87 +255,153 @@ export function ChatWorkspace({
 
   const streamBoxRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const promoteInputRef = useRef<HTMLInputElement | null>(null);
+  const newChannelInputRef = useRef<HTMLInputElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const prevMessagesRef = useRef<readonly ChatMessage[]>([]);
+  const pendingScrollRestoreRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const initialSelectedRef = useRef<number | null>(null);
 
-  const activeChannel = useMemo(
-    () => channels.find((c) => c.id === openId) ?? null,
-    [channels, openId],
+  const reactionChoices = useMemo(() => reactionsQuery.data ?? [], [reactionsQuery.data]);
+  const channelKinds = useMemo(
+    () => (kindsQuery.data && kindsQuery.data.length > 0 ? kindsQuery.data : FALLBACK_CHANNEL_KINDS),
+    [kindsQuery.data],
   );
+  const mentionTotal = mentionsQuery.data?.mention_total ?? 0;
+
+  // 프로젝트가 바뀌면 이전 프로젝트의 모든 일시 상태를 초기화합니다.
+  useEffect(() => {
+    setChannels([]);
+    setOpenId(null);
+    setMessages([]);
+    setHasOlder(false);
+    setDraft('');
+    setPendingFile(null);
+    setReplyTarget(null);
+    setEditingId(null);
+    setEditDraft('');
+    setPromotingMsg(null);
+    setOpenReactionPickerFor(null);
+    setRenamingChannelId(null);
+    setSearchQuery('');
+    setSubmittedSearchQuery('');
+    setSearchHits(null);
+    setProblem(null);
+    setStreamWarning(null);
+    initialSelectedRef.current = null;
+  }, [projectId]);
 
   useEffect(() => {
-    onActiveChannelChange?.(activeChannel);
-  }, [activeChannel, onActiveChannelChange]);
-
-  const loadChannelsAndVocab = useCallback(async () => {
-    if (!Number.isFinite(projectId) || projectId <= 0) return;
-    setLoading(true);
-    setLoadFailed(null);
-    try {
-      const [chList, reactions, kinds] = await Promise.all([
-        api.get<ChatChannel[]>(`/api/projects/${projectId}/channels`),
-        api.get<ReactionChoice[]>('/api/chat/reactions').catch(() => []),
-        api.get<ChannelKindChoice[]>('/api/chat/channel-kinds').catch(() => [
-          { kind: 'text', label: '텍스트 채널' },
-          { kind: 'voice', label: '음성 채널' },
-        ]),
-      ]);
-      setChannels(chList);
-      setReactionChoices(reactions);
-      setChannelKinds(kinds);
-      if (kinds.length > 0) setNewChannelKind(kinds[0]!.kind);
-
+    if (!channelsQuery.data) return;
+    const chList = channelsQuery.data;
+    setChannels(chList);
+    setOpenId((prev) => {
+      if (prev !== null && chList.some((c) => c.id === prev)) return prev;
       const preferred =
         (initialChannelId > 0 ? chList.find((c) => c.id === initialChannelId) : undefined) ??
         chList.find((c) => carriesMessages(c)) ??
         chList[0] ??
         null;
-      setOpenId(preferred?.id ?? null);
-    } catch (err) {
-      setLoadFailed(describeLoadFailure('채널 목록', statusOf(err)));
-    } finally {
-      setLoading(false);
-    }
-  }, [projectId, initialChannelId]);
+      return preferred?.id ?? null;
+    });
+  }, [channelsQuery.data, initialChannelId]);
 
   useEffect(() => {
-    void loadChannelsAndVocab();
-  }, [loadChannelsAndVocab]);
-
-  useEffect(() => {
-    if (initialChannelId > 0 && channels.some((c) => c.id === initialChannelId)) {
+    if (
+      initialChannelId > 0 &&
+      initialChannelId !== initialSelectedRef.current &&
+      channels.some((c) => c.id === initialChannelId)
+    ) {
+      initialSelectedRef.current = initialChannelId;
       setOpenId(initialChannelId);
     }
   }, [initialChannelId, channels]);
 
-  const loadChannelMessages = useCallback(async (channel: ChatChannel | null) => {
+  useEffect(() => {
+    if (renamingChannelId !== null) {
+      requestAnimationFrame(() => renameInputRef.current?.focus());
+    }
+  }, [renamingChannelId]);
+
+  useEffect(() => {
+    if (editingId !== null) {
+      requestAnimationFrame(() => editTextareaRef.current?.focus());
+    }
+  }, [editingId]);
+
+  useEffect(() => {
+    if (promotingMsg !== null) {
+      requestAnimationFrame(() => promoteInputRef.current?.focus());
+    }
+  }, [promotingMsg]);
+
+  useEffect(() => {
+    if (showCreateChannel) {
+      requestAnimationFrame(() => newChannelInputRef.current?.focus());
+    }
+  }, [showCreateChannel]);
+
+  useEffect(() => {
+    if (showSearch) {
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    }
+  }, [showSearch]);
+
+  const activeChannel = useMemo(
+    () => channels.find((c) => c.id === openId) ?? null,
+    [channels, openId],
+  );
+  const activeChannelId = activeChannel?.id ?? null;
+  const activeIsText = activeChannel !== null && carriesMessages(activeChannel);
+
+  useEffect(() => {
+    onActiveChannelChange?.(activeChannel);
+  }, [activeChannel, onActiveChannelChange]);
+
+  const loadChannelMessages = useCallback(async (channelId: number | null, isText: boolean) => {
     setStreamWarning(null);
     setProblem(null);
     setReplyTarget(null);
     setEditingId(null);
     setPromotingMsg(null);
     setOpenReactionPickerFor(null);
-    if (channel === null || !carriesMessages(channel)) {
+    setPendingFile(null);
+    if (channelId === null || !isText) {
       setMessages([]);
       setHasOlder(false);
+      setLoadingMessages(false);
       return;
     }
+    setLoadingMessages(true);
     try {
       const rows = await api.get<ChatMessage[]>(
-        `/api/channels/${channel.id}/messages?limit=${MESSAGE_PAGE}`,
+        `/api/channels/${channelId}/messages?limit=${MESSAGE_PAGE}`,
       );
       setMessages(rows);
       setHasOlder(hasOlderMessages(rows.length));
     } catch (err) {
       setProblem(describeActionFailure('대화 내역 불러오기', statusOf(err), detailOf(err)));
+    } finally {
+      setLoadingMessages(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadChannelMessages(activeChannel);
-  }, [activeChannel, loadChannelMessages]);
+    void loadChannelMessages(activeChannelId, activeIsText);
+  }, [activeChannelId, activeIsText, loadChannelMessages]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const box = streamBoxRef.current;
+    const restore = pendingScrollRestoreRef.current;
+    if (box !== null && restore !== null) {
+      pendingScrollRestoreRef.current = null;
+      box.scrollTop = restore.scrollTop + (box.scrollHeight - restore.scrollHeight);
+      prevMessagesRef.current = messages;
+      return;
+    }
     const intent = scrollIntentFor(prevMessagesRef.current, messages);
     prevMessagesRef.current = messages;
     if (box === null) return;
@@ -331,10 +410,11 @@ export function ChatWorkspace({
     }
   }, [messages]);
 
+  // 실시간 WebSocket 스트림 — 서버는 `{ kind: "message"|"edit"|"delete"|"reaction", message }` 형태로 전송합니다.
   useEffect(() => {
-    if (activeChannel === null || !carriesMessages(activeChannel)) return;
+    if (activeChannelId === null || !activeIsText) return;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/api/channels/${activeChannel.id}/stream`);
+    const ws = new WebSocket(`${proto}//${window.location.host}/api/channels/${activeChannelId}/stream`);
     let onPurpose = false;
     let openedOnce = false;
 
@@ -344,33 +424,28 @@ export function ChatWorkspace({
     };
     ws.onmessage = (ev) => {
       try {
-        const data = JSON.parse(String(ev.data)) as StreamEvent;
-        if (data.type === 'message.created') {
-          setMessages((prev) =>
-            prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message],
-          );
-        } else if (data.type === 'message.updated') {
-          setMessages((prev) =>
-            prev.map((m) => (m.id === data.message.id ? data.message : m)),
-          );
-        } else if (data.type === 'message.deleted') {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === data.message_id ? { ...m, deleted: true, body: '' } : m,
-            ),
-          );
-        } else if (data.type === 'reaction.changed') {
-          setMessages((prev) =>
-            prev.map((m) => {
-              if (m.id !== data.message_id) return m;
-              return {
-                ...m,
-                reactions: data.reactions,
-                my_reaction: data.actor_id === meId ? data.actor_reaction : m.my_reaction,
-              };
-            }),
-          );
-        }
+        const frame = JSON.parse(String(ev.data)) as StreamFrame;
+        const incoming = frame.message;
+        if (!incoming || typeof incoming.id !== 'number') return;
+        setMessages((prev) => {
+          const exists = prev.some((m) => m.id === incoming.id);
+          if (exists) {
+            return prev.map((m) =>
+              m.id === incoming.id
+                ? {
+                    ...incoming,
+                    // `_for_everyone` 은 브로드캐스트 시 `my_reaction: null` 로 비웁니다.
+                    // 내가 방금 누른 내 반응 상태는 HTTP 응답이 관리하므로 기존 값을 보존합니다.
+                    my_reaction: incoming.my_reaction ?? m.my_reaction,
+                  }
+                : m,
+            );
+          }
+          if (frame.kind === 'message' || frame.kind === undefined) {
+            return [...prev, incoming];
+          }
+          return prev;
+        });
       } catch {
         // ignore invalid frames
       }
@@ -385,15 +460,16 @@ export function ChatWorkspace({
       onPurpose = true;
       ws.close();
     };
-  }, [activeChannel, meId]);
+  }, [activeChannelId, activeIsText, wsNonce]);
 
   const handleSelectChannel = (channelId: number) => {
+    initialSelectedRef.current = channelId;
     setOpenId(channelId);
     onChannelUrlSync?.(channelId);
   };
 
   const handleLoadOlder = async () => {
-    if (activeChannel === null || loadingOlder) return;
+    if (activeChannelId === null || loadingOlder) return;
     const cursor = olderCursor(messages);
     if (cursor === null) return;
     const box = streamBoxRef.current;
@@ -402,15 +478,13 @@ export function ChatWorkspace({
     setLoadingOlder(true);
     try {
       const older = await api.get<ChatMessage[]>(
-        `/api/channels/${activeChannel.id}/messages?limit=${MESSAGE_PAGE}&before_id=${cursor}`,
+        `/api/channels/${activeChannelId}/messages?limit=${MESSAGE_PAGE}&before_id=${cursor}`,
       );
+      if (box !== null) {
+        pendingScrollRestoreRef.current = { scrollHeight: prevScrollHeight, scrollTop: prevScrollTop };
+      }
       setMessages((prev) => prependOlder(older, prev));
       setHasOlder(hasOlderMessages(older.length));
-      requestAnimationFrame(() => {
-        if (box !== null) {
-          box.scrollTop = prevScrollTop + (box.scrollHeight - prevScrollHeight);
-        }
-      });
     } catch (err) {
       setProblem(describeActionFailure('이전 대화 불러오기', statusOf(err), detailOf(err)));
     } finally {
@@ -440,6 +514,18 @@ export function ChatWorkspace({
     );
   }, [members, activeMentionToken]);
 
+  const mentionBarVisible =
+    (showMentionBar || (activeMentionToken !== null && !mentionDismissed)) &&
+    filteredMentionMembers.length > 0;
+
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [activeMentionToken?.query, filteredMentionMembers.length, showMentionBar]);
+
+  useEffect(() => {
+    if (activeMentionToken === null) setMentionDismissed(false);
+  }, [activeMentionToken]);
+
   const insertMention = (name: string) => {
     const el = composerRef.current;
     const pos = el?.selectionStart ?? cursorPos;
@@ -463,37 +549,103 @@ export function ChatWorkspace({
     setDraft(next);
     setCursorPos(nextCaret);
     setShowMentionBar(false);
+    setMentionDismissed(false);
     requestAnimationFrame(() => {
       composerRef.current?.focus();
       composerRef.current?.setSelectionRange(nextCaret, nextCaret);
     });
   };
 
+  const pickAttachmentFile = (file: File | undefined | null) => {
+    if (!file) return;
+    const bad = attachmentProblem(file);
+    if (bad !== null) {
+      setProblem(bad);
+      return;
+    }
+    setProblem(null);
+    setPendingFile(file);
+    composerRef.current?.focus();
+  };
+
+  const handleComposerPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of Array.from(items)) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile();
+        if (f) {
+          e.preventDefault();
+          pickAttachmentFile(f);
+          return;
+        }
+      }
+    }
+  };
+
+  const handleDropFile = (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    setDragOverStream(false);
+    const f = e.dataTransfer?.files?.[0];
+    if (f) pickAttachmentFile(f);
+  };
+
+  const canSendNow =
+    activeChannel !== null &&
+    carriesMessages(activeChannel) &&
+    draft.length <= MAX_BODY &&
+    (canSend(draft, activeChannel) || pendingFile !== null);
+
   const handleSend = async () => {
-    if (!canSend(draft, activeChannel) || activeChannel === null || sending) return;
+    if (!canSendNow || activeChannel === null || sending) return;
     setSending(true);
     setProblem(null);
+    let created: ChatMessage;
     try {
-      const created = await chatMutations.sendMessage.mutateAsync({
-        channelId: activeChannel.id,
-        body: draft.trim(),
-        replyToId: replyTarget?.id ?? null,
-      });
-      setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
-      setDraft('');
-      setReplyTarget(null);
-      setShowMentionBar(false);
-      composerRef.current?.focus();
+      if (pendingFile !== null) {
+        created = await chatMutations.uploadAttachment.mutateAsync({
+          channelId: activeChannel.id,
+          file: pendingFile,
+          body: draft.trim(),
+          replyToId: replyTarget?.id ?? null,
+        });
+      } else {
+        created = await chatMutations.sendMessage.mutateAsync({
+          channelId: activeChannel.id,
+          body: draft.trim(),
+          replyToId: replyTarget?.id ?? null,
+        });
+      }
     } catch (err) {
-      setProblem(describeActionFailure('메시지 보내기', statusOf(err), detailOf(err)));
-    } finally {
+      setProblem(
+        describeActionFailure(
+          pendingFile !== null ? '첨부 파일 보내기' : '메시지 보내기',
+          statusOf(err),
+          detailOf(err),
+        ),
+      );
       setSending(false);
+      return;
     }
+    setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
+    setDraft('');
+    setPendingFile(null);
+    setReplyTarget(null);
+    setShowMentionBar(false);
+    setSending(false);
+    composerRef.current?.focus();
   };
 
   const handleSaveEdit = async (messageId: number) => {
     const trimmed = editDraft.trim();
-    if (trimmed === '' || trimmed.length > MAX_BODY) return;
+    if (trimmed === '') {
+      setProblem('수정할 메시지 내용을 입력해 주세요.');
+      return;
+    }
+    if (trimmed.length > MAX_BODY) {
+      setProblem(`메시지는 ${MAX_BODY}자까지 입력할 수 있습니다.`);
+      return;
+    }
     setProblem(null);
     try {
       const updated = await chatMutations.editMessage.mutateAsync({
@@ -512,9 +664,9 @@ export function ChatWorkspace({
     if (!window.confirm('이 메시지를 지울까요?')) return;
     setProblem(null);
     try {
-      await chatMutations.deleteMessage.mutateAsync(messageId);
+      const deleted = await chatMutations.deleteMessage.mutateAsync(messageId);
       setMessages((prev) =>
-        prev.map((m) => (m.id === messageId ? { ...m, deleted: true, body: '' } : m)),
+        prev.map((m) => (m.id === messageId ? { ...m, ...deleted, deleted: true, body: '', attachments: [] } : m)),
       );
     } catch (err) {
       setProblem(describeActionFailure('메시지 지우기', statusOf(err), detailOf(err)));
@@ -523,30 +675,16 @@ export function ChatWorkspace({
 
   const handleToggleReaction = async (message: ChatMessage, mark: string) => {
     setProblem(null);
-    if (message.my_reaction === mark) {
-      try {
-        await chatMutations.removeReaction.mutateAsync(message.id);
-      } catch (err) {
-        setProblem(describeActionFailure('반응 남기기', statusOf(err), detailOf(err)));
-        return;
-      }
-    } else {
-      try {
-        await chatMutations.setReaction.mutateAsync({ messageId: message.id, mark });
-      } catch (err) {
-        setProblem(describeActionFailure('반응 남기기', statusOf(err), detailOf(err)));
-        return;
-      }
-    }
-    if (activeChannel !== null) {
-      try {
-        const refreshed = await api.get<ChatMessage[]>(
-          `/api/channels/${activeChannel.id}/messages?limit=${Math.max(MESSAGE_PAGE, messages.length)}`,
-        );
-        setMessages(refreshed);
-      } catch {
-        // leave current list if background refresh fails
-      }
+    const nextMark = message.my_reaction === mark ? null : mark;
+    try {
+      const updated = await chatMutations.setReaction.mutateAsync({
+        messageId: message.id,
+        mark: nextMark,
+      });
+      setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+    } catch (err) {
+      setProblem(describeActionFailure('반응 남기기', statusOf(err), detailOf(err)));
+      return;
     }
     setOpenReactionPickerFor(null);
   };
@@ -561,8 +699,7 @@ export function ChatWorkspace({
         name: trimmed,
         kind,
       });
-      const updated = await api.get<ChatChannel[]>(`/api/projects/${projectId}/channels`);
-      setChannels(updated);
+      setChannels((prev) => (prev.some((c) => c.id === created.id) ? prev : [...prev, created]));
       setNewChannelName('');
       setShowCreateChannel(false);
       handleSelectChannel(created.id);
@@ -581,9 +718,8 @@ export function ChatWorkspace({
     }
     setProblem(null);
     try {
-      await chatMutations.renameChannel.mutateAsync({ channelId, name: trimmed });
-      const updated = await api.get<ChatChannel[]>(`/api/projects/${projectId}/channels`);
-      setChannels(updated);
+      const updated = await chatMutations.renameChannel.mutateAsync({ channelId, name: trimmed });
+      setChannels((prev) => prev.map((c) => (c.id === channelId ? updated : c)));
       setRenamingChannelId(null);
       setRenameChannelDraft('');
     } catch (err) {
@@ -592,18 +728,18 @@ export function ChatWorkspace({
   };
 
   const handleArchiveChannel = async (channel: ChatChannel) => {
-    if (channels.length <= 1) return;
     if (!window.confirm(`${channelTitle(channel)} 채널을 목록에서 지울까요? 기존 대화 기록은 보존됩니다.`)) {
       return;
     }
     setProblem(null);
     try {
       await chatMutations.archiveChannel.mutateAsync(channel.id);
-      const updated = await api.get<ChatChannel[]>(`/api/projects/${projectId}/channels`);
-      setChannels(updated);
+      const remaining = channels.filter((c) => c.id !== channel.id);
+      setChannels(remaining);
       if (openId === channel.id) {
-        const fallback = updated.find((c) => carriesMessages(c)) ?? updated[0] ?? null;
+        const fallback = remaining.find((c) => carriesMessages(c)) ?? remaining[0] ?? null;
         setOpenId(fallback?.id ?? null);
+        onChannelUrlSync?.(fallback?.id ?? null);
       }
     } catch (err) {
       setProblem(describeActionFailure('채널 지우기', statusOf(err), detailOf(err)));
@@ -613,6 +749,7 @@ export function ChatWorkspace({
   const handleMoveChannel = async (index: number, delta: -1 | 1) => {
     const targetIndex = index + delta;
     if (targetIndex < 0 || targetIndex >= channels.length) return;
+    const prevSnapshot = channels;
     const reordered = [...channels];
     const [picked] = reordered.splice(index, 1);
     if (picked === undefined) return;
@@ -621,18 +758,21 @@ export function ChatWorkspace({
     try {
       await chatMutations.reorderChannels.mutateAsync(reordered.map((c) => c.id));
     } catch (err) {
+      setChannels(prevSnapshot);
       setProblem(describeActionFailure('채널 순서 바꾸기', statusOf(err), detailOf(err)));
     }
   };
 
   const handleSearch = async () => {
     if (!canSearch(searchQuery, null) || searching) return;
+    const trimmed = searchQuery.trim();
     setSearching(true);
     setProblem(null);
     try {
       const hits = await api.get<ChatMessageSearchHit[]>(
-        `/api/projects/${projectId}/messages/search?q=${encodeURIComponent(searchQuery.trim())}`,
+        `/api/projects/${projectId}/messages/search?q=${encodeURIComponent(trimmed)}`,
       );
+      setSubmittedSearchQuery(trimmed);
       setSearchHits(hits);
     } catch (err) {
       setProblem(describeActionFailure('대화 찾기', statusOf(err), detailOf(err)));
@@ -646,11 +786,11 @@ export function ChatWorkspace({
     setCreatingVoiceMeeting(true);
     setProblem(null);
     try {
-      const created = await chatMutations.startVoiceMeeting.mutateAsync(
-        `${channel.name} 회의`,
-      );
-      const targetMeetingId = created.meeting_id ?? created.id;
-      go(`/meeting/${targetMeetingId}/lobby`);
+      const created = await chatMutations.startVoiceMeeting.mutateAsync({
+        title: `${channel.name} 회의`,
+        channelId: channel.id,
+      });
+      go(`/meeting/${created.meeting_id}/lobby`);
     } catch (err) {
       setProblem(describeActionFailure('새 회의 열기', statusOf(err), detailOf(err)));
     } finally {
@@ -659,6 +799,10 @@ export function ChatWorkspace({
   };
 
   const startPromoteToTask = (msg: ChatMessage) => {
+    const fallbackTitle =
+      msg.attachments && msg.attachments.length > 0
+        ? `[첨부] ${msg.attachments[0]!.filename}`
+        : '채팅에서 등록한 업무';
     const cleanTitle = msg.body
       .replace(/@\S+\s*/g, '')
       .replace(/\s+/g, ' ')
@@ -668,7 +812,7 @@ export function ChatWorkspace({
       .filter((m) => msg.mentions.includes(m.name))
       .map((m) => m.user_id);
     setPromotingMsg(msg);
-    setPromoteTitle(cleanTitle || msg.body.slice(0, 60));
+    setPromoteTitle(cleanTitle || msg.body.slice(0, 60) || fallbackTitle);
     setPromoteStatus('todo');
     setPromoteDeadline('');
     setPromoteAssignees(mentionedIds);
@@ -701,18 +845,30 @@ export function ChatWorkspace({
 
   const groups = useMemo(() => dayGroups(messages), [messages]);
   const emptyInfo = describeEmptyChannel();
-  const sendReason =
-    sendBlockedReason(draft, activeChannel) ??
-    (draft.trim() === '' ? '보낼 내용을 입력해 주세요.' : null);
-  const sendAllowed = canSend(draft, activeChannel);
+  // 빈 입력일 때는 불필요한 경고를 띄우지 않고, 4000자 초과 등 실제 문제일 때만 안내합니다.
+  const sendReason = sendBlockedReason(draft, activeChannel);
   const searchAllowed = canSearch(searchQuery, null);
-  const searchReason =
-    blockedReason(searchQuery, null) ??
-    (!searchAllowed ? '두 글자 이상 입력해 주세요.' : null);
+  const searchReason = blockedReason(searchQuery, null);
   const createChannelBlocked = newChannelName.trim().replace(/^#+/, '') === '' || creatingChannel;
+  const loadFailed =
+    channelsQuery.isError ? describeLoadFailure('채널 목록', statusOf(channelsQuery.error)) : null;
+  const loading = channelsQuery.isPending;
+  const selectedKindHint = channelKinds.find((k) => k.kind === newChannelKind)?.hint;
 
   return (
-    <div className={embedded ? 'tf-chat-wrap tf-chat-wrap--embedded' : 'tf-chat-wrap'}>
+    <div
+      className={embedded ? 'tf-chat-wrap tf-chat-wrap--embedded' : 'tf-chat-wrap'}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          if (openReactionPickerFor !== null) setOpenReactionPickerFor(null);
+          else if (editingId !== null) {
+            setEditingId(null);
+            setEditDraft('');
+          } else if (promotingMsg !== null) setPromotingMsg(null);
+          else if (replyTarget !== null) setReplyTarget(null);
+        }
+      }}
+    >
       {embedded && (
         <div className="tf-chat-embedded-bar">
           <span className="t12 muted">
@@ -741,11 +897,11 @@ export function ChatWorkspace({
 
       {loadFailed !== null && (
         <Problem>
-          <span>{loadFailed}</span>
+          <span>{loadFailed}</span>{' '}
           <button
             type="button"
             className="btn btn--ghost btn--sm"
-            onClick={() => void loadChannelsAndVocab()}
+            onClick={() => void channelsQuery.refetch()}
           >
             다시 시도
           </button>
@@ -753,7 +909,7 @@ export function ChatWorkspace({
       )}
       {problem !== null && (
         <Problem>
-          <span>{problem}</span>
+          <span>{problem}</span>{' '}
           <button
             type="button"
             className="btn btn--ghost btn--sm"
@@ -769,9 +925,12 @@ export function ChatWorkspace({
           <button
             type="button"
             className="btn btn--ghost btn--sm"
-            onClick={() => void loadChannelMessages(activeChannel)}
+            onClick={() => {
+              setWsNonce((n) => n + 1);
+              void loadChannelMessages(activeChannelId, activeIsText);
+            }}
           >
-            다시 불러오기
+            다시 연결
           </button>
         </div>
       )}
@@ -787,8 +946,19 @@ export function ChatWorkspace({
           {/* 왼쪽: 채널 목록 */}
           <aside className="tf-chat-sidebar" aria-label="채널 목록">
             <div className="tf-chat-sidebar__head">
-              <span className="tf-chat-sidebar__title">채널 ({channels.length})</span>
-              <span className="tf-chat-sidebar__note">일상 대화는 점수에 반영되지 않습니다</span>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                <span className="tf-chat-sidebar__title">채널 ({channels.length})</span>
+                {mentionsQuery.isSuccess && mentionTotal > 0 && (
+                  <span
+                    className="meta-chip meta-chip--highlight num"
+                    style={{ fontSize: '11px', padding: '1px 6px' }}
+                    title="이 프로젝트에서 나를 @멘션한 전체 메시지 수"
+                  >
+                    나를 부른 글 {mentionTotal}건
+                  </span>
+                )}
+              </div>
+              <span className="tf-chat-sidebar__note">일상 대화는 기여도에 반영되지 않습니다</span>
             </div>
 
             {showCreateChannel && (
@@ -797,6 +967,7 @@ export function ChatWorkspace({
                   채널 이름
                 </label>
                 <input
+                  ref={newChannelInputRef}
                   id="tf-chat-new-name"
                   type="text"
                   className="input"
@@ -804,9 +975,12 @@ export function ChatWorkspace({
                   value={newChannelName}
                   onChange={(e) => setNewChannelName(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
                     if (e.key === 'Enter') {
                       e.preventDefault();
                       void quickCreateChannel(newChannelName, newChannelKind);
+                    } else if (e.key === 'Escape') {
+                      setShowCreateChannel(false);
                     }
                   }}
                 />
@@ -825,6 +999,7 @@ export function ChatWorkspace({
                     ))}
                   </div>
                 )}
+                {selectedKindHint && <span className="tf-muted-note">{selectedKindHint}</span>}
                 <div className="tf-row-actions">
                   <button
                     type="button"
@@ -846,7 +1021,7 @@ export function ChatWorkspace({
                     취소
                   </button>
                 </div>
-                {createChannelBlocked && (
+                {createChannelBlocked && newChannelName !== '' && (
                   <span id={createChannelReasonId} className="tf-muted-note">
                     채널 이름을 입력하면 만들 수 있습니다.
                   </span>
@@ -866,12 +1041,14 @@ export function ChatWorkspace({
                     {isRenaming ? (
                       <div className="tf-chat-rename-row">
                         <input
+                          ref={renameInputRef}
                           type="text"
                           className="input"
                           aria-label="새 채널 이름"
                           value={renameChannelDraft}
                           onChange={(e) => setRenameChannelDraft(e.target.value)}
                           onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing) return;
                             if (e.key === 'Enter') {
                               e.preventDefault();
                               void handleRenameChannel(ch.id);
@@ -943,16 +1120,14 @@ export function ChatWorkspace({
                             >
                               이름
                             </button>
-                            {channels.length > 1 && (
-                              <button
-                                type="button"
-                                className="tf-chat-tool-btn tf-chat-tool-btn--danger"
-                                aria-label={`${ch.name} 채널 지우기`}
-                                onClick={() => void handleArchiveChannel(ch)}
-                              >
-                                지우기
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              className="tf-chat-tool-btn tf-chat-tool-btn--danger"
+                              aria-label={`${ch.name} 채널 지우기`}
+                              onClick={() => void handleArchiveChannel(ch)}
+                            >
+                              지우기
+                            </button>
                           </div>
                         )}
                       </div>
@@ -964,11 +1139,24 @@ export function ChatWorkspace({
           </aside>
 
           {/* 오른쪽: 검색 바(열림 시) + 메시지 스트림 + 입력창 */}
-          <section className="tf-chat-main" aria-label="대화창">
+          <section
+            className={`tf-chat-main${dragOverStream ? ' tf-chat-main--drag' : ''}`}
+            aria-label="대화창"
+            onDragOver={(e) => {
+              if (!activeIsText) return;
+              if (e.dataTransfer?.types?.includes('Files')) {
+                e.preventDefault();
+                setDragOverStream(true);
+              }
+            }}
+            onDragLeave={() => setDragOverStream(false)}
+            onDrop={activeIsText ? handleDropFile : undefined}
+          >
             {showSearch && (
               <div className="tf-chat-search-panel" role="search" aria-label="대화 찾기">
                 <div className="tf-chat-search-row">
                   <input
+                    ref={searchInputRef}
                     id="tf-chat-search-input"
                     type="search"
                     className="input"
@@ -976,9 +1164,12 @@ export function ChatWorkspace({
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
                       if (e.key === 'Enter') {
                         e.preventDefault();
                         void handleSearch();
+                      } else if (e.key === 'Escape') {
+                        setShowSearch(false);
                       }
                     }}
                   />
@@ -986,13 +1177,13 @@ export function ChatWorkspace({
                     type="button"
                     className="btn btn--secondary btn--sm"
                     aria-disabled={!searchAllowed || searching}
-                    aria-describedby={!searchAllowed || searching ? searchReasonId : undefined}
+                    aria-describedby={searchReason !== null ? searchReasonId : undefined}
                     onClick={() => void handleSearch()}
                   >
                     {searching ? '찾는 중…' : '찾기'}
                   </button>
                 </div>
-                {(!searchAllowed || searching) && searchReason !== null && (
+                {searchReason !== null && (
                   <span id={searchReasonId} className="tf-muted-note">
                     {searchReason}
                   </span>
@@ -1002,22 +1193,35 @@ export function ChatWorkspace({
                     {searchHits.length === 0 ? (
                       <p className="tf-muted-note">일치하는 대화가 없습니다.</p>
                     ) : (
-                      searchHits.map((hit) => (
-                        <button
-                          key={hit.message.id}
-                          type="button"
-                          className="tf-chat-search-hit"
-                          onClick={() => handleSelectChannel(hit.channel_id)}
-                        >
-                          <div className="tf-chat-search-hit__meta">
-                            <strong>#{hit.channel_name}</strong> · {hit.message.author_name} ·{' '}
-                            {describeTime(hit.message.created_at)}
-                          </div>
-                          <div className="tf-chat-search-hit__body">
-                            {excerpt(hit.message.body, searchQuery)}
-                          </div>
-                        </button>
-                      ))
+                      searchHits.map((hit) => {
+                        const channelAlive = channels.some((c) => c.id === hit.channel_id);
+                        return (
+                          <button
+                            key={hit.message.id}
+                            type="button"
+                            className="tf-chat-search-hit"
+                            onClick={() => {
+                              if (!channelAlive) {
+                                setProblem(
+                                  `#${hit.channel_name} 채널은 지워져 열 수 없습니다 (대화 검색 결과만 확인할 수 있습니다).`,
+                                );
+                                return;
+                              }
+                              handleSelectChannel(hit.channel_id);
+                              setShowSearch(false);
+                            }}
+                          >
+                            <div className="tf-chat-search-hit__meta">
+                              <strong>#{hit.channel_name}</strong>
+                              {!channelAlive && ' (지워진 채널)'} · {hit.message.author_name} ·{' '}
+                              {describeTime(hit.message.created_at)}
+                            </div>
+                            <div className="tf-chat-search-hit__body">
+                              {excerpt(hit.message.body, submittedSearchQuery || searchQuery)}
+                            </div>
+                          </button>
+                        );
+                      })
                     )}
                   </div>
                 )}
@@ -1060,14 +1264,15 @@ export function ChatWorkspace({
                   <button
                     type="button"
                     className="btn btn--primary"
+                    disabled={creatingVoiceMeeting}
                     onClick={() => void handleStartVoiceMeeting(activeChannel)}
                   >
                     {creatingVoiceMeeting ? '회의 로비 여는 중…' : '새 회의 로비 열기'}
                   </button>
                   <a
-                    href="/app/"
+                    href={`/app/?project=${projectId}`}
                     className="btn btn--ghost"
-                    onClick={(e) => handleLinkClick(e, '/')}
+                    onClick={(e) => handleLinkClick(e, `/?project=${projectId}`)}
                   >
                     홈에서 기존 회의 보기
                   </a>
@@ -1079,7 +1284,7 @@ export function ChatWorkspace({
                   <div>
                     <h2 className="tf-chat-main__title">{channelTitle(activeChannel)}</h2>
                     <span className="tf-chat-main__sub">
-                      메시지 {messages.length}건 · 각 메시지에서 바로 칸반 업무로 등록할 수 있습니다
+                      메시지 {messages.length}건{hasOlder ? '+' : ''} · 각 메시지에서 바로 칸반 업무로 등록할 수 있습니다
                     </span>
                   </div>
                 </header>
@@ -1090,6 +1295,7 @@ export function ChatWorkspace({
                       <button
                         type="button"
                         className="btn btn--ghost btn--sm"
+                        disabled={loadingOlder}
                         onClick={() => void handleLoadOlder()}
                       >
                         {loadingOlder ? '불러오는 중…' : '이전 대화 더 보기'}
@@ -1097,7 +1303,11 @@ export function ChatWorkspace({
                     </div>
                   )}
 
-                  {messages.length === 0 ? (
+                  {loadingMessages ? (
+                    <div className="tf-loading-card" role="status">
+                      대화를 불러오는 중입니다…
+                    </div>
+                  ) : messages.length === 0 ? (
                     <div className="empty">
                       <strong>아직 대화가 없습니다</strong>
                       <p>{emptyInfo.why}</p>
@@ -1121,6 +1331,7 @@ export function ChatWorkspace({
                             reactionChoices,
                             msg.reactions,
                           );
+                          const attachments = msg.attachments ?? [];
 
                           return (
                             <article
@@ -1158,11 +1369,23 @@ export function ChatWorkspace({
                               ) : isEditing ? (
                                 <div className="tf-chat-edit-box">
                                   <textarea
+                                    ref={editTextareaRef}
                                     className="input tf-chat-edit-input"
                                     rows={2}
                                     aria-label="메시지 수정"
                                     value={editDraft}
                                     onChange={(e) => setEditDraft(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.nativeEvent.isComposing) return;
+                                      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                                        e.preventDefault();
+                                        void handleSaveEdit(msg.id);
+                                      } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        setEditingId(null);
+                                        setEditDraft('');
+                                      }
+                                    }}
                                   />
                                   <div className="tf-row-actions">
                                     <button
@@ -1185,20 +1408,66 @@ export function ChatWorkspace({
                                   </div>
                                 </div>
                               ) : (
-                                <p className="tf-chat-msg__body">
-                                  {mentionSegments(msg.body, memberNames).map((seg, sIdx) =>
-                                    seg.mention ? (
-                                      <mark key={sIdx} className="tf-chat-mention">
-                                        {seg.text}
-                                      </mark>
-                                    ) : (
-                                      <span key={sIdx}>{seg.text}</span>
-                                    ),
+                                <>
+                                  {msg.body !== '' && (
+                                    <p className="tf-chat-msg__body">
+                                      {mentionSegments(msg.body, msg.mentions).map((seg, sIdx) =>
+                                        seg.mention ? (
+                                          <mark key={sIdx} className="tf-chat-mention">
+                                            {seg.text}
+                                          </mark>
+                                        ) : (
+                                          <span key={sIdx}>{seg.text}</span>
+                                        ),
+                                      )}
+                                      {compact && msg.edited_at !== null && (
+                                        <span className="tf-chat-msg__edited"> ({EDITED_MARK})</span>
+                                      )}
+                                    </p>
                                   )}
-                                  {compact && msg.edited_at !== null && (
-                                    <span className="tf-chat-msg__edited"> ({EDITED_MARK})</span>
+                                  {attachments.length > 0 && (
+                                    <div className="tf-chat-attachments">
+                                      {attachments.map((att) => {
+                                        const url = attachmentDownloadUrl('', att);
+                                        if (isImageAttachment(att)) {
+                                          return (
+                                            <a
+                                              key={att.id}
+                                              href={url}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="tf-chat-att-img-link"
+                                              title={`${att.filename} (${formatFileSize(att.size_bytes)})`}
+                                            >
+                                              <img
+                                                src={url}
+                                                alt={att.filename}
+                                                loading="lazy"
+                                                className="tf-chat-att-img"
+                                              />
+                                              <span className="t11 muted">
+                                                {att.filename} · {formatFileSize(att.size_bytes)}
+                                              </span>
+                                            </a>
+                                          );
+                                        }
+                                        return (
+                                          <a
+                                            key={att.id}
+                                            href={url}
+                                            download={att.filename}
+                                            className="tf-chat-att-file"
+                                          >
+                                            <span>{att.filename}</span>
+                                            <span className="t11 muted num">
+                                              {formatFileSize(att.size_bytes)}
+                                            </span>
+                                          </a>
+                                        );
+                                      })}
+                                    </div>
                                   )}
-                                </p>
+                                </>
                               )}
 
                               {promoted && (
@@ -1222,6 +1491,7 @@ export function ChatWorkspace({
                                     <span className="t11 muted">채팅 출처 수동 업무로 기록됩니다</span>
                                   </div>
                                   <input
+                                    ref={promoteInputRef}
                                     type="text"
                                     className="input"
                                     aria-label="업무 제목"
@@ -1230,15 +1500,21 @@ export function ChatWorkspace({
                                     required
                                   />
                                   <div className="tf-chat-promote-form__row">
-                                    <select
-                                      className="input"
-                                      aria-label="초기 상태"
+                                    <Picker
                                       value={promoteStatus}
-                                      onChange={(e) => setPromoteStatus(e.target.value as 'todo' | 'in_progress')}
-                                    >
-                                      <option value="todo">할 일</option>
-                                      <option value="in_progress">진행 중</option>
-                                    </select>
+                                      allowEmpty={false}
+                                      onChange={(next) => {
+                                        if (next === 'todo' || next === 'in_progress') {
+                                          setPromoteStatus(next);
+                                        }
+                                      }}
+                                      options={[
+                                        { value: 'todo', label: '할 일' },
+                                        { value: 'in_progress', label: '진행 중' },
+                                      ]}
+                                      emptyLabel="할 일"
+                                      ariaLabel="초기 상태"
+                                    />
                                     <DatePicker
                                       id={`chat-promote-due-${msg.id}`}
                                       ariaLabel="업무 마감일(선택)"
@@ -1411,7 +1687,7 @@ export function ChatWorkspace({
                     <div className="tf-chat-reply-bar">
                       <span>
                         <strong>{replyTarget.author_name}</strong> 님에게 답글 쓰는 중:{' '}
-                        {replyTarget.body.slice(0, 60)}
+                        {(replyTarget.body || replyTarget.attachments?.[0]?.filename || '').slice(0, 60)}
                       </span>
                       <button
                         type="button"
@@ -1423,16 +1699,36 @@ export function ChatWorkspace({
                     </div>
                   )}
 
-                  {(showMentionBar || activeMentionToken !== null) && filteredMentionMembers.length > 0 && (
-                    <div className="tf-chat-mention-chips" role="group" aria-label="팀원 빠른 멘션">
-                      <span className="t11 muted">언급하기:</span>
-                      {filteredMentionMembers.map((m) => {
+                  {pendingFile !== null && (
+                    <div className="tf-chat-reply-bar" role="status">
+                      <span>
+                        첨부 준비됨: <strong>{pendingFile.name}</strong>{' '}
+                        <span className="num muted">({formatFileSize(pendingFile.size)})</span>
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        onClick={() => setPendingFile(null)}
+                      >
+                        첨부 취소
+                      </button>
+                    </div>
+                  )}
+
+                  {mentionBarVisible && (
+                    <div className="tf-chat-mention-chips" role="listbox" aria-label="팀원 빠른 멘션">
+                      <span className="t11 muted">언급하기 (↑↓·Enter):</span>
+                      {filteredMentionMembers.map((m, idx) => {
                         const label = labelInList(m, members);
+                        const highlighted = idx === mentionIndex;
                         return (
                           <button
                             key={m.user_id}
                             type="button"
-                            className="tf-chat-mention-chip"
+                            role="option"
+                            aria-selected={highlighted}
+                            className={`tf-chat-mention-chip${highlighted ? ' is-selected' : ''}`}
+                            onMouseEnter={() => setMentionIndex(idx)}
                             onClick={() => insertMention(m.name)}
                           >
                             @{label}
@@ -1442,14 +1738,37 @@ export function ChatWorkspace({
                     </div>
                   )}
 
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    hidden
+                    accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.zip,.docx,.xlsx,.pptx,.txt,.md,.csv,.json"
+                    onChange={(e) => {
+                      pickAttachmentFile(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+
                   <div className="tf-chat-composer__row">
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--sm tf-chat-mention-btn"
+                      title="이미지(최대 5MB) 또는 파일(최대 10MB) 첨부"
+                      aria-label="이미지 또는 파일 첨부"
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      + 파일
+                    </button>
                     {members.length > 0 && (
                       <button
                         type="button"
                         className="btn btn--ghost btn--sm tf-chat-mention-btn"
                         aria-expanded={showMentionBar}
                         title="팀원을 @멘션해 알림을 보냅니다"
-                        onClick={() => setShowMentionBar((v) => !v)}
+                        onClick={() => {
+                          setMentionDismissed(false);
+                          setShowMentionBar((v) => !v);
+                        }}
                       >
                         @ 멘션
                       </button>
@@ -1459,17 +1778,48 @@ export function ChatWorkspace({
                       className="input tf-chat-composer__input"
                       rows={2}
                       aria-label={`${channelTitle(activeChannel)}에 메시지 쓰기`}
-                      placeholder={`${channelTitle(activeChannel)}에 메시지 보내기 (Enter 전송 · @ 멘션)`}
+                      placeholder={`${channelTitle(activeChannel)}에 메시지 보내기 (Enter 전송 · @ 멘션 · 파일 붙여넣기)`}
                       value={draft}
+                      onPaste={handleComposerPaste}
                       onChange={(e) => {
                         setDraft(e.target.value);
                         setCursorPos(e.target.selectionStart ?? e.target.value.length);
+                        setMentionDismissed(false);
                       }}
                       onClick={(e) => setCursorPos(e.currentTarget.selectionStart ?? draft.length)}
                       onKeyUp={(e) => setCursorPos(e.currentTarget.selectionStart ?? draft.length)}
                       onSelect={(e) => setCursorPos(e.currentTarget.selectionStart ?? draft.length)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        if (e.nativeEvent.isComposing) return;
+                        if (mentionBarVisible) {
+                          if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+                            e.preventDefault();
+                            setMentionIndex((i) => (i + 1) % filteredMentionMembers.length);
+                            return;
+                          }
+                          if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+                            e.preventDefault();
+                            setMentionIndex(
+                              (i) => (i - 1 + filteredMentionMembers.length) % filteredMentionMembers.length,
+                            );
+                            return;
+                          }
+                          if (e.key === 'Enter' || e.key === 'Tab') {
+                            const picked = filteredMentionMembers[mentionIndex];
+                            if (picked !== undefined) {
+                              e.preventDefault();
+                              insertMention(picked.name);
+                              return;
+                            }
+                          }
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setShowMentionBar(false);
+                            setMentionDismissed(true);
+                            return;
+                          }
+                        }
+                        if (e.key === 'Enter' && !e.shiftKey) {
                           e.preventDefault();
                           void handleSend();
                         }
@@ -1478,14 +1828,14 @@ export function ChatWorkspace({
                     <button
                       type="button"
                       className="btn btn--primary tf-chat-composer__send"
-                      aria-disabled={!sendAllowed || sending}
-                      aria-describedby={!sendAllowed || sending ? sendReasonId : undefined}
+                      aria-disabled={!canSendNow || sending}
+                      aria-describedby={sendReason !== null ? sendReasonId : undefined}
                       onClick={() => void handleSend()}
                     >
                       {sending ? '보내는 중…' : '보내기'}
                     </button>
                   </div>
-                  {(!sendAllowed || sending) && sendReason !== null && (
+                  {sendReason !== null && (
                     <span id={sendReasonId} className="tf-chat-composer__hint">
                       {sendReason}
                     </span>

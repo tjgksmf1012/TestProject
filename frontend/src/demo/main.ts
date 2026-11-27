@@ -643,8 +643,18 @@ async function tellServerWeAreDone(result: RecordingSummary): Promise<void> {
   // 로비로 돌아갈 길을 만들어 준다. 여기가 끝이 아니라 다음이 있다는
   // 걸 화면이 말해 주지 않으면 사람은 여기서 멈춘다.
   if (meetingId) {
-    $('finish-next').hidden = false;
-    ($('finish-next') as HTMLAnchorElement).href = `/app/meeting/${meetingId}/lobby`;
+    const nextLink = $('finish-next') as HTMLAnchorElement;
+    nextLink.hidden = false;
+    nextLink.href = `/app/meeting/${meetingId}/lobby`;
+    if (params.get('embedded') === '1' && window.parent !== window) {
+      nextLink.onclick = (event) => {
+        event.preventDefault();
+        window.parent.postMessage(
+          { type: 'teamflow-call-action', action: 'go-lobby', meetingId: Number(meetingId) },
+          location.origin,
+        );
+      };
+    }
   }
 }
 

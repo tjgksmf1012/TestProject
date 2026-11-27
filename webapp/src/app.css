@@ -649,8 +649,9 @@ button.rail__item {
   padding: var(--sp-5) var(--sp-6) var(--sp-4);
   border-bottom: 1px solid var(--c-line);
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--sp-4);
+  gap: var(--sp-3) var(--sp-4);
 }
 .pane__title {
   font-size: var(--fs-11);
@@ -1977,13 +1978,21 @@ details.disc > .disc__body {
 .login__task { font-size: var(--fs-13); margin-left: 3.2rem; }
 .login__form-side {
   flex: 1 1 42%;
+  min-height: 0;
+  overflow-y: auto;
   background: var(--c-surface);
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
   padding: var(--sp-8);
 }
-.login__form { width: min(22.5rem, 100%); display: flex; flex-direction: column; gap: var(--sp-5); }
+.login__form {
+  width: min(22.5rem, 100%);
+  margin: auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+}
 .login__brand {
   font-family: var(--font-display);
   font-size: var(--fs-26);
@@ -2328,7 +2337,8 @@ a.chain__link:hover { border-color: var(--c-evidence); }
 
 /* ── 화면이 터졌을 때. 라우터 기본 오류 화면(영문 + 압축 스택)을 대신합니다. */
 .crash {
-  min-height: 100dvh;
+  height: 100dvh;
+  overflow-y: auto;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2529,12 +2539,13 @@ a.chain__link:hover { border-color: var(--c-evidence); }
 
 .dc-header,
 .dc-modal__hdr {
-  height: 52px;
-  padding: 0 24px;
+  min-height: 52px;
+  padding: 8px 24px;
   border-bottom: 1px solid var(--c-line);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   font-weight: 700;
   font-size: var(--fs-16);
   flex-shrink: 0;
@@ -3627,8 +3638,8 @@ a.chain__link:hover { border-color: var(--c-evidence); }
   height: 32px;
   padding: 0 12px;
   border-radius: 99px;
-  border: 1px solid rgba(35, 165, 90, 0.35);
-  background: rgba(35, 165, 90, 0.12);
+  border: 1px solid color-mix(in srgb, var(--c-ok) 38%, var(--c-line));
+  background: var(--c-ok-tint);
   color: var(--c-ok);
   font-size: var(--fs-12);
   font-weight: 600;
@@ -3639,8 +3650,8 @@ a.chain__link:hover { border-color: var(--c-evidence); }
   transition: background 120ms ease, border-color 120ms ease;
 }
 .tf-call-pill:hover {
-  background: rgba(35, 165, 90, 0.2);
-  border-color: rgba(35, 165, 90, 0.55);
+  background: color-mix(in srgb, var(--c-ok) 18%, var(--c-surface));
+  border-color: var(--c-ok);
 }
 
 .tf-icon-pill {
@@ -5119,9 +5130,25 @@ input[type="checkbox"] {
   border: 1px solid var(--c-danger-line);
   color: var(--c-danger);
 }
-.dc-problem .problem {
+.dc-problem .problem,
+.dc-problem .disabled-reason {
   color: var(--c-danger);
   margin: 0;
+}
+.dc-problem-slot:empty {
+  display: none;
+}
+.dc-problem-slot .problem,
+.dc-problem-slot .disabled-reason {
+  padding: 10px 12px;
+  margin: 0 0 12px;
+  border-radius: 8px;
+  background: var(--c-danger-tint);
+  border: 1px solid var(--c-danger-line);
+  color: var(--c-danger);
+}
+.dc-note-ok--top {
+  margin: 0 0 12px;
 }
 .dc-problem--stage {
   margin: 8px 16px 0;
@@ -5375,7 +5402,10 @@ input[type="checkbox"] {
 @media (forced-colors: active) {
   .dc-nav-btn--active,
   .dc-cmdk__item--active,
-  .dc-radio-card--checked {
+  .dc-radio-card--checked,
+  .tf-chat-channel-item--active,
+  .tf-chat-reaction-chip--mine,
+  .tf-chat-mention-chip.is-selected {
     border: 2px solid Highlight;
     forced-color-adjust: auto;
   }
@@ -5385,8 +5415,13 @@ input[type="checkbox"] {
     border: 1px solid Highlight;
   }
   .kboard-filter-chip.is-active,
-  .tf-rep-list-item.is-active {
+  .tf-rep-list-item.is-active,
+  .tf-cal-cell.is-picked {
     border: 2px solid Highlight;
+  }
+  .tf-cal-cell.is-today {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
   }
 }
 
@@ -5973,6 +6008,8 @@ input[type="checkbox"] {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
   padding: var(--sp-3) var(--sp-4);
   border-bottom: 1px solid var(--c-line);
   background: var(--c-sunken);
@@ -6583,7 +6620,7 @@ input[type="checkbox"] {
     padding: 4px;
   }
   .tf-cal-cell__today {
-    display: none;
+    font-size: 9px;
   }
 }
 
@@ -6703,6 +6740,152 @@ a.tf-search-hit__title:hover {
 .tf-search-hit__body {
   margin: 0;
   line-height: 1.5;
+}
+
+/* ---------- 부트 화면 · 독립 데모 · 채팅 첨부 · 공용 상태 및 반응형 ---------- */
+.boot {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-3);
+  background: var(--c-paper);
+  color: var(--c-ink-muted);
+  font-size: var(--fs-13);
+}
+.boot__dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--c-evidence);
+}
+
+.demo-lab__standalone {
+  height: 100dvh;
+  overflow-y: auto;
+  background: var(--c-paper);
+}
+
+.tf-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.tf-loading-card {
+  padding: var(--sp-5);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-md);
+  background: var(--c-surface);
+  color: var(--c-ink-muted);
+  font-size: var(--fs-13);
+}
+.tf-muted-note {
+  margin: 0;
+  font-size: var(--fs-12);
+  color: var(--c-ink-muted);
+}
+
+.dc-badge--danger {
+  border-color: var(--c-danger-line);
+  background: var(--c-danger-tint);
+  color: var(--c-danger);
+}
+.dc-badge--info {
+  border-color: var(--c-evidence-line);
+  background: var(--c-evidence-tint);
+  color: var(--c-evidence);
+}
+
+.tf-chat-main--drag {
+  border-color: var(--c-evidence);
+  box-shadow: inset 0 0 0 2px var(--c-evidence);
+}
+.tf-chat-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-top: 4px;
+}
+.tf-chat-att-img-link {
+  display: inline-block;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  border: 1px solid var(--c-line);
+  max-width: min(20rem, 100%);
+}
+.tf-chat-att-img {
+  display: block;
+  max-width: 100%;
+  max-height: 14rem;
+  object-fit: contain;
+  background: var(--c-sunken);
+}
+.tf-chat-att-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-md);
+  background: var(--c-sunken);
+  color: var(--c-evidence);
+  font-size: var(--fs-12);
+  text-decoration: none;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.tf-chat-att-file:hover {
+  border-color: var(--c-evidence);
+  text-decoration: underline;
+}
+
+@media (max-width: 40rem) {
+  .two-col {
+    grid-template-columns: 1fr;
+    gap: var(--sp-4);
+  }
+  .rolerow {
+    grid-template-columns: 1fr 6rem;
+    gap: var(--sp-2) var(--sp-3);
+  }
+  .rolerow__hint {
+    grid-column: 1 / -1;
+  }
+  .member-row {
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+  }
+  .member-row__act,
+  .member-row > .btn,
+  .presence {
+    margin-left: 0;
+  }
+  .sec__row {
+    flex-wrap: wrap;
+  }
+  .tf-chat-composer__row {
+    flex-wrap: wrap;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .tf-chat-tool-btn,
+  .tf-chat-act-btn,
+  .tf-chat-reaction-chip,
+  .tf-chat-mention-chip,
+  .kboard-filter-chip,
+  .tf-search-pill,
+  .tf-call-pill,
+  .tf-icon-pill {
+    min-height: var(--tap);
+  }
+  .tf-icon-pill--square,
+  .dc-close-btn {
+    min-width: var(--tap);
+    min-height: var(--tap);
+  }
 }
 
 @media print {

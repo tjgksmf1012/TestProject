@@ -53,7 +53,7 @@ export function whatGetsDeleted(): string[] {
 export function whatRemains(): string[] {
   return [
     '회의록의 발화 텍스트 — 다른 참석자의 회의록이기도 합니다',
-    '칸반 업무와 GitHub 활동 기록 — 음성이 아니라 작업 기록입니다',
+    '칸반 업무와 기여 기록 — 음성이 아니라 작업 기록입니다',
   ];
 }
 

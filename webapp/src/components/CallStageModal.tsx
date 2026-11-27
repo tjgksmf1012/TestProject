@@ -1,5 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   useConsent,
   useLobbyMutations,
@@ -9,6 +10,7 @@ import {
   useTracks,
 } from '../api/hooks.ts';
 import { apiFailureText } from '../api/client.ts';
+import { describeMeetingWhen } from '@lib/home/next.ts';
 import { EXTRA_CONSENTS } from '@lib/lobby/room.ts';
 import { meetingLabel } from '@lib/ui/naming.ts';
 import { ChatWorkspace } from './ChatWorkspace.tsx';
@@ -83,6 +85,7 @@ function MeetingRoom({
   userName: string;
   onNavigate?: (to: string) => void;
 }) {
+  const queryClient = useQueryClient();
   const [meetingId, setMeetingId] = useState<number>();
   const [draftTitle, setDraftTitle] = useState('');
   const [started, setStarted] = useState(false);
@@ -100,14 +103,42 @@ function MeetingRoom({
   const myTrack = tracks.data?.tracks.find((row) => row.user_id === userId);
   const chosen = meetings.data?.find((meeting) => meeting.meeting_id === meetingId);
   const title = meetingId === undefined ? '회의실 준비' : meetingLabel(chosen?.title, meetingId);
+  const joinableMeetings = (meetings.data ?? []).filter((meeting) => meeting.status === 'pending');
 
   useEffect(() => {
     if (!state.minimized) titleRef.current?.focus();
   }, [state.minimized]);
 
+  useEffect(() => {
+    if (!started) return;
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data as { type?: string; action?: string; meetingId?: number } | null;
+      if (!data || data.type !== 'teamflow-call-action') return;
+      if (data.action === 'open-record') {
+        setTab('record');
+        return;
+      }
+      if (data.action === 'leave' || data.action === 'go-lobby') {
+        const targetId = data.meetingId ?? meetingId;
+        void queryClient.invalidateQueries({ queryKey: ['projects'] });
+        void queryClient.invalidateQueries({ queryKey: ['meetings'] });
+        publish(null);
+        if (targetId !== undefined) {
+          const dest = `/meeting/${targetId}/lobby`;
+          if (onNavigate) onNavigate(dest);
+          else window.location.assign(`/app${dest}`);
+        }
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [started, meetingId, onNavigate, queryClient]);
+
   const close = () => {
+    const needsConfirm = started && (myTrack?.status === 'recording' || myTrack?.status !== 'completed');
     if (
-      started &&
+      needsConfirm &&
       !window.confirm(
         '통화와 녹음 화면을 닫습니다. 녹음 중이라면 먼저 녹음 탭에서 종료해 주세요. 닫을까요?',
       )
@@ -279,25 +310,31 @@ function MeetingRoom({
                         모든 참여자의 녹음 동의를 확인한 뒤 실시간 음성 통화와 개별 트랙 녹음을
                         엽니다.
                       </p>
-                      <label htmlFor="call-meeting-title" className="dc-label">
-                        새 회의 이름 (선택)
-                      </label>
-                      <input
-                        id="call-meeting-title"
-                        type="text"
-                        className="dc-input dc-input--spaced"
-                        value={draftTitle}
-                        placeholder="예: 스프린트 2 계획 (비우면 자동 이름)"
-                        onChange={(event) => setDraftTitle(event.target.value)}
-                      />
-                      <button
-                        type="button"
-                        className="dc-btn dc-btn--green"
-                        disabled={openMeeting.isPending}
-                        onClick={() => void chooseNew()}
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (!openMeeting.isPending) void chooseNew();
+                        }}
                       >
-                        {openMeeting.isPending ? '회의를 여는 중…' : '새 회의 열기'}
-                      </button>
+                        <label htmlFor="call-meeting-title" className="dc-label">
+                          새 회의 이름 (선택)
+                        </label>
+                        <input
+                          id="call-meeting-title"
+                          type="text"
+                          className="dc-input dc-input--spaced"
+                          value={draftTitle}
+                          placeholder="예: 스프린트 2 계획 (비우면 자동 이름)"
+                          onChange={(event) => setDraftTitle(event.target.value)}
+                        />
+                        <button
+                          type="submit"
+                          className="dc-btn dc-btn--green"
+                          disabled={openMeeting.isPending}
+                        >
+                          {openMeeting.isPending ? '회의를 여는 중…' : '새 회의 열기'}
+                        </button>
+                      </form>
 
                       {meetings.isPending && (
                         <p role="status" className="dc-r-sub dc-problem--spaced">
@@ -321,11 +358,14 @@ function MeetingRoom({
                     </div>
 
                     <div className="dc-setup-card">
-                      <div className="dc-label">준비 중인 회의</div>
+                      <div className="dc-label">준비 중 · 예정된 회의</div>
                       <ul className="meeting-room__list">
-                        {(meetings.data ?? [])
-                          .filter((meeting) => meeting.status === 'pending' && meeting.started_at !== null)
-                          .map((meeting) => (
+                        {joinableMeetings.map((meeting) => {
+                          const scheduledTag =
+                            meeting.started_at === null
+                              ? `예정 · ${describeMeetingWhen(meeting)}`
+                              : '준비 중';
+                          return (
                             <li key={meeting.meeting_id}>
                               <button
                                 type="button"
@@ -335,16 +375,17 @@ function MeetingRoom({
                                   setMeetingId(meeting.meeting_id);
                                 }}
                               >
-                                <span>{meetingLabel(meeting.title, meeting.meeting_id)} · 준비 중인 회의 참가</span>
+                                <span>
+                                  {meetingLabel(meeting.title, meeting.meeting_id)} · {scheduledTag}
+                                </span>
                                 <span>→</span>
                               </button>
                             </li>
-                          ))}
+                          );
+                        })}
                       </ul>
-                      {(meetings.data ?? []).filter(
-                        (meeting) => meeting.status === 'pending' && meeting.started_at !== null,
-                      ).length === 0 && (
-                        <p className="dc-r-sub">현재 열려 있는 준비 중 회의가 없습니다. 왼쪽에서 새 회의를 여세요.</p>
+                      {joinableMeetings.length === 0 && (
+                        <p className="dc-r-sub">현재 열려 있거나 예정된 회의가 없습니다. 왼쪽에서 새 회의를 여세요.</p>
                       )}
                     </div>
                   </div>

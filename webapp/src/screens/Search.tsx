@@ -1,9 +1,9 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell.tsx';
 import { Picker } from '../components/Picker.tsx';
 import { Problem } from '../components/Problem.tsx';
-import { ApiError } from '../api/client.ts';
+import { statusOf } from '../api/client.ts';
 import {
   useChatMessageSearch,
   useFilteredProjectSearch,
@@ -22,26 +22,57 @@ import {
   moreNote,
 } from '@lib/search/view.ts';
 import { describeTime } from '@lib/chat/view.ts';
+import { teamDateOf } from '@lib/time/calendar.ts';
 import { describeLoadFailure } from '@lib/ui/load.ts';
 
-function statusOf(error: unknown): number | null {
-  return error instanceof ApiError ? error.status : null;
-}
+type KindFilter = 'all' | 'task' | 'meeting' | 'utterance' | 'chat';
 
 export default function Search() {
   const params = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
-  const projectId = Number(params['projectId']);
-  const validProjectId = Number.isFinite(projectId) && projectId > 0 ? projectId : undefined;
+  const rawProjectId = Number(params['projectId']);
+  const validProjectId =
+    Number.isInteger(rawProjectId) && rawProjectId > 0 ? rawProjectId : undefined;
 
-  const initialQ = searchParams.get('q') ?? '';
-  const [query, setQuery] = useState(initialQ);
-  const [assignee, setAssignee] = useState('');
-  const [taskStatus, setTaskStatus] = useState('');
+  const urlQ = searchParams.get('q') ?? '';
+  const urlAssignee = searchParams.get('assignee') ?? '';
+  const urlStatus = searchParams.get('status') ?? '';
+
+  const [query, setQuery] = useState(urlQ);
+  const [assignee, setAssignee] = useState(urlAssignee);
+  const [taskStatus, setTaskStatus] = useState(urlStatus);
+  const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [submitted, setSubmitted] = useState<{ q: string; assignee: string; status: string } | null>(
-    () => (canSearch(initialQ, null) ? { q: initialQ.trim(), assignee: '', status: '' } : null),
+    () =>
+      canSearch(urlQ, { assignee: urlAssignee, status: urlStatus })
+        ? { q: urlQ.trim(), assignee: urlAssignee, status: urlStatus }
+        : null,
   );
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setQuery(urlQ);
+    setAssignee(urlAssignee);
+    setTaskStatus(urlStatus);
+    setKindFilter('all');
+    if (canSearch(urlQ, { assignee: urlAssignee, status: urlStatus })) {
+      setSubmitted({ q: urlQ.trim(), assignee: urlAssignee, status: urlStatus });
+    } else {
+      setSubmitted(null);
+    }
+  }, [validProjectId, urlQ, urlAssignee, urlStatus]);
+
+  useEffect(() => {
+    const onSlash = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      e.preventDefault();
+      inputRef.current?.focus();
+    };
+    window.addEventListener('keydown', onSlash);
+    return () => window.removeEventListener('keydown', onSlash);
+  }, []);
 
   const membersQuery = useMembers(validProjectId);
   const members = membersQuery.data ?? [];
@@ -66,16 +97,36 @@ export default function Search() {
     return chatQuery.data ?? [];
   }, [chatQuery.data, submitted]);
 
+  const visibleGroups = useMemo(() => {
+    if (kindFilter === 'chat') return [];
+    if (kindFilter === 'all') return groups;
+    return groups.filter((g) => g.kind === kindFilter);
+  }, [groups, kindFilter]);
+  const visibleChatHits = kindFilter === 'all' || kindFilter === 'chat' ? chatHits : [];
+
   const asked = submitted?.q ?? '';
   const askedFilters = submitted ? { assignee: submitted.assignee, status: submitted.status } : null;
-  const scopeNote = askedFilters ? filterScopeNote(askedFilters, groups) : null;
+  const baseScopeNote = askedFilters ? filterScopeNote(askedFilters, groups) : null;
+  const hasTaskFilters =
+    askedFilters !== null && (askedFilters.assignee !== '' || askedFilters.status !== '');
+  const scopeNote =
+    baseScopeNote !== null
+      ? chatHits.length > 0 && hasTaskFilters
+        ? `${baseScopeNote} 채팅 결과에는 담당자·상태 조건이 적용되지 않습니다.`
+        : baseScopeNote
+      : hasTaskFilters && chatHits.length > 0
+        ? '담당자·상태 조건은 업무에만 적용됩니다 — 채팅 결과는 검색어 기준으로 함께 표시합니다.'
+        : null;
 
+  const isFetching = searchQuery.isFetching || chatQuery.isFetching;
   const cannotLoad =
     searchQuery.error != null
       ? describeLoadFailure('검색 결과', statusOf(searchQuery.error))
-      : membersQuery.error != null && statusOf(membersQuery.error) !== null
-        ? describeLoadFailure('팀원 목록', statusOf(membersQuery.error))
-        : null;
+      : chatQuery.error != null
+        ? describeLoadFailure('채팅 검색 결과', statusOf(chatQuery.error))
+        : membersQuery.error != null && statusOf(membersQuery.error) !== null
+          ? describeLoadFailure('팀원 목록', statusOf(membersQuery.error))
+          : null;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -87,15 +138,29 @@ export default function Search() {
     setSubmitted(nextParams);
     const sp = new URLSearchParams();
     if (nextParams.q !== '') sp.set('q', nextParams.q);
+    if (nextParams.assignee !== '') sp.set('assignee', nextParams.assignee);
+    if (nextParams.status !== '') sp.set('status', nextParams.status);
     setSearchParams(sp, { replace: true });
   };
+
+  const resetAll = () => {
+    setQuery('');
+    setAssignee('');
+    setTaskStatus('');
+    setKindFilter('all');
+    setSubmitted(null);
+    setSearchParams(new URLSearchParams(), { replace: true });
+    inputRef.current?.focus();
+  };
+
+  const chatTruncatedNote = moreNote(chatHits.length, 50);
 
   return (
     <AppShell
       title="통합 검색"
       projectId={validProjectId}
       meta={
-        submitted !== null && searchQuery.isSuccess ? (
+        submitted !== null && !isFetching && cannotLoad === null ? (
           <span className="meta-chip">
             결과 <strong className="num">{hits.length + chatHits.length}</strong>건
           </span>
@@ -106,7 +171,7 @@ export default function Search() {
         <section className="pane">
           <div className="pane__head">
             <h2 className="pane__title">업무 · 회의 · 회의 내용 · 채팅 찾기</h2>
-            <span className="t12 muted">이 프로젝트 안에서만 찾습니다</span>
+            <span className="t12 muted">이 프로젝트 안에서만 찾습니다 (/ 키로 입력창 이동)</span>
           </div>
           <div className="pane__body">
             <form className="tf-search-form" noValidate onSubmit={handleSubmit}>
@@ -124,8 +189,11 @@ export default function Search() {
                   />
                 </label>
                 <div className="field" style={{ flex: '1 1 160px', margin: 0 }}>
-                  <span className="field__label">업무 담당자</span>
+                  <label className="field__label" htmlFor="search-assignee">
+                    업무 담당자
+                  </label>
                   <Picker
+                    id="search-assignee"
                     value={assignee === '' ? null : assignee}
                     onChange={(v) => setAssignee(v ?? '')}
                     options={members.map((m) => ({
@@ -137,8 +205,11 @@ export default function Search() {
                   />
                 </div>
                 <div className="field" style={{ flex: '1 1 150px', margin: 0 }}>
-                  <span className="field__label">업무 상태</span>
+                  <label className="field__label" htmlFor="search-status">
+                    업무 상태
+                  </label>
                   <Picker
+                    id="search-status"
                     value={taskStatus === '' ? null : taskStatus}
                     onChange={(v) => setTaskStatus(v ?? '')}
                     options={Object.entries(STATUS_LABEL).map(([val, label]) => ({
@@ -149,7 +220,7 @@ export default function Search() {
                     ariaLabel="업무 상태"
                   />
                 </div>
-                <div style={{ alignSelf: 'flex-end' }}>
+                <div className="tf-row-actions" style={{ alignSelf: 'flex-end' }}>
                   <button
                     type="submit"
                     className={`btn btn--primary${!allowed ? ' btn--unmet' : ''}`}
@@ -158,6 +229,11 @@ export default function Search() {
                   >
                     찾기
                   </button>
+                  {(query !== '' || assignee !== '' || taskStatus !== '' || submitted !== null) && (
+                    <button type="button" className="btn btn--ghost" onClick={resetAll}>
+                      초기화
+                    </button>
+                  )}
                 </div>
               </div>
               {why !== null && (
@@ -168,7 +244,19 @@ export default function Search() {
             </form>
 
             {cannotLoad !== null ? (
-              <Problem>{cannotLoad}</Problem>
+              <Problem>
+                <span>{cannotLoad}</span>{' '}
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => {
+                    void searchQuery.refetch();
+                    void chatQuery.refetch();
+                  }}
+                >
+                  다시 시도
+                </button>
+              </Problem>
             ) : submitted === null ? (
               <div className="empty">
                 <p style={{ margin: '0 0 6px', fontWeight: 600 }}>찾을 말을 넣거나 업무 조건을 골라 검색하세요</p>
@@ -176,7 +264,7 @@ export default function Search() {
                   회의 발화와 팀 채팅은 두 글자 이상 검색어로 찾으며, 담당자·상태 조건은 칸반 업무에 적용됩니다.
                 </p>
               </div>
-            ) : searchQuery.isFetching ? (
+            ) : isFetching ? (
               <p className="t13 muted" role="status">프로젝트 자료를 찾는 중입니다…</p>
             ) : hits.length === 0 && chatHits.length === 0 ? (
               <div className="empty">
@@ -190,13 +278,43 @@ export default function Search() {
               </div>
             ) : (
               <div className="tf-search-results">
+                <div
+                  className="kboard-filters"
+                  style={{ padding: 0, borderBottom: 0, background: 'transparent' }}
+                  role="group"
+                  aria-label="결과 종류 필터"
+                >
+                  {(
+                    [
+                      { id: 'all', label: `전체 (${hits.length + chatHits.length})` },
+                      ...groups.map((g) => ({
+                        id: g.kind as KindFilter,
+                        label: `${describeKind(g.kind)} (${g.hits.length})`,
+                      })),
+                      ...(chatHits.length > 0
+                        ? [{ id: 'chat' as const, label: `팀 채팅 (${chatHits.length})` }]
+                        : []),
+                    ] as Array<{ id: KindFilter; label: string }>
+                  ).map((chip) => (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      className={`kboard-filter-chip${kindFilter === chip.id ? ' is-active' : ''}`}
+                      aria-pressed={kindFilter === chip.id}
+                      onClick={() => setKindFilter(chip.id)}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+
                 {scopeNote !== null && (
                   <p className="t12 muted tf-search-scope" role="status">
                     {scopeNote}
                   </p>
                 )}
 
-                {groups.map((group) => {
+                {visibleGroups.map((group) => {
                   const truncated = moreNote(group.hits.length);
                   return (
                     <section key={group.kind} className="tf-search-group">
@@ -211,6 +329,7 @@ export default function Search() {
                         {group.hits.map((hit, i) => {
                           const target =
                             validProjectId !== undefined ? appHrefForHit(hit, validProjectId) : null;
+                          const hitDate = hit.at ? teamDateOf(hit.at) : null;
                           return (
                             <li key={`${group.kind}-${hit.task_id ?? hit.meeting_id ?? i}-${i}`} className="tf-search-hit">
                               <div className="tf-search-hit__top">
@@ -225,6 +344,7 @@ export default function Search() {
                                   <span className="tf-notice-kind">{hit.status}</span>
                                 )}
                                 {hit.who !== null && <span className="t12 muted">{hit.who}</span>}
+                                {hitDate !== null && <span className="t12 faint num">{hitDate}</span>}
                               </div>
                               {hit.body !== '' && (
                                 <p className="t13 muted tf-search-hit__body">
@@ -239,15 +359,18 @@ export default function Search() {
                   );
                 })}
 
-                {chatHits.length > 0 && validProjectId !== undefined && (
+                {visibleChatHits.length > 0 && validProjectId !== undefined && (
                   <section className="tf-search-group">
                     <div className="tf-search-group__head">
                       <h3 className="sec__title" style={{ margin: 0 }}>
-                        팀 채팅 대화 <span className="num muted">({chatHits.length})</span>
+                        팀 채팅 대화 <span className="num muted">({visibleChatHits.length})</span>
                       </h3>
+                      {chatTruncatedNote !== null && (
+                        <span className="t12 muted">{chatTruncatedNote}</span>
+                      )}
                     </div>
                     <ul className="tf-search-hits">
-                      {chatHits.map((hit) => (
+                      {visibleChatHits.map((hit) => (
                         <li key={hit.message.id} className="tf-search-hit">
                           <div className="tf-search-hit__top">
                             <Link
@@ -257,7 +380,7 @@ export default function Search() {
                               #{hit.channel_name} · {hit.message.author_name}
                             </Link>
                             <span className="t12 faint num">
-                              {describeTime(hit.message.created_at)}
+                              {teamDateOf(hit.message.created_at) ?? ''} {describeTime(hit.message.created_at)}
                             </span>
                           </div>
                           <p className="t13 muted tf-search-hit__body">

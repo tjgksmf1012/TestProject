@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { labelInList } from '@lib/people/labels.ts';
 import { teamDateTime } from '@lib/time/calendar.ts';
 import { Link, useParams } from 'react-router-dom';
@@ -52,28 +52,25 @@ import {
 } from '@lib/contribution/final.ts';
 import { Problem } from '../components/Problem.tsx';
 
+function csvCell(value: string | number): string {
+  const raw = String(value);
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
 // 기여도 — 세 사람과 확정 폼이 **한 화면에 동시에** 보인다 (지시서 09).
 //
 // 불변식: 이름순 고정 · 구간(단일 점수 없음) · 결측은 황토 · 확정은 사람이.
 // 리본 채움은 **확신도** 비례입니다 — 기여도에 비례하면 그게 순위표입니다.
 
 /**
- * 이 사람의 근거를 **사슬**로 — 회의 → 업무 → 코드.
- *
- * ⭐ 사슬이 여기서 하는 일은 이 제품의 전부입니다: **0건과 못 잼을
- * 가릅니다.** 예전 `코드 4 · 업무 1 · 회의 6` 은 0건 카테고리를 아예
- * 빼 버려서, "한 적 없음" 과 "못 쟀음" 이 화면에서 똑같이 사라졌습니다.
- * 지금은 0 이면 `0` 을 적고, 못 잰 것만 **빈 고리**로 둡니다.
+ * 이 사람의 근거를 **사슬**로 — 회의 → 업무 → 일정 준수.
  */
-function evidenceChain(member: MemberScore): ChainLink[] {
+function evidenceChain(member: MemberScore, projectId: number): ChainLink[] {
   const gaps = new Set((member.measurement_gaps ?? []).map((g) => g.category));
   const counts = new Map(categoriesForDisplay(member).map((c) => [c.category, c.event_count]));
   return ['meeting', 'task', 'schedule'].map((category) => {
     const label = describeCategory(category);
-    // ⚠️ **팀 전체에 잰 범주가 하나도 없으면 전부 빈 고리입니다** (결함 191).
-    //    `counts` 가 비어 있다고 `0` 을 적으면, 프로젝트를 막 만든 팀의
-    //    화면이 `0 회의 · 0 업무 · 0 코드` — "아무것도 안 했다" 가 됩니다.
-    //    실제로는 **아직 아무것도 안 이어졌다** 입니다.
     if (nothingMeasured(member)) {
       return { label, value: null, hint: `아직 ${label} 기록을 잰 적이 없습니다 — 0이 아니라 모르는 값입니다` };
     }
@@ -81,15 +78,20 @@ function evidenceChain(member: MemberScore): ChainLink[] {
       return { label, value: null, hint: `${label} 기여를 측정하지 못했습니다 — 0이 아니라 모르는 값입니다` };
     }
     const n = counts.get(category) ?? 0;
+    const to =
+      category === 'meeting'
+        ? `/?project=${projectId}`
+        : `/project/${projectId}/kanban?assignee=${member.user_id}`;
     return {
       label,
       value: String(n),
+      to: n > 0 ? to : undefined,
       hint:
         n === 0
           ? `${label} 활동 기록이 0건입니다 — 측정은 됐고, 값이 0입니다`
           : category === 'meeting'
-            ? `회의 발언 근거 ${n}건 (발언 횟수 기준)`
-            : `${label} 근거 ${n}건`,
+            ? `회의 발언 근거 ${n}건 — 프로젝트 회의 목록에서 확인`
+            : `${label} 근거 ${n}건 — 이 팀원의 칸반 업무 보기`,
     };
   });
 }
@@ -150,10 +152,18 @@ export default function Contributions() {
   );
   const spans = useMemo(() => uncertaintySpans(members), [members]);
 
+  // 프로젝트가 바뀌면 이전 프로젝트의 입력값·복원 상태를 초기화합니다.
+  useEffect(() => {
+    setValues({});
+    setReasons({});
+    setRestored(false);
+  }, [projectId]);
+
   // 남이 조정해 둔 값을 빈칸으로 그리면 다음 확정에서 조용히 지워집니다 (결함 97).
   // 이미 확정한 값이 있으면 시스템 값으로 확정한 칸도 그대로 복원해 새로고침 후
   // "3칸 남음"으로 보이지 않게 합니다.
-  if (!restored && finals.data && finals.data.finals.length > 0) {
+  useEffect(() => {
+    if (restored || !finals.data || finals.data.finals.length === 0) return;
     const restore = adjustmentsToRestore(finals.data.finals);
     const v: Record<number, string> = {};
     const r: Record<number, string> = {};
@@ -172,7 +182,7 @@ export default function Contributions() {
     setValues(v);
     setReasons(r);
     setRestored(true);
-  }
+  }, [restored, finals.data]);
 
   const systemValues = useMemo(
     () => new Map(members.map((m) => [m.user_id, m.share])),
@@ -346,20 +356,31 @@ export default function Contributions() {
             className="btn btn--secondary btn--sm"
             aria-label="기여도 요약 CSV 다운로드"
             onClick={() => {
+              const catCell = (m: MemberScore, cat: string): string | number => {
+                if (nothingMeasured(m)) return '측정 불가';
+                if ((m.measurement_gaps ?? []).some((g) => g.category === cat)) return '측정 불가';
+                return categoriesForDisplay(m).find((c) => c.category === cat)?.event_count ?? 0;
+              };
               const rows = [
-                ['이름', '역할', '기여도 구간', '신뢰도', '총 근거 건수', '회의', '업무', '일정 준수'].join(','),
+                ['이름', '역할', '기여도 구간', '신뢰도', '총 근거 건수', '회의', '업무', '일정 준수']
+                  .map(csvCell)
+                  .join(','),
                 ...members.map((m) => {
                   const name = nameOf(m.user_id, people, formerPeople);
                   const role = roleOf(m, people);
-                  const range = `"${describeRange(m)}"`;
-                  const conf = `"${teamConfidenceLine(m.confidence_label)}"`;
-                  const meetingEv = m.categories.find((c) => c.category === 'meeting')?.event_count ?? 0;
-                  const taskEv = m.categories.find((c) => c.category === 'task')?.event_count ?? 0;
-                  const schedEv = m.categories.find((c) => c.category === 'schedule')?.event_count ?? 0;
-                  const totalEv = m.categories
-                    .filter((c) => c.category !== 'code')
-                    .reduce((acc, c) => acc + (c.event_count ?? 0), 0);
-                  return [name, role, range, conf, totalEv, meetingEv, taskEv, schedEv].join(',');
+                  const range = describeRange(m);
+                  const conf = teamConfidenceLine(m.confidence_label);
+                  const meetingEv = catCell(m, 'meeting');
+                  const taskEv = catCell(m, 'task');
+                  const schedEv = catCell(m, 'schedule');
+                  const totalEv = nothingMeasured(m)
+                    ? '측정 불가'
+                    : categoriesForDisplay(m)
+                        .filter((c) => c.category !== 'code')
+                        .reduce((acc, c) => acc + (c.event_count ?? 0), 0);
+                  return [name, role, range, conf, totalEv, meetingEv, taskEv, schedEv]
+                    .map(csvCell)
+                    .join(',');
                 }),
               ];
               const csv = '\uFEFF' + rows.join('\r\n');
@@ -369,7 +390,7 @@ export default function Contributions() {
               a.href = url;
               a.download = `project-${projectId ?? 'team'}-contributions.csv`;
               a.click();
-              URL.revokeObjectURL(url);
+              window.setTimeout(() => URL.revokeObjectURL(url), 1000);
             }}
           >
             CSV 내보내기
@@ -474,8 +495,8 @@ export default function Contributions() {
                       <Why about={`${name} — 이 숫자를 읽기 전에`} lines={whyLines} />
                     </Stat>
 
-                    {/* 회의 → 업무 → 코드. 0 은 `0`, 못 잰 것만 빈 고리. */}
-                    <Chain links={evidenceChain(member)} />
+                    {/* 회의 → 업무 → 일정 준수. 0 은 `0`, 못 잰 것만 빈 고리. */}
+                    <Chain links={evidenceChain(member, projectId)} />
                   </article>
                 );
               })
@@ -526,9 +547,10 @@ export default function Contributions() {
                         placeholder={measured ? '값 입력' : '직접 입력'}
                         aria-label={`${name} 확정값 (%) — 시스템 ${system}`}
                         value={values[member.user_id] ?? ''}
-                        onChange={(e) =>
-                          setValues((prev) => ({ ...prev, [member.user_id]: e.target.value }))
-                        }
+                        onChange={(e) => {
+                          if (confirm.isSuccess || confirm.isError) confirm.reset();
+                          setValues((prev) => ({ ...prev, [member.user_id]: e.target.value }));
+                        }}
                       />
                       <span className="num faint" style={{ fontSize: '12px', fontWeight: 600 }}>%</span>
                     </div>
@@ -559,6 +581,14 @@ export default function Contributions() {
                       style={{ fontSize: '11px', padding: '2px 8px', minHeight: '28px' }}
                       title="각 팀원 칸에 시스템 참고값을 참고용으로 채워 넣습니다 (저장은 직접 확정 버튼을 눌러야 합니다)"
                       onClick={() => {
+                        const hasManual = Object.values(values).some((v) => v.trim() !== '');
+                        if (
+                          hasManual &&
+                          !window.confirm('이미 입력한 확정값을 시스템 참고값으로 덮어쓸까요?')
+                        ) {
+                          return;
+                        }
+                        if (confirm.isSuccess || confirm.isError) confirm.reset();
                         const next: Record<number, string> = {};
                         for (const m of members) {
                           const sys = systemValues.get(m.user_id);

@@ -1,17 +1,18 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell.tsx';
 import { DatePicker } from '../components/DatePicker.tsx';
 import { Picker } from '../components/Picker.tsx';
 import { Problem } from '../components/Problem.tsx';
-import { ApiError } from '../api/client.ts';
-import { useCalendar, useScheduleMutations } from '../api/hooks.ts';
+import { detailOf, statusOf } from '../api/client.ts';
+import { useCalendar, useChannels, useScheduleMutations } from '../api/hooks.ts';
 import {
   appHrefFor,
   canCancelMeeting,
   cancelMeetingConfirm,
   dayAriaLabel,
   dayOf,
+  describeDate,
   describeKind,
   describeMonth,
   emptyNote,
@@ -31,14 +32,6 @@ import {
 } from '@lib/time/calendar.ts';
 import { describeActionFailure, describeLoadFailure } from '@lib/ui/load.ts';
 
-function statusOf(error: unknown): number | null {
-  return error instanceof ApiError ? error.status : null;
-}
-
-function detailOf(error: unknown): string | null {
-  return error instanceof ApiError ? error.detail : null;
-}
-
 const TIME_SLOTS: string[] = Array.from({ length: 48 }, (_, i) => {
   const hh = String(Math.floor(i / 2)).padStart(2, '0');
   const mm = i % 2 === 0 ? '00' : '30';
@@ -52,11 +45,17 @@ function currentYearMonth(today: string): { year: number; month: number } {
   };
 }
 
+function timePartOf(instant: string): string | null {
+  const dt = teamDateTime(instant);
+  if (dt === null) return null;
+  return dt.split(' ')[1] ?? null;
+}
+
 export default function Calendar() {
   const params = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const projectId = Number(params['projectId']);
-  const validProjectId = Number.isFinite(projectId) && projectId > 0 ? projectId : undefined;
+  const validProjectId = Number.isInteger(projectId) && projectId > 0 ? projectId : undefined;
   const today = todayInTeamCalendar();
 
   const at = useMemo(() => {
@@ -73,16 +72,35 @@ export default function Calendar() {
 
   const range = useMemo(() => rangeFor(at.year, at.month), [at.year, at.month]);
   const cal = useCalendar(validProjectId, range.since, range.until);
+  const channelsQuery = useChannels(validProjectId);
+  const voiceChannels = useMemo(
+    () => (channelsQuery.data ?? []).filter((c) => c.kind === 'voice'),
+    [channelsQuery.data],
+  );
   const { schedule, reschedule, cancel } = useScheduleMutations(validProjectId);
 
   const [picked, setPicked] = useState<string | null>(null);
+  const [focusedDate, setFocusedDate] = useState<string>(today);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [title, setTitle] = useState('');
   const [datePart, setDatePart] = useState<string | null>(today);
   const [timePart, setTimePart] = useState('10:00');
+  const [voiceChannelId, setVoiceChannelId] = useState<string | null>(null);
   const [formProblem, setFormProblem] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const cellRefs = useRef(new Map<string, HTMLButtonElement>());
+
+  useEffect(() => {
+    setPicked(null);
+    setEditingId(null);
+    setTitle('');
+    setDatePart(today);
+    setTimePart('10:00');
+    setVoiceChannelId(null);
+    setFormProblem(null);
+    setNotice(null);
+  }, [validProjectId, today]);
 
   const cannotLoad =
     cal.error == null ? null : describeLoadFailure('일정', statusOf(cal.error));
@@ -91,6 +109,20 @@ export default function Calendar() {
     () => monthGrid(at.year, at.month, cal.data ?? []),
     [at.year, at.month, cal.data],
   );
+  const weeks = useMemo(() => {
+    const rows: (typeof cells)[] = [];
+    for (let i = 0; i < cells.length; i += 7) {
+      rows.push(cells.slice(i, i + 7));
+    }
+    return rows;
+  }, [cells]);
+  const activeGridDate = useMemo(() => {
+    if (cells.some((c) => c.date === focusedDate)) return focusedDate;
+    if (picked !== null && cells.some((c) => c.date === picked)) return picked;
+    if (cells.some((c) => c.date === today)) return today;
+    return cells.find((c) => c.inMonth)?.date ?? cells[0]?.date ?? today;
+  }, [cells, focusedDate, picked, today]);
+
   const pickedCell = useMemo(
     () => (picked === null ? null : (cells.find((c) => c.date === picked) ?? null)),
     [cells, picked],
@@ -114,6 +146,7 @@ export default function Calendar() {
     setTitle('');
     setDatePart(picked ?? today);
     setTimePart('10:00');
+    setVoiceChannelId(null);
     setFormProblem(null);
   };
 
@@ -154,7 +187,11 @@ export default function Calendar() {
     }
 
     schedule.mutate(
-      { title: title.trim(), at: instant },
+      {
+        title: title.trim(),
+        at: instant,
+        ...(voiceChannelId !== null ? { channel_id: Number(voiceChannelId) } : {}),
+      },
       {
         onSuccess: () => {
           setNotice('회의 일정을 잡았습니다.');
@@ -180,6 +217,44 @@ export default function Calendar() {
         setFormProblem(describeActionFailure('일정 무르기', statusOf(err), detailOf(err)));
       },
     });
+  };
+
+  const handleCellKeyDown = (e: React.KeyboardEvent, cellIndex: number) => {
+    let targetIndex: number | null = null;
+    if (e.key === 'ArrowRight') targetIndex = cellIndex + 1;
+    else if (e.key === 'ArrowLeft') targetIndex = cellIndex - 1;
+    else if (e.key === 'ArrowDown') targetIndex = cellIndex + 7;
+    else if (e.key === 'ArrowUp') targetIndex = cellIndex - 7;
+    else if (e.key === 'Home') targetIndex = cellIndex - (cellIndex % 7);
+    else if (e.key === 'End') targetIndex = cellIndex + (6 - (cellIndex % 7));
+    else if (e.key === 'PageUp') {
+      e.preventDefault();
+      setMonth(shiftMonth(at.year, at.month, -1));
+      setPicked(null);
+      return;
+    } else if (e.key === 'PageDown') {
+      e.preventDefault();
+      setMonth(shiftMonth(at.year, at.month, 1));
+      setPicked(null);
+      return;
+    }
+    if (targetIndex === null) return;
+    e.preventDefault();
+    if (targetIndex < 0) {
+      setMonth(shiftMonth(at.year, at.month, -1));
+      setPicked(null);
+      return;
+    }
+    if (targetIndex >= cells.length) {
+      setMonth(shiftMonth(at.year, at.month, 1));
+      setPicked(null);
+      return;
+    }
+    const target = cells[targetIndex];
+    if (target !== undefined) {
+      setFocusedDate(target.date);
+      requestAnimationFrame(() => cellRefs.current.get(target.date)?.focus());
+    }
   };
 
   return (
@@ -216,6 +291,8 @@ export default function Calendar() {
             onClick={() => {
               setMonth(currentYearMonth(today));
               setPicked(today);
+              setFocusedDate(today);
+              if (editingId === null) setDatePart(today);
             }}
           >
             이번 달
@@ -251,44 +328,76 @@ export default function Calendar() {
           </div>
           <div className="pane__body">
             {cannotLoad !== null ? (
-              <Problem>{cannotLoad}</Problem>
+              <Problem>
+                <span>{cannotLoad}</span>{' '}
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => void cal.refetch()}
+                >
+                  다시 시도
+                </button>
+              </Problem>
             ) : cal.isPending ? (
               <p className="t13 muted">일정을 불러오는 중입니다…</p>
             ) : (
               <div className="tf-cal-grid" role="grid" aria-label={describeMonth(at.year, at.month)}>
-                {WEEKDAYS.map((wd) => (
-                  <div key={wd} className="tf-cal-wd" role="columnheader">
-                    {wd}
+                <div role="row" style={{ display: 'contents' }}>
+                  {WEEKDAYS.map((wd) => (
+                    <div key={wd} className="tf-cal-wd" role="columnheader">
+                      {wd}
+                    </div>
+                  ))}
+                </div>
+                {weeks.map((week, wIdx) => (
+                  <div key={week[0]?.date ?? wIdx} role="row" style={{ display: 'contents' }}>
+                    {week.map((cell, dIdx) => {
+                      const cellIndex = wIdx * 7 + dIdx;
+                      const isToday = cell.date === today;
+                      const isPicked = cell.date === picked;
+                      const cellLateCount = cell.items.filter((item) => isOverdue(item, today)).length;
+                      const hasLate = cellLateCount > 0;
+                      const badgeLabel = hasLate
+                        ? cellLateCount === cell.items.length
+                          ? `지연 ${cellLateCount}건`
+                          : `${cell.items.length}건 · 지연 ${cellLateCount}`
+                        : `${cell.items.length}건`;
+                      return (
+                        <div key={cell.date} role="gridcell" style={{ display: 'contents' }}>
+                          <button
+                            ref={(el) => {
+                              if (el) cellRefs.current.set(cell.date, el);
+                              else cellRefs.current.delete(cell.date);
+                            }}
+                            type="button"
+                            tabIndex={cell.date === activeGridDate ? 0 : -1}
+                            className={`tf-cal-cell${cell.inMonth ? '' : ' is-out'}${isToday ? ' is-today' : ''}${isPicked ? ' is-picked' : ''}${hasLate ? ' has-late' : ''}`}
+                            aria-label={dayAriaLabel(cell, today)}
+                            aria-pressed={isPicked}
+                            aria-current={isToday ? 'date' : undefined}
+                            onFocus={() => setFocusedDate(cell.date)}
+                            onKeyDown={(e) => handleCellKeyDown(e, cellIndex)}
+                            onClick={() => {
+                              setFocusedDate(cell.date);
+                              setPicked((prev) => (prev === cell.date ? null : cell.date));
+                              if (editingId === null) setDatePart(cell.date);
+                            }}
+                          >
+                            <span className="tf-cal-cell__top">
+                              <span className="tf-cal-cell__num num">{cell.day}</span>
+                              {isToday && <span className="tf-cal-cell__today">오늘</span>}
+                            </span>
+                            {cell.items.length > 0 && (
+                              <span className={`tf-cal-cell__badge num${hasLate ? ' is-late' : ''}`}>
+                                {badgeLabel}
+                              </span>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 ))}
-                {cells.map((cell) => {
-                  const isToday = cell.date === today;
-                  const isPicked = cell.date === picked;
-                  const hasLate = cell.items.some((item) => isOverdue(item, today));
-                  return (
-                    <button
-                      key={cell.date}
-                      type="button"
-                      className={`tf-cal-cell${cell.inMonth ? '' : ' is-out'}${isToday ? ' is-today' : ''}${isPicked ? ' is-picked' : ''}${hasLate ? ' has-late' : ''}`}
-                      aria-label={dayAriaLabel(cell, today)}
-                      aria-current={isPicked ? 'date' : undefined}
-                      onClick={() => {
-                        setPicked((prev) => (prev === cell.date ? null : cell.date));
-                        if (editingId === null) setDatePart(cell.date);
-                      }}
-                    >
-                      <span className="tf-cal-cell__top">
-                        <span className="tf-cal-cell__num num">{cell.day}</span>
-                        {isToday && <span className="tf-cal-cell__today">오늘</span>}
-                      </span>
-                      {cell.items.length > 0 && (
-                        <span className={`tf-cal-cell__badge num${hasLate ? ' is-late' : ''}`}>
-                          {hasLate ? `지연 ${cell.items.length}건` : `${cell.items.length}건`}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
               </div>
             )}
           </div>
@@ -298,7 +407,11 @@ export default function Calendar() {
         <section className="pane tf-cal-side-pane">
           <div className="pane__head">
             <h2 className="pane__title">
-              {pickedCell === null ? '이 달에 있는 일' : `${pickedCell.day}일에 있는 일`}
+              {pickedCell === null
+                ? '이 달에 있는 일'
+                : pickedCell.inMonth
+                  ? `${pickedCell.day}일에 있는 일`
+                  : `${describeDate(pickedCell.date)}에 있는 일`}
             </h2>
             {pickedCell !== null && (
               <button
@@ -325,17 +438,25 @@ export default function Calendar() {
                     {listed.map((thing, idx) => {
                       const target = validProjectId !== undefined ? appHrefFor(thing, validProjectId) : null;
                       const late = isOverdue(thing, today);
+                      const isMeeting = thing.kind === 'meeting_planned' || thing.kind === 'meeting_held';
+                      const meetingTime = isMeeting ? timePartOf(thing.at) : null;
                       return (
                         <li
                           key={`${thing.kind}-${thing.task_id ?? 0}-${thing.meeting_id ?? 0}-${idx}`}
                           className={`tf-cal-item${late ? ' is-late' : ''}${thing.done ? ' is-done' : ''}`}
                         >
                           <div className="tf-cal-item__meta">
-                            <span className="num t12 muted">{dayOf(thing)}</span>
+                            <span className="num t12 muted">
+                              {dayOf(thing)}
+                              {meetingTime !== null ? ` ${meetingTime}` : ''}
+                            </span>
                             <span className={`tf-notice-kind${late ? ' is-urgent' : ''}`}>
                               {describeKind(thing.kind)}
                             </span>
                             {late && <span className="tf-cal-late-tag">지연</span>}
+                            {thing.channel_name && (
+                              <span className="t12 muted">음성 · {thing.channel_name}</span>
+                            )}
                             {thing.who !== null && <span className="t12 muted">{thing.who}</span>}
                           </div>
                           <div className="tf-cal-item__main">
@@ -356,9 +477,9 @@ export default function Calendar() {
                                     setEditingId(thing.meeting_id);
                                     setTitle(thing.title);
                                     const d = teamDateOf(thing.at);
-                                    const dt = teamDateTime(thing.at);
+                                    const t = timePartOf(thing.at);
                                     setDatePart(d);
-                                    setTimePart(dt !== null ? (dt.split(' ')[1] ?? '10:00') : '10:00');
+                                    setTimePart(t ?? '10:00');
                                     setFormProblem(null);
                                     setNotice(null);
                                     titleInputRef.current?.focus();
@@ -422,6 +543,7 @@ export default function Calendar() {
                         <span className="field__label">시각</span>
                         <Picker
                           value={timePart}
+                          allowEmpty={false}
                           onChange={(next) => {
                             if (next !== null) setTimePart(next);
                           }}
@@ -431,6 +553,21 @@ export default function Calendar() {
                         />
                       </div>
                     </div>
+                    {editingId === null && voiceChannels.length > 0 && (
+                      <div className="field">
+                        <span className="field__label">음성 채널 연결 (선택)</span>
+                        <Picker
+                          value={voiceChannelId}
+                          onChange={setVoiceChannelId}
+                          options={voiceChannels.map((c) => ({
+                            value: String(c.id),
+                            label: `${c.name} (음성)`,
+                          }))}
+                          emptyLabel="연결 안 함"
+                          ariaLabel="연결할 음성 채널"
+                        />
+                      </div>
+                    )}
                     <div className="tf-row-actions">
                       <button type="submit" className="btn btn--primary btn--sm" disabled={mutationPending}>
                         {mutationPending

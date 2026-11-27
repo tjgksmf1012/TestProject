@@ -319,6 +319,17 @@ describe('roomStatus', () => {
     strictEqual(status.needsForceFinish, false);
   });
 
+  it('⭐ 녹음 중 브라우저가 강제 종료돼 끊긴(at_risk) 트랙만 남으면 강제 종료가 열린다', () => {
+    const statuses = memberStatuses(consented, [
+      track(1, { status: 'completed', coverage: 1 }),
+      track(2, { status: 'completed', coverage: 1 }),
+      track(3, { status: 'recording', chunk_count: 5, silent_ms: WARN_GAP_MS + 10_000 }),
+    ]);
+    const status = roomStatus(statuses);
+    strictEqual(status.needsForceFinish, true);
+    strictEqual(status.message.includes('강제 종료'), true);
+  });
+
   it('망가진 트랙 수를 센다', () => {
     const statuses = memberStatuses(consented, [
       track(1, { coverage: 0.2 }),

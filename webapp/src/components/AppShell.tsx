@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { MAIN_LANDMARK_ID, SKIP_HREF, SKIP_TEXT } from '@lib/nav/skip.ts';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import { useProjects, useUnreadNotifications } from '../api/hooks.ts';
@@ -78,9 +78,9 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
   const params = useParams();
   const { pathname } = useLocation();
   const { data: projects } = useProjects();
-  const pid =
-    projectId ??
-    (params['projectId'] !== undefined ? Number(params['projectId']) : projects?.[0]?.project_id);
+  const paramPid = params['projectId'] !== undefined ? Number(params['projectId']) : undefined;
+  const rawPid = projectId ?? paramPid ?? projects?.[0]?.project_id;
+  const pid = typeof rawPid === 'number' && Number.isInteger(rawPid) && rawPid > 0 ? rawPid : undefined;
   const { data: unread } = useUnreadNotifications(pid);
   const unreadCount = unread?.unread_count ?? 0;
 
@@ -88,12 +88,40 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'voice' | 'account' | 'display'>('voice');
   const [cmdOpen, setCmdOpen] = useState(false);
-  const [isDark, setIsDark] = useState(
-    () => document.documentElement.dataset.theme === 'dark',
-  );
+  const cmdOpenerRef = useRef<HTMLElement | null>(null);
+  const settingsOpenerRef = useRef<HTMLElement | null>(null);
+
+  const openCommandPalette = () => {
+    cmdOpenerRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setCmdOpen(true);
+  };
+
+  const openSettingsModal = (
+    tab: 'voice' | 'account' | 'display',
+    returnTo?: HTMLElement | null,
+  ) => {
+    settingsOpenerRef.current =
+      returnTo !== undefined
+        ? returnTo
+        : document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  };
+  const effectiveDark = () => {
+    const explicit = document.documentElement.dataset.theme;
+    if (explicit === 'dark') return true;
+    if (explicit === 'light') return false;
+    return typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  };
+  const [isDark, setIsDark] = useState(effectiveDark);
+  const isMac =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 
   const toggleTheme = () => {
-    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    const next = effectiveDark() ? 'light' : 'dark';
     document.documentElement.dataset.theme = next;
     try {
       window.localStorage.setItem('tf_theme', next);
@@ -103,9 +131,15 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
     setIsDark(next === 'dark');
   };
   useEffect(() => {
-    const observer = new MutationObserver(() => setIsDark(document.documentElement.dataset.theme === 'dark'));
+    const sync = () => setIsDark(effectiveDark());
+    const observer = new MutationObserver(sync);
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    return () => observer.disconnect();
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    mq.addEventListener?.('change', sync);
+    return () => {
+      observer.disconnect();
+      mq.removeEventListener?.('change', sync);
+    };
   }, []);
 
   useEffect(() => {
@@ -113,7 +147,13 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
       if (event.isComposing) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        setCmdOpen((prev) => !prev);
+        setCmdOpen((prev) => {
+          if (!prev) {
+            cmdOpenerRef.current =
+              document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          }
+          return !prev;
+        });
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -212,7 +252,7 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
       <nav className="rail" aria-label="주 메뉴">
         <div className="rail__brand">TF</div>
         {projectRail.length > 0 && (
-          <div className="prail" role="navigation" aria-label="프로젝트 바꾸기">
+          <div className="prail" role="group" aria-label="프로젝트 바꾸기">
             {projectRail.map((item) => (
               <Link
                 key={item.projectId}
@@ -260,8 +300,8 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
         <button
           type="button"
           className="rail__item"
-          onClick={() => setCmdOpen(true)}
-          title={`모든 메뉴 및 빠른 실행 (Ctrl+K)${unreadCount > 0 ? ` · 미확인 알림 ${unreadCount}건` : ''}`}
+          onClick={openCommandPalette}
+          title={`모든 메뉴 및 빠른 실행 (${isMac ? '⌘K' : 'Ctrl+K'})${unreadCount > 0 ? ` · 미확인 알림 ${unreadCount}건` : ''}`}
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
             <rect x="3" y="3" width="7" height="7" rx="1.5" />
@@ -293,8 +333,9 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
             <button
               type="button"
               className="tf-search-pill"
-              onClick={() => setCmdOpen(true)}
-              title="빠른 실행 및 메뉴 검색 (Ctrl+K)"
+              aria-label={`빠른 실행 및 검색 (${isMac ? '⌘K' : 'Ctrl+K'})`}
+              onClick={openCommandPalette}
+              title={`빠른 실행 및 메뉴 검색 (${isMac ? '⌘K' : 'Ctrl+K'})`}
             >
               <svg
                 width="14"
@@ -309,16 +350,23 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
                 <line x1="21" y1="21" x2="16.65" y2="16.65" />
               </svg>
               <span className="tf-search-pill__label">검색</span>
-              <kbd className="dc-kbd">Ctrl K</kbd>
+              <kbd className="dc-kbd">{isMac ? '⌘K' : 'Ctrl K'}</kbd>
             </button>
 
             <button
               type="button"
-              className="tf-call-pill"
+              className={`tf-call-pill${pid === undefined ? ' btn--unmet' : ''}`}
+              aria-disabled={pid === undefined}
+              aria-describedby={pid === undefined ? 'rail-blocked-why' : undefined}
               onClick={() => {
+                if (pid === undefined) return;
                 triggerInstantCall(pid);
               }}
-              title="음성 회의실 열기 (개별 동의·통화·녹음)"
+              title={
+                pid === undefined
+                  ? RAIL_BLOCKED_WHY
+                  : '음성 회의실 열기 (개별 동의·통화·녹음)'
+              }
             >
               <svg
                 width="15"
@@ -366,10 +414,7 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
             <button
               type="button"
               className="tf-icon-pill"
-              onClick={() => {
-                setSettingsTab('voice');
-                setSettingsOpen(true);
-              }}
+              onClick={() => openSettingsModal('voice')}
               title="환경 설정"
             >
               <svg
@@ -418,6 +463,7 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
         open={settingsOpen}
         initialTab={settingsTab}
         projectId={pid}
+        returnFocusTo={settingsOpenerRef}
         onClose={() => setSettingsOpen(false)}
       />
 
@@ -430,8 +476,7 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
           triggerInstantCall(pid);
         }}
         onOpenSettings={(tab) => {
-          setSettingsTab(tab);
-          setSettingsOpen(true);
+          openSettingsModal(tab, cmdOpenerRef.current);
         }}
       />
     </div>

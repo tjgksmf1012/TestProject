@@ -1,20 +1,47 @@
-import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../api/client.ts';
-import { validateLogin, validateSignup, describeAuthFailure } from '@lib/auth/session.ts';
+import { useMe } from '../api/hooks.ts';
+import {
+  validateLogin,
+  validateSignup,
+  describeAuthFailure,
+  safeRedirect,
+} from '@lib/auth/session.ts';
 import { pageTitle } from '@lib/shell/title.ts';
 import { Problem } from '../components/Problem.tsx';
 
+function resolveNextPath(raw: string | null): string {
+  const safe = safeRedirect(raw, '/');
+  const stripped =
+    safe === '/app' || safe === '/app/'
+      ? '/'
+      : safe.startsWith('/app/')
+        ? safe.slice('/app'.length)
+        : safe;
+  if (stripped === '/login' || stripped.startsWith('/login?')) return '/';
+  return stripped;
+}
+
 export default function Login() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
+  const me = useMe();
+  const rawNext = searchParams.get('next');
+  const nextPath = resolveNextPath(rawNext);
+
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const nameRef = useRef<HTMLInputElement | null>(null);
+  const emailRef = useRef<HTMLInputElement | null>(null);
+  const passwordRef = useRef<HTMLInputElement | null>(null);
 
   const providers = useQuery({
     queryKey: ['auth-providers'],
@@ -24,6 +51,12 @@ export default function Login() {
   });
 
   useEffect(() => {
+    if (me.data && rawNext) {
+      navigate(nextPath, { replace: true });
+    }
+  }, [me.data, rawNext, navigate, nextPath]);
+
+  useEffect(() => {
     document.title = pageTitle(mode === 'login' ? '로그인' : '가입');
   }, [mode]);
 
@@ -31,12 +64,20 @@ export default function Login() {
     const params = new URLSearchParams(window.location.search);
     const oauthError = params.get('oauth_error');
     if (!oauthError) return;
-    if (oauthError === 'no_client_id' || oauthError === 'no_credentials') {
+    if (
+      oauthError === 'no_client_id' ||
+      oauthError === 'no_credentials' ||
+      oauthError === 'provider_unavailable'
+    ) {
       setError('Google 로그인을 사용할 수 없습니다. 이메일로 로그인하거나 관리자에게 문의해 주세요.');
     } else if (oauthError === 'invalid_state') {
       setError('로그인 요청이 만료되었거나 다른 창에서 시작되었습니다. Google 로그인을 다시 시작해 주세요.');
     } else if (oauthError === 'cancelled') {
       setError('Google 로그인이 취소되었습니다.');
+    } else if (oauthError === 'no_access_token') {
+      setError('Google 인증 정보를 받아오지 못했습니다. 다시 시도해 주세요.');
+    } else if (oauthError === 'unverified_email') {
+      setError('이메일 인증이 완료되지 않은 Google 계정입니다. Google 계정 설정을 확인해 주세요.');
     } else {
       setError(`Google 로그인 오류 (${oauthError})`);
     }
@@ -53,6 +94,10 @@ export default function Login() {
         : validateSignup(name, email, password);
     if (problems.length > 0) {
       setError(problems.map((p) => p.message).join(' · '));
+      const first = problems[0]?.field;
+      if (first === 'name') nameRef.current?.focus();
+      else if (first === 'email') emailRef.current?.focus();
+      else if (first === 'password') passwordRef.current?.focus();
       return;
     }
     setBusy(true);
@@ -65,7 +110,7 @@ export default function Login() {
       }
       await queryClient.invalidateQueries({ queryKey: ['me'] });
       await queryClient.invalidateQueries({ queryKey: ['projects'] });
-      navigate('/', { replace: true });
+      navigate(nextPath, { replace: true });
     } catch (e) {
       setError(
         e instanceof ApiError ? describeAuthFailure(e.status, e.detail) : '로그인하지 못했습니다',
@@ -74,16 +119,21 @@ export default function Login() {
     }
   };
 
+  const switchMode = (nextMode: 'login' | 'signup') => {
+    setMode(nextMode);
+    setError(null);
+  };
+
   return (
     <div className="login">
       <aside className="login__hero" aria-hidden="true">
-        <h1 className="login__claim">
+        <p className="login__claim">
           회의에서 한 말이
           <br />
           누구의 일이 되었는지
           <br />
           거슬러 올라갑니다.
-        </h1>
+        </p>
         <div className="card login__chain">
           <div className="tlrow tlrow--evidence">
             <span className="tlrow__at num">0:01</span>
@@ -107,12 +157,24 @@ export default function Login() {
       <main className="login__form-side">
         <form
           className="login__form"
+          noValidate
           onSubmit={(e) => {
             e.preventDefault();
             void submit();
           }}
         >
-          <p className="login__brand">TeamFlow</p>
+          <h1 className="login__brand">TeamFlow</h1>
+
+          {me.data && !rawNext && (
+            <div className="notice" role="status">
+              <p style={{ margin: '0 0 8px' }}>
+                이미 <strong>{me.data.name}</strong> ({me.data.email}) 계정으로 로그인되어 있습니다.
+              </p>
+              <Link to="/" className="btn btn--secondary btn--sm">
+                워크스페이스로 돌아가기 →
+              </Link>
+            </div>
+          )}
 
           {providers.data?.google === true && (
             <>
@@ -145,13 +207,20 @@ export default function Login() {
           {mode === 'signup' && (
             <label className="field">
               <span className="field__label">이름</span>
-              <input className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
+              <input
+                ref={nameRef}
+                className="input"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                autoComplete="name"
+              />
             </label>
           )}
           <label className="field">
             <span className="field__label">이메일</span>
             <div style={{ display: 'flex', gap: '6px' }}>
               <input
+                ref={emailRef}
                 className="input"
                 style={{ flex: 1 }}
                 type="email"
@@ -162,34 +231,49 @@ export default function Login() {
             </div>
           </label>
 
-          <label className="field">
-            <span className="field__label">비밀번호</span>
+          <div className="field">
+            <label className="field__label" htmlFor="login-password">
+              비밀번호
+            </label>
             <input
+              ref={passwordRef}
+              id="login-password"
               className="input"
               type="password"
               value={password}
+              placeholder={mode === 'signup' ? '8자 이상 입력해 주세요' : undefined}
+              aria-describedby={mode === 'signup' ? 'signup-pw-hint' : undefined}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
             />
-          </label>
+            {mode === 'signup' && (
+              <span id="signup-pw-hint" className="t12 muted">
+                8자 이상으로 설정해 주세요.
+              </span>
+            )}
+          </div>
           <button type="submit" className="btn btn--primary" disabled={busy}>
-            {mode === 'login' ? '로그인' : '가입하고 로그인'}
+            {busy
+              ? mode === 'login'
+                ? '로그인하는 중…'
+                : '가입하는 중…'
+              : mode === 'login'
+                ? '로그인'
+                : '가입하고 로그인'}
           </button>
-          {error !== null && (
-            <Problem>{error}</Problem>
-          )}
+          <Problem>{error}</Problem>
           <p className="t13 muted">
             {mode === 'login' ? (
               <>
                 처음이신가요?{' '}
-                <button type="button" className="login__switch" onClick={() => setMode('signup')}>
+                <button type="button" className="login__switch" onClick={() => switchMode('signup')}>
                   가입하기
                 </button>
               </>
             ) : (
               <>
                 계정이 있으신가요?{' '}
-                <button type="button" className="login__switch" onClick={() => setMode('login')}>
+                <button type="button" className="login__switch" onClick={() => switchMode('login')}>
                   로그인하기
                 </button>
               </>

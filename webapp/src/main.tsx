@@ -1,4 +1,4 @@
-import { StrictMode, Suspense, lazy } from 'react';
+import { StrictMode, Suspense, lazy, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   MutationCache,
@@ -6,9 +6,10 @@ import {
   QueryClient,
   QueryClientProvider,
 } from '@tanstack/react-query';
-import { createBrowserRouter, Navigate, Outlet, RouterProvider } from 'react-router-dom';
+import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation } from 'react-router-dom';
 import { useMe } from './api/hooks.ts';
 import { ApiError } from './api/client.ts';
+import { pageTitle } from '@lib/shell/title.ts';
 import { authGate, describeLoadFailure, sessionIsOver } from '@lib/ui/load.ts';
 import Login from './screens/Login.tsx';
 import Crashed from './screens/Crashed.tsx';
@@ -116,15 +117,22 @@ const queryClient = new QueryClient({
  *    할 수 있는 일(다시 시도)을 주고, 무엇이 일어났는지 말합니다.
  *    문구도 판단도 `@lib` 한 벌입니다.
  */
-function Unreachable({ onRetry }: { onRetry: () => void }) {
+function Unreachable({ onRetry, retrying }: { onRetry: () => void; retrying: boolean }) {
+  useEffect(() => {
+    document.title = pageTitle('연결하지 못했습니다');
+    const handleOnline = () => onRetry();
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [onRetry]);
+
   return (
     <div className="crash">
       <div className="crash__box">
         <h1 className="crash__title">연결하지 못했습니다</h1>
         <p className="crash__body">{describeLoadFailure('화면', null)}</p>
         <div className="crash__actions">
-          <button type="button" className="btn btn--primary" onClick={onRetry}>
-            다시 시도
+          <button type="button" className="btn btn--primary" disabled={retrying} onClick={onRetry}>
+            {retrying ? '다시 연결하는 중…' : '다시 시도'}
           </button>
         </div>
       </div>
@@ -133,15 +141,23 @@ function Unreachable({ onRetry }: { onRetry: () => void }) {
 }
 
 function RequireAuth() {
-  const { data: me, isPending, isError, refetch } = useMe();
+  const location = useLocation();
+  const { data: me, isPending, isError, isFetching, refetch } = useMe();
   /* ⛔ **`null` 과 `undefined` 를 같이 묶으면 안 됩니다** (결함 282).
      앞은 서버가 401 로 답한 것(정말 로그인 전)이고, 뒤는 **못 물어본**
      것입니다. 묶었더니 연결이 끊긴 사람이 로그인 화면으로 밀려났습니다 —
      세션 쿠키는 멀쩡한 채로. 판단은 `@lib`. */
   const gate = authGate(isPending, me, isError);
   if (gate === 'checking') return null;
-  if (gate === 'out') return <Navigate to="/login" replace />;
-  if (gate === 'unreachable') return <Unreachable onRetry={() => void refetch()} />;
+  if (gate === 'out') {
+    const dest = `${location.pathname}${location.search}${location.hash}`;
+    const loginPath =
+      dest && dest !== '/' && !dest.startsWith('/login')
+        ? `/login?next=${encodeURIComponent(dest)}`
+        : '/login';
+    return <Navigate to={loginPath} replace />;
+  }
+  if (gate === 'unreachable') return <Unreachable retrying={isFetching} onRetry={() => void refetch()} />;
   return <Outlet />;
 }
 

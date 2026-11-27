@@ -18,9 +18,13 @@ describe('audio/demo', () => {
     });
   });
 
-  it('빈 입력·콜론 누락·100줄 초과를 거부한다', () => {
+  it('빈 입력·콜론 누락·빈 화자/내용·길이 초과·100줄 초과를 거부한다', () => {
     strictEqual(parseDemoScript('').ok, false);
     strictEqual(parseDemoScript('발언자 구분 없음').ok, false);
+    strictEqual(parseDemoScript(': 내용만 있음').ok, false);
+    strictEqual(parseDemoScript('김민수:   ').ok, false);
+    strictEqual(parseDemoScript(`${'가'.repeat(81)}: 내용`).ok, false);
+    strictEqual(parseDemoScript(`김민수: ${'나'.repeat(2001)}`).ok, false);
     const over = Array.from({ length: 101 }, (_, i) => `a: line ${i}`).join('\n');
     strictEqual(parseDemoScript(over).ok, false);
   });

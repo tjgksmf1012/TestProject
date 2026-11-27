@@ -6,18 +6,16 @@ import { ChatWorkspace } from '../components/ChatWorkspace.tsx';
 import { Problem } from '../components/Problem.tsx';
 import { channelTitle, type ChatChannel } from '@lib/chat/view.ts';
 import { describeLoadFailure } from '@lib/ui/load.ts';
-import { ApiError } from '../api/client.ts';
-
-function statusOf(error: unknown): number | null {
-  return error instanceof ApiError ? error.status : null;
-}
+import { statusOf } from '../api/client.ts';
 
 export default function Chat() {
   const navigate = useNavigate();
   const { projectId } = useParams<{ projectId: string }>();
-  const pid = Number(projectId);
+  const rawPid = Number(projectId);
+  const pid = Number.isInteger(rawPid) && rawPid > 0 ? rawPid : undefined;
   const [searchParams, setSearchParams] = useSearchParams();
-  const requestedChannelParam = Number(searchParams.get('channel') ?? '0');
+  const rawCh = Number(searchParams.get('channel') ?? '0');
+  const requestedChannelParam = Number.isInteger(rawCh) && rawCh > 0 ? rawCh : 0;
 
   const projectsQuery = useProjects();
   const [activeChannel, setActiveChannel] = useState<ChatChannel | null>(null);
@@ -62,21 +60,32 @@ export default function Chat() {
         </Problem>
       )}
 
-      <ChatWorkspace
-        projectId={pid}
-        initialChannelId={requestedChannelParam}
-        showCreateChannel={showCreateChannel}
-        onShowCreateChannelChange={setShowCreateChannel}
-        showSearch={showSearch}
-        onShowSearchChange={setShowSearch}
-        onActiveChannelChange={setActiveChannel}
-        onChannelUrlSync={(channelId) => {
-          const next = new URLSearchParams(searchParams);
-          next.set('channel', String(channelId));
-          setSearchParams(next, { replace: true });
-        }}
-        onNavigate={(to) => navigate(to)}
-      />
+      {pid === undefined ? (
+        <div className="panes">
+          <section className="pane">
+            <div className="pane__body">
+              <div className="empty">프로젝트를 찾을 수 없습니다. 주소가 맞는지 확인해 주세요.</div>
+            </div>
+          </section>
+        </div>
+      ) : (
+        <ChatWorkspace
+          projectId={pid}
+          initialChannelId={requestedChannelParam}
+          showCreateChannel={showCreateChannel}
+          onShowCreateChannelChange={setShowCreateChannel}
+          showSearch={showSearch}
+          onShowSearchChange={setShowSearch}
+          onActiveChannelChange={setActiveChannel}
+          onChannelUrlSync={(channelId) => {
+            const next = new URLSearchParams(searchParams);
+            if (channelId === null) next.delete('channel');
+            else next.set('channel', String(channelId));
+            setSearchParams(next, { replace: true });
+          }}
+          onNavigate={(to) => navigate(to)}
+        />
+      )}
     </AppShell>
   );
 }

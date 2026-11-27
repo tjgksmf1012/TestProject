@@ -1,5 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Select from '@radix-ui/react-select';
+import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { appRailHref } from '@lib/nav/rail.ts';
@@ -11,7 +12,7 @@ import {
   scaleMicLevel,
   type AudioPrefs,
 } from '@lib/audio/prefs.ts';
-import { apiFailureText, ApiError } from '../api/client.ts';
+import { api, apiFailureText, ApiError } from '../api/client.ts';
 import {
   useAccountSecurityMutations,
   useDeleteVoiceprint,
@@ -53,6 +54,7 @@ export function DiscordSelect({
   onChange,
   compact = false,
   warn = false,
+  disabled = false,
   ariaLabel,
   variant = 'surface',
 }: {
@@ -63,6 +65,7 @@ export function DiscordSelect({
   onChange: (value: string) => void;
   compact?: boolean;
   warn?: boolean;
+  disabled?: boolean;
   ariaLabel?: string;
   variant?: 'surface' | 'dark';
 }) {
@@ -70,9 +73,14 @@ export function DiscordSelect({
   const encoded = (entry: string) => `option:${entry}`;
   const isDark = variant === 'dark';
   return (
-    <Select.Root value={encoded(value)} onValueChange={(next) => onChange(next.slice(7))}>
+    <Select.Root
+      value={encoded(value)}
+      disabled={disabled}
+      onValueChange={(next) => onChange(next.slice(7))}
+    >
       <Select.Trigger
         id={id}
+        disabled={disabled}
         aria-label={ariaLabel}
         className={`${isDark ? 'dc-cselect__trigger' : 'input'} ${compact ? (isDark ? 'dc-cselect--compact' : 'input--compact') : ''}`}
         data-warn={warn || undefined}
@@ -117,11 +125,13 @@ export function SettingsModal({
   open,
   initialTab = 'voice',
   projectId,
+  returnFocusTo,
   onClose,
 }: {
   open: boolean;
   initialTab?: 'voice' | 'account' | 'display';
   projectId?: number;
+  returnFocusTo?: { current: HTMLElement | null };
   onClose: () => void;
 }) {
   const { data: me } = useMe();
@@ -131,6 +141,13 @@ export function SettingsModal({
   const [tab, setTab] = useState<'voice' | 'account' | 'display'>(initialTab);
   const voiceprint = useVoiceprint(projectId, open && tab === 'voice');
   const deleteVoiceprint = useDeleteVoiceprint(projectId);
+  const authProviders = useQuery({
+    queryKey: ['auth-providers'],
+    queryFn: () => api.get<{ google: boolean }>('/api/auth/providers'),
+    enabled: open && tab === 'account',
+    staleTime: Infinity,
+    retry: false,
+  });
 
   const [prefs, setPrefs] = useState<AudioPrefs>(() => loadAudioPrefs());
   const [name, setName] = useState('');
@@ -142,7 +159,6 @@ export function SettingsModal({
 
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
   const [speakers, setSpeakers] = useState<MediaDeviceInfo[]>([]);
-  const [cams, setCams] = useState<MediaDeviceInfo[]>([]);
   const [testing, setTesting] = useState(false);
   const [level, setLevel] = useState(0);
   const [theme, setTheme] = useState<'light' | 'dark'>(
@@ -172,7 +188,6 @@ export function SettingsModal({
       const all = await navigator.mediaDevices.enumerateDevices();
       setMics(all.filter((d) => d.kind === 'audioinput' && d.deviceId !== ''));
       setSpeakers(all.filter((d) => d.kind === 'audiooutput' && d.deviceId !== ''));
-      setCams(all.filter((d) => d.kind === 'videoinput' && d.deviceId !== ''));
     } catch {
       /* ignore device enumeration failures */
     }
@@ -358,7 +373,13 @@ export function SettingsModal({
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             stopMicCheck();
-            if (openerRef.current?.isConnected) openerRef.current.focus();
+            const target = returnFocusTo?.current?.isConnected
+              ? returnFocusTo.current
+              : openerRef.current?.isConnected
+                ? openerRef.current
+                : null;
+            if (returnFocusTo) returnFocusTo.current = null;
+            target?.focus();
           }}
         >
           <aside className="dc-sidebar">
@@ -453,6 +474,14 @@ export function SettingsModal({
             </header>
 
             <div className="dc-content">
+              <div className="dc-problem-slot">
+                <Problem>{error}</Problem>
+              </div>
+              {note && (
+                <p role="status" className="dc-note-ok dc-note-ok--top">
+                  {note}
+                </p>
+              )}
               <section
                 id={`settings-panel-${tab}`}
                 role="tabpanel"
@@ -468,9 +497,6 @@ export function SettingsModal({
                         <span className={`dc-badge ${mics.length > 0 ? 'dc-badge--ok' : ''}`}>
                           {mics.length > 0 ? `마이크 ${mics.length}개` : '마이크 미확인'}
                         </span>
-                        <span className={`dc-badge ${cams.length > 0 ? 'dc-badge--ok' : ''}`}>
-                          {cams.length > 0 ? `카메라 ${cams.length}개` : '카메라 미확인'}
-                        </span>
                         {speakers.length > 0 && (
                           <span className="dc-badge">스피커 {speakers.length}개</span>
                         )}
@@ -478,8 +504,8 @@ export function SettingsModal({
                     </div>
 
                     <p className="dc-r-sub dc-sub--lead">
-                      점검 음성은 서버로 보내지 않습니다. 회의 녹음 장치는 음성 회의실의 녹음 탭에서
-                      확인하세요.
+                      점검 음성은 서버로 보내지 않습니다. 여기서 고른 장치·옵션은 이 브라우저의
+                      로컬 점검에 쓰이며, 실제 회의 녹음은 음성 회의실 녹음 탭에서 확인합니다.
                     </p>
 
                     <div className="dc-grid-2">
@@ -536,16 +562,21 @@ export function SettingsModal({
                     </div>
 
                     {testing && (
-                      <p role="status" className="dc-note-ok dc-note-ok--mic">
-                        입력 음량 {level}%{' '}
-                        <meter
-                          min={0}
-                          max={100}
-                          value={level}
-                          aria-label="입력 음량"
-                          className="dc-meter-val"
-                        />
-                      </p>
+                      <>
+                        <p role="status" className="visually-hidden">
+                          마이크 점검을 진행하고 있습니다.
+                        </p>
+                        <p className="dc-note-ok dc-note-ok--mic">
+                          입력 음량 {level}%{' '}
+                          <meter
+                            min={0}
+                            max={100}
+                            value={level}
+                            aria-label="입력 음량"
+                            className="dc-meter-val"
+                          />
+                        </p>
+                      </>
                     )}
 
                     <div className="dc-hr" />
@@ -773,14 +804,16 @@ export function SettingsModal({
                       </form>
                     )}
 
-                    <div className="dc-acct-row">
-                      <div>
-                        <div className="dc-r-title">소셜 로그인</div>
-                        <div className="dc-r-sub">
-                          Google 계정 OAuth 2.0 로그인을 로그인 화면에서 바로 이용할 수 있습니다.
+                    {authProviders.data?.google === true && (
+                      <div className="dc-acct-row">
+                        <div>
+                          <div className="dc-r-title">소셜 로그인</div>
+                          <div className="dc-r-sub">
+                            Google 계정 OAuth 2.0 로그인을 로그인 화면에서 바로 이용할 수 있습니다.
+                          </div>
                         </div>
                       </div>
-                    </div>
+                    )}
 
                     <div className="dc-acct-row dc-acct-row--last">
                       <div>
@@ -824,11 +857,38 @@ export function SettingsModal({
                         return (
                           <button
                             key={opt.key}
+                            id={`settings-theme-${opt.key}`}
                             type="button"
                             role="radio"
                             aria-checked={checked}
+                            tabIndex={checked ? 0 : -1}
                             className={`dc-radio-card ${checked ? 'dc-radio-card--checked' : ''}`}
                             onClick={() => applyTheme(opt.key)}
+                            onKeyDown={(event) => {
+                              if (
+                                ![
+                                  'ArrowLeft',
+                                  'ArrowRight',
+                                  'ArrowUp',
+                                  'ArrowDown',
+                                  'Home',
+                                  'End',
+                                ].includes(event.key)
+                              ) {
+                                return;
+                              }
+                              event.preventDefault();
+                              const next =
+                                event.key === 'Home'
+                                  ? 'light'
+                                  : event.key === 'End'
+                                    ? 'dark'
+                                    : opt.key === 'light'
+                                      ? 'dark'
+                                      : 'light';
+                              applyTheme(next);
+                              document.getElementById(`settings-theme-${next}`)?.focus();
+                            }}
                           >
                             <span className={`dc-radio-dot ${checked ? 'dc-radio-dot--on' : ''}`} />
                             <div className="dc-radio-body">
@@ -840,17 +900,6 @@ export function SettingsModal({
                       })}
                     </div>
                   </>
-                )}
-
-                {error && (
-                  <div className="dc-problem dc-problem--spaced">
-                    <Problem>{error}</Problem>
-                  </div>
-                )}
-                {note && (
-                  <p role="status" className="dc-note-ok">
-                    {note}
-                  </p>
                 )}
               </section>
             </div>

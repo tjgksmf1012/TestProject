@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell.tsx';
 import { Problem } from '../components/Problem.tsx';
-import { ApiError } from '../api/client.ts';
+import { detailOf, statusOf } from '../api/client.ts';
 import {
+  useGenerateMeetingMinutes,
   useGenerateReport,
   useMeetings,
   useReportDetail,
@@ -26,16 +27,10 @@ import {
   type Person,
   type ReportContent,
 } from '@lib/reports/view.ts';
+import { teamDateTime } from '@lib/time/calendar.ts';
 import { copySucceeded, copyText, describeCopy } from '@lib/ui/copy.ts';
 import { describeActionFailure, describeLoadFailure } from '@lib/ui/load.ts';
-
-function statusOf(error: unknown): number | null {
-  return error instanceof ApiError ? error.status : null;
-}
-
-function detailOf(error: unknown): string | null {
-  return error instanceof ApiError ? error.detail : null;
-}
+import { meetingLabel } from '@lib/ui/naming.ts';
 
 function PersonBlockRow({ person }: { person: Person }) {
   const confidence = describeConfidence(person);
@@ -82,7 +77,7 @@ function PersonBlockRow({ person }: { person: Person }) {
 function ReportBlock({ block }: { block: Block }) {
   switch (block.kind) {
     case 'heading':
-      return <h2 className="tf-rep-h2">{block.text}</h2>;
+      return <h3 className="tf-rep-h2">{block.text}</h3>;
     case 'paragraph':
       return <p className="t13" style={{ lineHeight: 1.6 }}>{block.text}</p>;
     case 'facts':
@@ -125,7 +120,7 @@ function ReportBlock({ block }: { block: Block }) {
   }
 }
 
-function ReportContentBody({ content }: { content: ReportContent }) {
+function ReportContentBody({ content, generatedAt }: { content: ReportContent; generatedAt?: string }) {
   if (tooNewToRender(content)) {
     return (
       <p className="t13 gap">
@@ -133,9 +128,15 @@ function ReportContentBody({ content }: { content: ReportContent }) {
       </p>
     );
   }
+  const genText = generatedAt ? teamDateTime(generatedAt) : null;
   return (
     <div className="tf-rep-doc">
       <h2 className="tf-rep-title">{content.title}</h2>
+      {genText !== null && (
+        <p className="t12 muted num" style={{ margin: '0 0 var(--sp-3)' }}>
+          생성 시각: {genText} (팀 달력 기준)
+        </p>
+      )}
       {content.notices.length > 0 && (
         <div className="tf-rep-notices" role="note">
           {content.notices.map((notice) => (
@@ -150,30 +151,50 @@ function ReportContentBody({ content }: { content: ReportContent }) {
   );
 }
 
+type TypeFilter = 'all' | 'meeting_minutes' | 'weekly' | 'final';
+
 export default function Reports() {
   const params = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
-  const projectId = Number(params['projectId']);
-  const pid = Number.isFinite(projectId) ? projectId : undefined;
+  const rawProjectId = Number(params['projectId']);
+  const pid = Number.isInteger(rawProjectId) && rawProjectId > 0 ? rawProjectId : undefined;
 
   const reports = useReports(pid);
   const meetings = useMeetings(pid);
   const generate = useGenerateReport(pid);
+  const generateMinutes = useGenerateMeetingMinutes(pid);
 
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
+  const [makingMinutesFor, setMakingMinutesFor] = useState<number | null>(null);
+  const [minutesError, setMinutesError] = useState<string | null>(null);
+  const detailPaneRef = useRef<HTMLElement | null>(null);
+
+  const allRows = useMemo(() => reports.data ?? [], [reports.data]);
+  const rows = useMemo(
+    () => (typeFilter === 'all' ? allRows : allRows.filter((r) => r.report_type === typeFilter)),
+    [allRows, typeFilter],
+  );
   const requestedId = Number(searchParams.get('report'));
-  const rows = reports.data ?? [];
   const selectedId =
-    Number.isFinite(requestedId) && rows.some((r) => r.id === requestedId)
+    Number.isFinite(requestedId) && allRows.some((r) => r.id === requestedId)
       ? requestedId
-      : rows[0]?.id ?? null;
+      : rows[0]?.id ?? allRows[0]?.id ?? null;
 
   const detail = useReportDetail(selectedId);
   const [copyNote, setCopyNote] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setCopyNote(null);
+    setCopyError(null);
   }, [selectedId]);
+
+  useEffect(() => {
+    setTypeFilter('all');
+    setActionMsg(null);
+    setMinutesError(null);
+  }, [pid]);
 
   const listError =
     reports.error == null ? null : describeLoadFailure('보고서 목록', statusOf(reports.error));
@@ -183,28 +204,75 @@ export default function Reports() {
   const meetingCount = meetings.isSuccess ? meetings.data.length : null;
   const empty = emptyReports(meetingCount);
 
-  const selectReport = (id: number) => {
+  const meetingsWithoutMinutes = useMemo(() => {
+    const existingMeetingIds = new Set(
+      allRows.filter((r) => r.report_type === 'meeting_minutes' && r.meeting_id !== null).map((r) => r.meeting_id),
+    );
+    return (meetings.data ?? []).filter(
+      (mt) =>
+        (mt.status === 'needs_review' || mt.status === 'confirmed') &&
+        !existingMeetingIds.has(mt.meeting_id),
+    );
+  }, [meetings.data, allRows]);
+
+  const selectReport = (id: number, scrollOnMobile = false) => {
+    setActionMsg(null);
     setSearchParams({ report: String(id) });
+    if (scrollOnMobile && window.innerWidth <= 960) {
+      requestAnimationFrame(() =>
+        detailPaneRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+      );
+    }
   };
 
   const make = (kind: 'weekly' | 'final') => {
     setActionMsg(null);
+    setMinutesError(null);
     generate.mutate(kind, {
       onSuccess: (created) => {
+        setTypeFilter('all');
+        setSearchParams({ report: String(created.id) });
         setActionMsg('보고서를 만들었습니다');
-        selectReport(created.id);
       },
     });
   };
 
+  const makeMinutes = (meetingId: number) => {
+    if (makingMinutesFor !== null || generateMinutes.isPending) return;
+    setMakingMinutesFor(meetingId);
+    setMinutesError(null);
+    setActionMsg(null);
+    generateMinutes.mutate(meetingId, {
+      onSuccess: (created) => {
+        setTypeFilter('all');
+        setSearchParams({ report: String(created.id) });
+        setActionMsg('회의록을 만들었습니다');
+      },
+      onError: (err) => {
+        setMinutesError(describeActionFailure('회의록 만들기', statusOf(err), detailOf(err)));
+      },
+      onSettled: () => {
+        setMakingMinutesFor(null);
+      },
+    });
+  };
+
+  const contentTooNew = detail.data?.content ? tooNewToRender(detail.data.content) : false;
+
   const copyMarkdown = async () => {
-    if (!detail.data?.content) return;
+    if (!detail.data?.content || contentTooNew) return;
+    setCopyNote(null);
+    setCopyError(null);
     const outcome = await copyText(toPlainText(detail.data.content), navigator.clipboard);
-    setCopyNote(copySucceeded(outcome) ? '보고서 전문을 클립보드에 복사했습니다' : describeCopy(outcome, '보고서'));
+    if (copySucceeded(outcome)) {
+      setCopyNote('보고서 전문을 클립보드에 복사했습니다');
+    } else {
+      setCopyError(describeCopy(outcome, '보고서'));
+    }
   };
 
   const downloadMarkdown = () => {
-    if (!detail.data?.content) return;
+    if (!detail.data?.content || contentTooNew) return;
     const text = toPlainText(detail.data.content);
     const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -217,17 +285,17 @@ export default function Reports() {
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (
     <AppShell
       title="보고서"
-      projectId={projectId}
+      projectId={pid}
       meta={
         <span className="meta-chips">
           <span className="meta-chip">
-            총 <strong className="num">{reports.isSuccess ? rows.length : '—'}</strong>건
+            총 <strong className="num">{reports.isSuccess ? allRows.length : '—'}</strong>건
           </span>
         </span>
       }
@@ -261,6 +329,42 @@ export default function Reports() {
             <span className="pane__count">{reports.isSuccess ? rows.length : '—'}</span>
           </div>
           <div className="pane__body">
+            {reports.isSuccess && allRows.length > 0 && (
+              <div
+                className="kboard-filters"
+                style={{ padding: '0 0 var(--sp-3)', borderBottom: 0, background: 'transparent' }}
+                role="group"
+                aria-label="보고서 종류 필터"
+              >
+                {(
+                  [
+                    { id: 'all', label: `전체 (${allRows.length})` },
+                    {
+                      id: 'meeting_minutes',
+                      label: `회의록 (${allRows.filter((r) => r.report_type === 'meeting_minutes').length})`,
+                    },
+                    {
+                      id: 'weekly',
+                      label: `주간 (${allRows.filter((r) => r.report_type === 'weekly').length})`,
+                    },
+                    {
+                      id: 'final',
+                      label: `최종 (${allRows.filter((r) => r.report_type === 'final').length})`,
+                    },
+                  ] as const
+                ).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    className={`kboard-filter-chip${typeFilter === chip.id ? ' is-active' : ''}`}
+                    aria-pressed={typeFilter === chip.id}
+                    onClick={() => setTypeFilter(chip.id)}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+            )}
             {actionMsg !== null && (
               <p className="status-ok" role="status" style={{ marginBottom: 'var(--sp-3)' }}>
                 {actionMsg}
@@ -275,15 +379,35 @@ export default function Reports() {
                 )}
               </Problem>
             )}
+            {minutesError !== null && <Problem>{minutesError}</Problem>}
             {listError !== null ? (
-              <Problem>{listError}</Problem>
+              <Problem>
+                <span>{listError}</span>{' '}
+                <button type="button" className="btn btn--ghost btn--sm" onClick={() => void reports.refetch()}>
+                  다시 시도
+                </button>
+              </Problem>
             ) : reports.isPending ? (
               <p className="t13 muted">보고서 목록을 불러오는 중입니다…</p>
             ) : rows.length === 0 ? (
               <div className="empty">
-                <p style={{ margin: '0 0 6px', fontWeight: 600 }}>{empty.what}</p>
-                <p className="t12 muted" style={{ margin: '0 0 4px' }}>{empty.why}</p>
-                <p className="t12 faint" style={{ margin: 0 }}>{empty.how}</p>
+                <p style={{ margin: '0 0 6px', fontWeight: 600 }}>
+                  {allRows.length === 0 ? empty.what : '선택한 종류의 보고서가 없습니다'}
+                </p>
+                {allRows.length > 0 ? (
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    onClick={() => setTypeFilter('all')}
+                  >
+                    전체 보고서 보기
+                  </button>
+                ) : (
+                  <>
+                    <p className="t12 muted" style={{ margin: '0 0 4px' }}>{empty.why}</p>
+                    <p className="t12 faint" style={{ margin: 0 }}>{empty.how}</p>
+                  </>
+                )}
               </div>
             ) : (
               <div className="tf-rep-list-cards">
@@ -295,7 +419,7 @@ export default function Reports() {
                       key={row.id}
                       type="button"
                       className={`tf-rep-list-item${isActive ? ' is-active' : ''}`}
-                      onClick={() => selectReport(row.id)}
+                      onClick={() => selectReport(row.id, true)}
                       aria-current={isActive ? 'true' : undefined}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
@@ -308,10 +432,36 @@ export default function Reports() {
                 })}
               </div>
             )}
+
+            {meetingsWithoutMinutes.length > 0 && (
+              <div style={{ marginTop: 'var(--sp-5)', paddingTop: 'var(--sp-4)', borderTop: '1px solid var(--c-line)' }}>
+                <p className="t12 muted" style={{ margin: '0 0 var(--sp-2)', fontWeight: 600 }}>
+                  회의록을 아직 안 만든 완료 회의 ({meetingsWithoutMinutes.length})
+                </p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  {meetingsWithoutMinutes.slice(0, 5).map((mt) => (
+                    <div
+                      key={mt.meeting_id}
+                      style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}
+                    >
+                      <span className="t12">{meetingLabel(mt.title, mt.meeting_id)}</span>
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        disabled={makingMinutesFor !== null}
+                        onClick={() => void makeMinutes(mt.meeting_id)}
+                      >
+                        {makingMinutesFor === mt.meeting_id ? '생성 중…' : '회의록 만들기'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </section>
 
-        <section className="pane tf-reports-detail-pane" aria-label="보고서 본문">
+        <section ref={detailPaneRef} className="pane tf-reports-detail-pane" aria-label="보고서 본문">
           <div className="pane__head tf-no-print">
             <h2 className="pane__title">미리보기 & 내보내기</h2>
             {detail.data && (
@@ -332,10 +482,20 @@ export default function Reports() {
                     </Link>
                   </>
                 )}
-                <button type="button" className="btn btn--secondary btn--sm" onClick={() => void copyMarkdown()}>
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--sm"
+                  disabled={contentTooNew}
+                  onClick={() => void copyMarkdown()}
+                >
                   텍스트 복사
                 </button>
-                <button type="button" className="btn btn--secondary btn--sm" onClick={downloadMarkdown}>
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--sm"
+                  disabled={contentTooNew}
+                  onClick={downloadMarkdown}
+                >
                   .md 다운로드
                 </button>
                 <button type="button" className="btn btn--secondary btn--sm" onClick={() => window.print()}>
@@ -350,6 +510,11 @@ export default function Reports() {
                 {copyNote}
               </p>
             )}
+            {copyError !== null && (
+              <div className="tf-no-print" style={{ marginBottom: 'var(--sp-3)' }}>
+                <Problem>{copyError}</Problem>
+              </div>
+            )}
             {listError !== null ? (
               <p className="t13 muted">보고서 목록을 불러오지 못해 미리보기를 열 수 없습니다.</p>
             ) : reports.isPending ? (
@@ -357,11 +522,16 @@ export default function Reports() {
             ) : selectedId === null ? (
               <div className="empty">왼쪽 목록에서 보고서를 고르거나 상단에서 새 보고서를 만드세요.</div>
             ) : detailError !== null ? (
-              <Problem>{detailError}</Problem>
+              <Problem>
+                <span>{detailError}</span>{' '}
+                <button type="button" className="btn btn--ghost btn--sm" onClick={() => void detail.refetch()}>
+                  다시 시도
+                </button>
+              </Problem>
             ) : detail.isPending ? (
               <p className="t13 muted">보고서를 불러오는 중입니다…</p>
             ) : detail.data ? (
-              <ReportContentBody content={detail.data.content} />
+              <ReportContentBody content={detail.data.content} generatedAt={detail.data.generated_at} />
             ) : null}
           </div>
         </section>

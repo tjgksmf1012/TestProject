@@ -60,9 +60,19 @@ const EMPTY_TICKS = ['0분', '7', '13', '20', '27', '33', '40분'];
 export default function Lobby() {
   const params = useParams();
   const meetingId = Number(params['meetingId']);
-  const meeting = useMeeting(meetingId);
-  const consent = useConsent(meetingId, 5000);
-  const tracks = useTracks(meetingId, 5000);
+  const [pollStatus, setPollStatus] = useState<string | undefined>(undefined);
+  const shouldPollLive =
+    pollStatus === undefined ||
+    pollStatus === 'pending' ||
+    pollStatus === 'queued' ||
+    pollStatus === 'processing';
+  const shouldPollProgress = pollStatus === 'queued' || pollStatus === 'processing';
+  const meeting = useMeeting(meetingId, shouldPollLive ? 5000 : undefined);
+  if (meeting.data?.status !== pollStatus && meeting.data?.status !== undefined) {
+    setPollStatus(meeting.data.status);
+  }
+  const consent = useConsent(meetingId, shouldPollLive ? 5000 : undefined);
+  const tracks = useTracks(meetingId, shouldPollLive ? 5000 : undefined);
   const { data: me } = useMe();
   const m = useLobbyMutations(meetingId);
 
@@ -172,10 +182,10 @@ export default function Lobby() {
   // 위에서 이미 구했습니다 — 같은 판단을 두 번 부르지 않습니다.
   const phase = roomPhase;
   // 「다시 처리할 수 있는가」는 **서버가** 정합니다 (결함 231).
-  const progress = useMeetingProgress(meetingId);
+  const progress = useMeetingProgress(meetingId, shouldPollProgress ? 3000 : undefined);
   const reprocess = useReprocess(meetingId);
   const discard = useDiscardMeeting(meetingId);
-  const minutes = useMakeMinutes(meetingId);
+  const minutes = useMakeMinutes(meetingId, meeting.data?.project_id);
   const navigate = useNavigate();
   const canGoRecord = phase.canStart && startConditions.every((c) => c.met);
 
@@ -364,6 +374,23 @@ export default function Lobby() {
                     aria-describedby="meeting-title-problem"
                     value={titleDraft}
                     onChange={(e) => setTitleDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (m.rename.isPending || titleProblem !== null) return;
+                        m.rename.mutate(titleDraft.trim(), {
+                          onSuccess: () => {
+                            setRenaming(false);
+                            requestAnimationFrame(() => renameBtn.current?.focus());
+                          },
+                        });
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setRenaming(false);
+                        requestAnimationFrame(() => renameBtn.current?.focus());
+                      }
+                    }}
                   />
                   <button
                     type="button"
@@ -435,6 +462,26 @@ export default function Lobby() {
                 {phase.note}
               </p>
             )}
+            {(meeting.data?.status === 'queued' || meeting.data?.status === 'processing') &&
+              progress.data && (
+                <div className="notice" role="status" style={{ marginBottom: 'var(--sp-4)' }}>
+                  <p style={{ margin: '0 0 6px' }}>
+                    {progress.data.message || '회의를 처리하고 있습니다…'}
+                    {progress.data.percent !== null && (
+                      <strong className="num" style={{ marginLeft: '6px' }}>
+                        {Math.round(progress.data.percent)}%
+                      </strong>
+                    )}
+                  </p>
+                  {progress.data.percent !== null && (
+                    <progress
+                      max={100}
+                      value={Math.max(0, Math.min(100, progress.data.percent))}
+                      style={{ width: '100%', height: '6px' }}
+                    />
+                  )}
+                </div>
+              )}
             {/* ⛔ **여기가 막다른 길이었습니다** (결함 231).
                 화면은 「처리에 실패했습니다. 아래 트랙이 온전한지
                 확인하세요」 라고 시켜 놓고, 확인한 사람에게 **누를 것을
@@ -587,61 +634,52 @@ export default function Lobby() {
                   ⚠️ **만들고 나면 볼 자리로 데려갑니다.** SPA 보고서 화면이
                   생겼으므로 `/project/:id/reports?report=...` 로 이동합니다.
                   안 데려가면 만들어 놓고 어디 있는지 안 알려 주는 실패 ③ 입니다. */}
-              <p className="phase-act">
-                <button
-                  type="button"
-                  className="btn btn--secondary"
-                  disabled={minutes.isPending}
-                  onClick={() => {
-                    minutes.mutate(undefined, {
-                      onSuccess: () => {
-                        const project = meeting.data?.project_id;
-                        if (project !== undefined) {
-                          navigate(appSecondaryHref('reports', project));
-                        }
-                      },
-                    });
-                  }}
-                >
-                  {minutes.isPending ? '회의록을 만드는 중…' : '회의록 만들기'}
-                </button>
-                <Problem>
-                  {minutes.isError
-                    ? describeActionFailure(
-                        '회의록 만들기',
-                        minutes.error instanceof ApiError ? minutes.error.status : null,
-                        /* 400 은 「아직 처리가 안 끝났습니다」 같은 서버 문장
-                           입니다 — 일반론보다 언제나 낫습니다(결함 300). */
-                        minutes.error instanceof ApiError ? minutes.error.detail : null,
-                      )
-                    : null}
-                </Problem>
-              </p>
-              {/* ⭐ **만드는 단추를 봤으면 무르는 단추를 같이** (결함 320).
-                  「회의 열기」는 누른 만큼 회의를 만드는데 무르는 길이
-                  서버에도(405) 화면에도(0개) 없었습니다.
-
-                  ⚠️ 레거시에만 달면 결함 231 과 **같은 모양**입니다 — 그때는
-                  반대 방향이었고, 이 파일 위쪽에 그 주석이 있습니다.
-                  판단은 `@lib` 한 곳(`discardAffordance`): 녹음이 하나라도
-                  담겼거나 처리에 들어갔으면 이 단추는 아예 안 그립니다. */}
+              {(() => {
+                const st = meeting.data?.status;
+                const canMakeMinutes = st === 'needs_review' || st === 'confirmed';
+                if (!canMakeMinutes) return null;
+                return (
+                  <p className="phase-act">
+                    <button
+                      type="button"
+                      className="btn btn--secondary"
+                      disabled={minutes.isPending}
+                      onClick={() => {
+                        minutes.mutate(undefined, {
+                          onSuccess: (created) => {
+                            const project = meeting.data?.project_id;
+                            if (project !== undefined) {
+                              navigate(`${appSecondaryHref('reports', project)}?report=${created.id}`);
+                            }
+                          },
+                        });
+                      }}
+                    >
+                      {minutes.isPending ? '회의록을 만드는 중…' : '회의록 만들기'}
+                    </button>
+                    <Problem>
+                      {minutes.isError
+                        ? describeActionFailure(
+                            '회의록 만들기',
+                            minutes.error instanceof ApiError ? minutes.error.status : null,
+                            minutes.error instanceof ApiError ? minutes.error.detail : null,
+                          )
+                        : null}
+                    </Problem>
+                  </p>
+                );
+              })()}
               {discardAffordance(meeting.data?.status ?? '', trackList?.length ?? 0).can && (
                 <p className="phase-act">
                   <button
                     type="button"
-                    /* ⛔ 되돌릴 수 없는 것을 **바로 위 「회의록 만들기」와
-                       같은 모양**으로 뒀더니 색까지 똑같았습니다(결함 320).
-                       `btn--danger-quiet` 가 이미 있었는데 안 썼습니다. */
                     className="btn btn--danger-quiet"
                     disabled={discard.isPending}
                     onClick={() => {
-                      // ⚠️ 되돌릴 수 없습니다 — 묻고 나서 합니다. 문구는
-                      //    `@lib` 한 곳에 있습니다(레거시와 같은 말).
                       if (!window.confirm(DISCARD_CONFIRM)) return;
+                      const project = meeting.data?.project_id;
                       discard.mutate(undefined, {
-                        /* ⚠️ 무른 뒤에는 이 회의가 없으므로 **머무를 수
-                           없습니다** — 안 데려가면 화면이 404 를 그립니다. */
-                        onSuccess: () => navigate('/'),
+                        onSuccess: () => navigate(project !== undefined ? `/?project=${project}` : '/'),
                       });
                     }}
                   >

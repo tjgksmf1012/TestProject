@@ -197,6 +197,7 @@ function ProfileSection({ save }: { save: ReturnType<typeof useSettingsMutations
       return;
     }
     setPhotoError(null);
+    const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
       const canvas = document.createElement('canvas');
@@ -205,9 +206,13 @@ function ProfileSection({ save }: { save: ReturnType<typeof useSettingsMutations
       const { sx, sy, size } = coverCrop(img.width, img.height);
       canvas.getContext('2d')?.drawImage(img, sx, sy, size, size, 0, 0, AVATAR_SIDE, AVATAR_SIDE);
       setAvatar(canvas.toDataURL('image/png'));
-      URL.revokeObjectURL(img.src);
+      URL.revokeObjectURL(url);
     };
-    img.src = URL.createObjectURL(file);
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      setPhotoError('이미지 파일을 읽지 못했습니다. PNG·JPEG·WebP 사진으로 다시 시도해 주세요.');
+    };
+    img.src = url;
   };
 
   return (
@@ -223,7 +228,14 @@ function ProfileSection({ save }: { save: ReturnType<typeof useSettingsMutations
         <div style={{ flex: 1 }}>
           <label className="field">
             <span className="field__label">사진 — {PHOTO_NOTE}</span>
-            <input type="file" accept="image/*" onChange={(e) => onFile(e.target.files?.[0])} />
+            <input
+              type="file"
+              accept="image/*"
+              onChange={(e) => {
+                onFile(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
           </label>
           {/* ⛔ **올린 사진을 지울 자리가 없었습니다** (결함 265). 서버는
               길을 만들어 뒀고(`clean_avatar("")` → `None`) 레거시 화면에는
@@ -385,6 +397,7 @@ function MembersSection({
   removeMember: ReturnType<typeof useSettingsMutations>['removeMember'];
 }) {
   const navigate = useNavigate();
+  const [memberNote, setMemberNote] = useState<string | null>(null);
   // ⭐ 이름순 고정 — 점수 관련 정보는 여기 없습니다.
   const ordered = [...members].sort(
     (a, b) => a.name.localeCompare(b.name, 'ko') || a.user_id - b.user_id,
@@ -396,11 +409,17 @@ function MembersSection({
   return (
     <div className="sec">
       <h2 className="sec__title">팀원 {members.length}명</h2>
+      {memberNote !== null && (
+        <p className="status-ok" role="status" style={{ marginBottom: 'var(--sp-3)' }}>
+          {memberNote}
+        </p>
+      )}
       {ordered.map((member) => {
         const isMe = member.user_id === myUserId;
         // 고를 것이 하나도 없으면 안 그립니다 (결함 362) — 판단은 `@lib`.
         const canGive = roleChoicesFor(myRole, member.project_role, { isMe });
         const mayRemove = canRemove(myRole, member.project_role, { isMe });
+        const memberLabel = labelInList(member, ordered);
         return (
           <div className="member-row" key={member.user_id}>
             {member.avatar !== null ? (
@@ -412,7 +431,7 @@ function MembersSection({
               <div className="member-row__name">
                 {/* ⭐ 같은 이름이 둘이면 손잡이를 붙입니다 (결함 345) —
                     이 줄 오른쪽 끝이 「내보내기」입니다. */}
-                {labelInList(member, ordered)}
+                {memberLabel}
                 {/* 등급은 **글자**입니다. 색이나 길이로 줄 세우지 않습니다. */}
                 <span className="member-row__rank">{roleLabel(member.project_role)}</span>
               </div>
@@ -429,14 +448,22 @@ function MembersSection({
             )}
             {canGive.length > 0 && (
               <div className="member-row__act" style={{ minWidth: '132px' }}>
-                <span className="vh">{labelInList(member, ordered)} 등급</span>
+                <span className="vh">{memberLabel} 등급</span>
                 <DiscordSelect
                   compact
-                  ariaLabel={`${labelInList(member, ordered)} 등급`}
+                  disabled={changeRole.isPending}
+                  ariaLabel={`${memberLabel} 등급`}
                   value={member.project_role}
-                  onChange={(val) =>
-                    changeRole.mutate({ userId: member.user_id, role: val })
-                  }
+                  onChange={(val) => {
+                    setMemberNote(null);
+                    changeRole.mutate(
+                      { userId: member.user_id, role: val },
+                      {
+                        onSuccess: () =>
+                          setMemberNote(`${memberLabel} 님의 등급을 ${roleLabel(val)}(으)로 바꿨습니다.`),
+                      },
+                    );
+                  }}
                   options={[
                     ...(!canGive.includes(member.project_role as (typeof canGive)[number])
                       ? [{ value: member.project_role, label: roleLabel(member.project_role) }]
@@ -456,8 +483,11 @@ function MembersSection({
                 className="btn btn--danger-quiet btn--sm"
                 disabled={removeMember.isPending}
                 onClick={() => {
-                  if (window.confirm(`${labelInList(member, ordered)} 님을 이 프로젝트에서 내보냅니다. 그 사람이 한 일(업무·발화·기여 기록)은 그대로 남습니다.`)) {
-                    removeMember.mutate(member.user_id);
+                  if (window.confirm(`${memberLabel} 님을 이 프로젝트에서 내보냅니다. 그 사람이 한 일(업무·발화·기여 기록)은 그대로 남습니다.`)) {
+                    setMemberNote(null);
+                    removeMember.mutate(member.user_id, {
+                      onSuccess: () => setMemberNote(`${memberLabel} 님을 프로젝트에서 내보냈습니다.`),
+                    });
                   }
                 }}
               >
@@ -472,10 +502,17 @@ function MembersSection({
                 onClick={() => {
                   if (
                     window.confirm(
-                      `${labelInList(member, ordered)} 님에게 소유자 권한을 부여합니다. 공동 소유자가 되면 기존 소유자도 프로젝트를 나가거나 등급을 조정할 수 있습니다. 계속할까요?`,
+                      `${memberLabel} 님에게 소유자 권한을 부여합니다. 공동 소유자가 되면 기존 소유자도 프로젝트를 나가거나 등급을 조정할 수 있습니다. 계속할까요?`,
                     )
                   ) {
-                    changeRole.mutate({ userId: member.user_id, role: 'owner' });
+                    setMemberNote(null);
+                    changeRole.mutate(
+                      { userId: member.user_id, role: 'owner' },
+                      {
+                        onSuccess: () =>
+                          setMemberNote(`${memberLabel} 님에게 소유자 권한을 부여했습니다.`),
+                      },
+                    );
                   }
                 }}
               >
@@ -573,6 +610,7 @@ function GeneralSection({
   const [copyNote, setCopyNote] = useState<string | null>(null);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteNote, setInviteNote] = useState<string | null>(null);
+  const [inviteFailNote, setInviteFailNote] = useState<string | null>(null);
   const emailInvitePerm = manageBlockedBecause(myRole, '이메일 초대 보내기');
   const emailProblem = inviteEmail !== '' ? inviteEmailProblem(inviteEmail) : null;
   const emailInviteBlocked = whyCannotSave({
@@ -766,8 +804,10 @@ function GeneralSection({
       <Disclosure summary="코드를 새로 만들면 어떻게 되나요">
         <p>이전 코드는 그 즉시 무효가 됩니다. 이미 들어온 팀원은 그대로 남습니다.</p>
       </Disclosure>
-      <label className="field" style={{ marginTop: 'var(--sp-5)' }}>
-        <span className="field__label">이메일로 초대 보내기 (SMTP 설정 시)</span>
+      <div className="field" style={{ marginTop: 'var(--sp-5)' }}>
+        <label className="field__label" htmlFor="invite-email-input">
+          이메일로 초대 보내기 (SMTP 설정 시)
+        </label>
         <div className="sec__row">
           <input
             className="input"
@@ -778,6 +818,7 @@ function GeneralSection({
             onChange={(e) => {
               setInviteEmail(e.target.value);
               setInviteNote(null);
+              setInviteFailNote(null);
             }}
           />
           <button
@@ -791,11 +832,17 @@ function GeneralSection({
                 document.getElementById('invite-email-input')?.focus();
                 return;
               }
+              setInviteNote(null);
+              setInviteFailNote(null);
               sendInvite.mutate(inviteEmail.trim(), {
                 onSuccess: (res) => {
                   if (res.sent) {
                     setInviteEmail('');
+                    setInviteFailNote(null);
                     setInviteNote(res.message);
+                  } else {
+                    setInviteNote(null);
+                    setInviteFailNote(res.message || '초대 메일을 보내지 못했습니다');
                   }
                 },
               });
@@ -804,12 +851,14 @@ function GeneralSection({
             {sendInvite.isPending ? '보내는 중…' : '초대 메일 보내기'}
           </button>
         </div>
-      </label>
+      </div>
       <Problem id="invite-email-blocked" tone="incomplete">
-        {emailInvitePerm ?? emailProblem}
+        {emailInviteBlocked}
       </Problem>
       {inviteNote !== null && <p className="status-ok" role="status">{inviteNote}</p>}
-      <Problem>{sendInvite.isError ? mutationError(sendInvite.error) : null}</Problem>
+      <Problem>
+        {sendInvite.isError ? mutationError(sendInvite.error) : inviteFailNote}
+      </Problem>
       <Problem id="copy-blocked" tone="incomplete">{copyBlocked}</Problem>
       <Problem>{copyNote}</Problem>
       <Problem id="rotate-blocked" tone="incomplete">{rotateBlocked}</Problem>
@@ -904,7 +953,9 @@ function DangerSection({ revoke }: { revoke: ReturnType<typeof useSettingsMutati
 export default function Settings() {
   const params = useParams();
   const navigate = useNavigate();
-  const projectId = Number(params['projectId']);
+  const rawProjectId = Number(params['projectId']);
+  const projectId =
+    Number.isInteger(rawProjectId) && rawProjectId > 0 ? rawProjectId : undefined;
   const section = params['section'] ?? 'role';
   const project = useProject(projectId);
   const membersQuery = useMembers(projectId);
@@ -913,77 +964,48 @@ export default function Settings() {
 
   const members = useMemo(() => membersQuery.data ?? [], [membersQuery.data]);
   const mine = members.find((member) => member.user_id === me?.user_id);
-  /**
-   * 내 권한 — **모르는 것과 없는 것을 가릅니다** (결함 254).
-   *
-   * `undefined` 는 「아직 모름」, `null` 은 「명단에 확실히 없음」입니다.
-   * 예전에는 둘 다 `undefined` 라, 명단이 오기 전 몇 초 동안 **소유자에게**
-   * 「팀의 관리자에게 요청하세요」라고 말했습니다. 재현했습니다 —
-   * `/members` 를 4초 늦추고 여니 그 문장이 떠 있었고, 명단이 오자
-   * 사라졌습니다. 잠그는 것은 그대로입니다(모르면 잠급니다). 고친 것은
-   * **말**입니다.
-   */
   const myRole = membersQuery.isSuccess ? (mine?.project_role ?? null) : undefined;
 
-  /**
-   * ⚠️ **못 불러온 것을 「0명」 이라고 단언하지 않습니다.**
-   *
-   * 서버가 404 를 준 프로젝트에서도 이 화면은 멀쩡한 설정 화면을 그리고
-   * **「팀원 0명」** 이라고 말했습니다. 없는 프로젝트와 빈 팀을 사람이
-   * 구별할 수 없었고, 위의 `?? []` 가 그 둘을 같은 값으로 만들고
-   * 있었습니다(불변식 셋째 — 측정 불가 ≠ 0점).
-   */
   const loadError = project.error ?? membersQuery.error;
   const cannotLoad =
-    loadError == null
-      ? null
-      : describeLoadFailure(
-          '프로젝트',
-          loadError instanceof ApiError ? loadError.status : null,
-        );
+    projectId === undefined
+      ? describeLoadFailure('프로젝트', 404)
+      : loadError == null
+        ? null
+        : describeLoadFailure(
+            '프로젝트',
+            loadError instanceof ApiError ? loadError.status : null,
+          );
+  const isLoading =
+    projectId !== undefined &&
+    cannotLoad === null &&
+    (project.isPending || membersQuery.isPending);
 
   const groups = [...new Set(SECTIONS.map((s) => s.group))];
 
   return (
     <AppShell
       title={project.data?.title ?? '설정'}
-      docTitle={`설정 · ${project.data?.title ?? ''}`}
+      docTitle={project.data?.title ? `설정 · ${project.data.title}` : '설정'}
+      projectId={projectId}
       actions={
-        /* ⚠️ 여기서는 **secondary** 입니다 (v2 F9). 설정 화면에 온 사람이
-           하려는 일은 `저장`·`연결` 이고, 전역 단축 버튼이 그보다 크게
-           보이면 눈이 먼저 엉뚱한 데로 갑니다. 홈에서는 이 버튼이
-           primary 입니다 — 거기서는 그게 하려는 일이니까요. */
-        <button
-          type="button"
-          className="btn btn--secondary"
-          disabled={m.openMeeting.isPending}
-          onClick={() =>
-            m.openMeeting.mutate(undefined, {
-              onSuccess: (meeting) => navigate(`/meeting/${meeting.meeting_id}/lobby`),
-            })
-          }
-        >
-          회의 열기
-        </button>
+        projectId !== undefined ? (
+          <button
+            type="button"
+            className="btn btn--secondary"
+            disabled={m.openMeeting.isPending}
+            onClick={() =>
+              m.openMeeting.mutate(undefined, {
+                onSuccess: (meeting) => navigate(`/meeting/${meeting.meeting_id}/lobby`),
+              })
+            }
+          >
+            회의 열기
+          </button>
+        ) : undefined
       }
     >
       <div className="tabbed">
-        {/* ⚠️ **내비가 두 겹이었습니다** (v2 F11) — 앱 레일 72px + 설정
-            사이드바 200px. 설정은 화면 하나인데 세로 기둥 둘을 세우고
-            내용 영역을 272px 깎아 먹었습니다. 상단 탭으로 내리면 그 200px
-            이 내용으로 돌아옵니다.
-
-            묶음 이름(`내 설정`·`프로젝트`)은 **탭 사이 구분선**이 됩니다 —
-            탭 줄에 머리말을 넣으면 누를 수 없는 글자가 탭처럼 보입니다.
-
-            ⚠️ 예전에는 「대신 `title` 로 남겨 **낭독기와 마우스에는**
-            전해집니다」라고 적혀 있었는데 **낭독기 쪽이 거짓**이었습니다
-            (결함 412). 링크에 글자가 있으면 접근 이름은 그 글자에서
-            나오고 `title` 은 안 쓰입니다 — 재 보니 접근 이름이 여섯 다
-            눈에 보이는 글자 그대로였고, 「내 설정」은 화면 본문에 **0회**
-            였습니다. 구분선도 `aria-hidden` 이라 낭독기는 묶음이 있다는
-            것조차 몰랐습니다. 이름은 **묶음 자신**에 답니다 — 이 저장소가
-            `activity.tsx` 의 거르개에서 이미 쓰는 방법입니다. */}
         <nav className="tabs" aria-label="설정 구역">
           {groups.map((group, gi) => (
             <span className="tabs__group" key={group} role="group" aria-label={group}>
@@ -991,7 +1013,7 @@ export default function Settings() {
               {SECTIONS.filter((s) => s.group === group).map((s) => (
                 <NavLink
                   key={s.key}
-                  to={`/project/${projectId}/settings/${s.key}`}
+                  to={projectId !== undefined ? `/project/${projectId}/settings/${s.key}` : '/'}
                   className="tabs__item"
                   title={`${group} · ${s.label}`}
                   aria-current={section === s.key ? 'page' : undefined}
@@ -1001,10 +1023,8 @@ export default function Settings() {
               ))}
             </span>
           ))}
-          {/* 위험 구역은 **오른쪽 끝**에 따로 떨어뜨립니다 — 손이 미끄러져
-              눌리는 자리에 두면 안 됩니다. */}
           <NavLink
-            to={`/project/${projectId}/settings/danger`}
+            to={projectId !== undefined ? `/project/${projectId}/settings/danger` : '/'}
             className="tabs__item tabs__item--danger"
             aria-current={section === 'danger' ? 'page' : undefined}
           >
@@ -1013,13 +1033,39 @@ export default function Settings() {
         </nav>
         <section className="pane">
           <div className="pane__body">
-            {/* 못 불러왔으면 **여기서 멈춥니다.** 아래를 그리면 빈 값들이
-                사실처럼 보입니다. */}
-            {cannotLoad !== null && <Problem>{cannotLoad}</Problem>}
-            {cannotLoad === null && section === 'role' && <RoleSection mine={mine} save={m.saveRole} />}
-            {cannotLoad === null && section === 'profile' && <ProfileSection save={m.saveProfile} />}
-            {cannotLoad === null && section === 'members' && (
+            {cannotLoad !== null && (
+              <div className="sec">
+                <Problem>{cannotLoad}</Problem>
+                {projectId !== undefined && (
+                  <div className="tf-row-actions" style={{ marginTop: 'var(--sp-3)' }}>
+                    <button
+                      type="button"
+                      className="btn btn--secondary btn--sm"
+                      onClick={() => {
+                        void project.refetch();
+                        void membersQuery.refetch();
+                      }}
+                    >
+                      다시 시도
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            {isLoading && (
+              <div className="tf-loading-card" role="status">
+                프로젝트 설정을 불러오는 중입니다…
+              </div>
+            )}
+            {cannotLoad === null && !isLoading && section === 'role' && (
+              <RoleSection key={projectId} mine={mine} save={m.saveRole} />
+            )}
+            {cannotLoad === null && !isLoading && section === 'profile' && (
+              <ProfileSection key={projectId} save={m.saveProfile} />
+            )}
+            {cannotLoad === null && !isLoading && section === 'members' && (
               <MembersSection
+                key={projectId}
                 members={members}
                 myRole={myRole}
                 myUserId={me?.user_id}
@@ -1028,8 +1074,9 @@ export default function Settings() {
                 removeMember={m.removeMember}
               />
             )}
-            {cannotLoad === null && section === 'general' && project.data && (
+            {cannotLoad === null && !isLoading && section === 'general' && project.data && (
               <GeneralSection
+                key={projectId}
                 myRole={myRole}
                 title={project.data.title}
                 inviteCode={project.data.invite_code}
@@ -1041,12 +1088,10 @@ export default function Settings() {
                 sendInvite={m.sendEmailInvite}
               />
             )}
-            {cannotLoad === null && section === 'danger' && <DangerSection revoke={m.revokeMyData} />}
-            {/* ⛔ **없는 구역 주소가 백지였습니다** (결함 266). 탭 줄만
-                나오고 본문이 통째로 비어, 고장인지 잘못 온 것인지 알 수
-                없었습니다. 아는 구역 목록은 **여기 한 벌**(`SECTIONS`)만
-                있고 판단은 `@lib` 이 합니다. */}
-            {cannotLoad === null && (
+            {cannotLoad === null && !isLoading && section === 'danger' && (
+              <DangerSection key={projectId} revoke={m.revokeMyData} />
+            )}
+            {cannotLoad === null && !isLoading && (
               <Problem tone="incomplete">
                 {unknownSectionNote(section, KNOWN_SECTIONS)}
               </Problem>

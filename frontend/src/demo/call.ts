@@ -367,7 +367,13 @@ function openSocket(): void {
 // 버튼
 // ══════════════════════════════════════════════════════════════
 
+const isEmbedded = params.get('embedded') === '1' && window.parent !== window;
+
 $('record').addEventListener('click', () => {
+  if (isEmbedded) {
+    window.parent.postMessage({ type: 'teamflow-call-action', action: 'open-record' }, location.origin);
+    return;
+  }
   window.open(`/?meeting=${meetingId}`, '_blank');
 });
 
@@ -391,6 +397,13 @@ $('leave').addEventListener('click', () => {
   for (const ctx of peerMeters.values()) void ctx.close().catch(() => undefined);
   peerMeters.clear();
   for (const track of localStream?.getAudioTracks() ?? []) track.stop();
+  if (isEmbedded) {
+    window.parent.postMessage(
+      { type: 'teamflow-call-action', action: 'leave', meetingId },
+      location.origin,
+    );
+    return;
+  }
   location.href = `/app/meeting/${meetingId}/lobby`;
 });
 

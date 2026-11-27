@@ -43,9 +43,11 @@ import {
   attentionAbout,
   attentionReasons,
   decisionPressed,
+  describeBlocker,
   buildReviewPayload,
   effectiveAssignee,
   effectiveDeadline,
+  effectiveTitle,
   describeSubmitResult,
   emptyDraft,
   laneCounts,
@@ -94,35 +96,61 @@ import { ApiError } from '../api/client.ts';
  */
 function useDraftMap(meetingId: number, liveIds: readonly number[]) {
   const [drafts, setDrafts] = useState<ReadonlyMap<number, Draft>>(new Map());
-  // 되살리기는 **후보 목록이 온 뒤에** 한 번만. 그 전에는 무엇이 아직
-  // 살아 있는 후보인지 알 수 없어 거를 수가 없습니다.
-  const restored = useRef(false);
+  // 되살리기는 **후보 목록이 온 뒤에** 한 번만. 회의가 바뀌면 초기화합니다.
+  const restoredForRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (restored.current || liveIds.length === 0) return;
-    restored.current = true;
+    setDrafts(new Map());
+    restoredForRef.current = null;
+  }, [meetingId]);
+
+  useEffect(() => {
+    if (restoredForRef.current === meetingId || liveIds.length === 0) return;
+    restoredForRef.current = meetingId;
     const saved = parseDrafts(sessionStorage.getItem(draftStorageKey(meetingId)), liveIds);
     if (saved.size > 0) setDrafts(saved);
   }, [meetingId, liveIds]);
+
+  const persist = (next: ReadonlyMap<number, Draft>) => {
+    try {
+      if (next.size === 0) {
+        sessionStorage.removeItem(draftStorageKey(meetingId));
+      } else {
+        sessionStorage.setItem(draftStorageKey(meetingId), serializeDrafts(next));
+      }
+    } catch {
+      // 저장이 안 되는 브라우저(사생활 모드 등)에서도 검토는 되어야 합니다.
+    }
+  };
 
   const update = (id: number, patch: Partial<Draft>) => {
     setDrafts((prev) => {
       const next = new Map(prev);
       next.set(id, { ...(prev.get(id) ?? emptyDraft()), ...patch });
-      // ⚠️ **바꿀 때마다 씁니다.** "나갈 때 저장" 은 브라우저가 탭을
-      //    죽이면 안 돌고, 그때가 바로 잃으면 안 되는 순간입니다.
       try {
         sessionStorage.setItem(draftStorageKey(meetingId), serializeDrafts(next));
       } catch {
-        // 저장이 안 되는 브라우저(사생활 모드 등)에서도 검토는 되어야
-        // 합니다. 못 남기는 것이 못 쓰는 것보다 낫습니다.
+        // 저장이 안 되는 브라우저(사생활 모드 등)에서도 검토는 되어야 합니다.
       }
+      return next;
+    });
+  };
+
+  /** 일부 실패 시 실패한 후보 초안만 남깁니다. */
+  const keepOnly = (keepIds: ReadonlySet<number>) => {
+    setDrafts((prev) => {
+      const next = new Map<number, Draft>();
+      for (const [id, d] of prev) {
+        if (keepIds.has(id)) next.set(id, d);
+      }
+      persist(next);
       return next;
     });
   };
 
   /** 확정에 성공했으면 초안은 이미 뜻이 없습니다. */
   const clear = () => {
+    setDrafts(new Map());
     try {
       sessionStorage.removeItem(draftStorageKey(meetingId));
     } catch {
@@ -130,7 +158,7 @@ function useDraftMap(meetingId: number, liveIds: readonly number[]) {
     }
   };
 
-  return { drafts, update, clear };
+  return { drafts, update, clear, keepOnly };
 }
 
 /**
@@ -202,9 +230,10 @@ export default function Review() {
       ? null
       : describeLoadFailure('회의', loadError instanceof ApiError ? loadError.status : null);
 
-  const { drafts, update, clear: clearDrafts } = useDraftMap(meetingId, liveIds);
+  const { drafts, update, clear: clearDrafts, keepOnly: keepFailedDrafts } = useDraftMap(meetingId, liveIds);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [submitNote, setSubmitNote] = useState<string | null>(null);
+  const [submitFailures, setSubmitFailures] = useState<string[]>([]);
   const rowRefs = useRef(new Map<number, HTMLDivElement>());
   const listRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -219,6 +248,22 @@ export default function Review() {
     endSec: number;
   } | null>(null);
   const [mobileTab, setMobileTab] = useState<'candidates' | 'transcript' | 'evidence'>('candidates');
+
+  useEffect(() => {
+    setSelectedId(null);
+    setSubmitNote(null);
+    setSubmitFailures([]);
+    setEditingSpeakerUtteranceId(null);
+    setCandidateUtteranceId(null);
+    setCandNote(null);
+    setCandError(null);
+    setReassignError(null);
+    setPlayingId(null);
+    setAudioPaused(false);
+    setAudioProgress(null);
+    setAudioError(null);
+    if (audioRef.current) audioRef.current.pause();
+  }, [meetingId]);
   const members = membersQuery.data ?? [];
   const context: ReviewContext = useMemo(
     () => ({ memberIds: members.map((m) => m.user_id), today: todayInTeamCalendar() }),
@@ -265,8 +310,16 @@ export default function Review() {
   };
 
   // 키보드 순회 — J/K(또는 화살표)로 다음/이전, Enter 등록, Esc 해제.
+  // ⚠️ 입력칸 안에서 타이핑할 때 `j`/`k`/화살표가 후보 이동으로 가로채지면 안 됩니다.
   const onListKeyDown = (e: React.KeyboardEvent) => {
     if (candidates.length === 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target !== null) {
+      const tag = target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+        return;
+      }
+    }
     const idx = candidates.findIndex((c) => c.id === selectedId);
     if (e.key === 'j' || e.key === 'ArrowDown') {
       e.preventDefault();
@@ -277,8 +330,7 @@ export default function Review() {
     } else if (e.key === 'Escape') {
       select(null);
     } else if (e.key === 'Enter' && selected) {
-      const tag = (e.target as HTMLElement).tagName;
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'BUTTON') return;
+      if (target?.tagName === 'BUTTON') return;
       e.preventDefault();
       const draft = drafts.get(selected.id) ?? emptyDraft();
       if (approvalBlockers(selected, draft, context).length === 0) {
@@ -311,9 +363,10 @@ export default function Review() {
       setAudioPaused(false);
       return;
     }
-    audio.src = trackAudioUrl('', meetingId, clip.trackId);
-    audio.playbackRate = playbackRate;
-    audio.currentTime = clip.startSec;
+    const targetUrl = trackAudioUrl('', meetingId, clip.trackId);
+    const absoluteTarget = new URL(targetUrl, window.location.origin).href;
+    const sameSrc = audio.src === absoluteTarget && audio.readyState >= 1;
+
     setAudioPaused(false);
     setAudioProgress({ id: utteranceId, currentSec: clip.startSec, startSec: clip.startSec, endSec: clip.endSec });
     audio.ontimeupdate = () => {
@@ -333,7 +386,25 @@ export default function Review() {
       setPlayingId(null);
       setAudioPaused(false);
     };
-    void audio.play().catch(handlePlayError);
+    const seekAndPlay = () => {
+      audio.playbackRate = playbackRate;
+      try {
+        audio.currentTime = clip.startSec;
+      } catch {
+        // 일부 스트림은 seekable 메타데이터가 늦게 도착합니다.
+      }
+      void audio.play().catch(handlePlayError);
+    };
+    if (sameSrc) {
+      seekAndPlay();
+    } else {
+      audio.onloadedmetadata = () => {
+        audio.onloadedmetadata = null;
+        seekAndPlay();
+      };
+      audio.src = targetUrl;
+      audio.load();
+    }
     setPlayingId(utteranceId);
   };
 
@@ -392,11 +463,8 @@ export default function Review() {
   const onSubmit = () => {
     try {
       const payload = buildReviewPayload(candidates, drafts, context);
+      setSubmitFailures([]);
       submit.mutate(payload, {
-        /* ⚠️ **`onError` 가 없었습니다** (결함 218). 서버가 500 을 줘도
-           화면 글자가 **한 글자도 안 바뀌었고** 버튼은 다시 눌리는 상태로
-           돌아갔습니다 — 사람은 확정된 줄 알고 떠납니다. 감싼 `try/catch`
-           는 payload 를 만드는 동안만 봅니다. 비동기 실패는 그 밖입니다. */
         onError: (error) => {
           setSubmitNote(
             describeActionFailure(
@@ -407,9 +475,7 @@ export default function Review() {
           );
         },
         onSuccess: (result) => {
-          /* ⛔ **서버가 준 답을 읽습니다** (결함 233). `approved_count: 0` 은
-             「전부 거절함」일 수도 「이미 남이 처리함」일 수도 있는데,
-             가르는 것은 **내가 몇 건을 승인 표시했는가** 뿐입니다. */
+          const failureEntries = Object.entries(result.failures ?? {});
           setSubmitNote(
             describeSubmitResult(
               result.approved_count,
@@ -417,9 +483,22 @@ export default function Review() {
               payload.items.filter((i) => i.approve).length,
             ),
           );
+          if (failureEntries.length > 0) {
+            const failedIds = new Set<number>();
+            const lines: string[] = [];
+            for (const [cidStr, codes] of failureEntries) {
+              const cid = Number(cidStr);
+              if (Number.isFinite(cid)) failedIds.add(cid);
+              const cand = candidates.find((c) => c.id === cid);
+              const label = cand ? cand.title : `후보 #${cidStr}`;
+              const reasons = (codes ?? []).map((code) => describeBlocker(code)).join(', ');
+              lines.push(`${label}: ${reasons}`);
+            }
+            setSubmitFailures(lines);
+            keepFailedDrafts(failedIds);
+            return;
+          }
           setSelectedId(null);
-          // 확정했으면 초안은 뜻이 없습니다 — 남겨 두면 다음에 이 회의를
-          // 열었을 때 이미 처리된 결정이 되살아난 것처럼 보입니다.
           clearDrafts();
         },
       });
@@ -485,7 +564,7 @@ export default function Review() {
               if (submit.isPending) return;
               if (submitBlockedReason !== null) {
                 const first = candidates.find(
-                  (c) => (drafts.get(c.id)?.decision ?? null) === null,
+                  (c) => (drafts.get(c.id)?.decision ?? 'pending') === 'pending',
                 );
                 if (first !== undefined) {
                   setSelectedId(first.id);
@@ -881,11 +960,12 @@ export default function Review() {
                           <Picker
                             ariaLabel="화자 선택"
                             emptyLabel="화자 미확정"
-                            value={
-                              members.find((m) => m.name === row.view.speaker)?.user_id !== undefined
-                                ? String(members.find((m) => m.name === row.view.speaker)?.user_id)
-                                : null
-                            }
+                            value={(() => {
+                              const rawUtt = timeline.data?.utterances.find((u) => u.id === row.view.id);
+                              if (rawUtt?.speaker_id != null) return String(rawUtt.speaker_id);
+                              const byName = members.find((m) => m.name === row.view.speaker);
+                              return byName !== undefined ? String(byName.user_id) : null;
+                            })()}
                             options={members.map((m) => ({
                               value: String(m.user_id),
                               label: labelInList(m, members),
@@ -957,7 +1037,11 @@ export default function Review() {
                           }
                           setCandidateUtteranceId(row.view.id);
                           setCandTitle(row.view.text.slice(0, 80));
-                          const matchedMember = members.find((m) => m.name === row.view.speaker);
+                          const rawUtt = timeline.data?.utterances.find((u) => u.id === row.view.id);
+                          const matchedMember =
+                            rawUtt?.speaker_id != null
+                              ? members.find((m) => m.user_id === rawUtt.speaker_id)
+                              : members.find((m) => m.name === row.view.speaker);
                           setCandAssigneeId(
                             matchedMember !== undefined ? String(matchedMember.user_id) : null,
                           );
@@ -1109,6 +1193,11 @@ export default function Review() {
                 {submitNote}
               </p>
             )}
+            {submitFailures.length > 0 && (
+              <Problem>
+                일부 후보를 처리하지 못했습니다 — {submitFailures.join(' · ')}
+              </Problem>
+            )}
             {candidates.length === 0 && !candidatesQuery.isPending && (
               <div className="empty">
                 {phase.emptyNote}
@@ -1168,22 +1257,15 @@ export default function Review() {
                   aria-current={candidate.id === selectedId ? 'true' : undefined}
                 >
                   <div className="cand__head">
-                    <span className="cand__source">AI 초안</span>
+                    <span className="cand__source">
+                      {candidate.confidence >= 0.999 && (candidate.warnings?.length ?? 0) === 0
+                        ? '직접 추가 · 후보'
+                        : 'AI 초안'}
+                    </span>
                     {lane === 'approve' && <span className="cand__state cand__state--approve">등록 표시됨</span>}
                     {lane === 'reject' && <span className="cand__state cand__state--reject">거절 표시됨</span>}
                     <span className="cand__conf">
-                      {/* 글자는 `@lib` 에서 (결함 395). 여기 손으로 적으면
-                          레거시와 갈라집니다 — 실제로 갈라져 있었습니다. */}
                       {confidenceReading(candidate.confidence)}
-                      {/* 사유는 **지우지 않습니다** — 원문 그대로 한 번의
-                          동작으로 닿습니다. 카드마다 같은 문장을 펼쳐 두면
-                          셋이면 186자가 되고, 늘 있는 글자는 배경이 되어
-                          아무도 안 읽습니다.
-
-                          ⛔ 제목이 「확신이 낮은 이유」였습니다 (결함 253).
-                          줄들은 대개 서버 경고(담당자 미확정)이고, 확신
-                          71% 후보에도 그 제목이 붙어 있었습니다 — 저확신
-                          기준은 0.7 입니다. 제목도 `@lib` 이 답니다. */}
                       <Why
                         about={attentionAbout(candidate)}
                         lines={attentionReasons(candidate, {
@@ -1193,7 +1275,7 @@ export default function Review() {
                       />
                     </span>
                   </div>
-                  <h3 className="cand__title">{candidate.title}</h3>
+                  <h3 className="cand__title">{effectiveTitle(candidate, draft)}</h3>
                   {noEvidence ? (
                     <div className="cand__chips">
                       <span className="chip chip--unknown">⚠ 근거 없음 — 등록할 수 없습니다</span>
@@ -1336,6 +1418,17 @@ export default function Review() {
                         ariaLabel={`${candidate.title} — 마감`}
                       />
                     </label>
+                    <label className="field" style={{ gridColumn: '1 / -1' }}>
+                      <span className="field__label">검토 메모 (선택 — 거절·수정 사유)</span>
+                      <input
+                        type="text"
+                        className="input"
+                        value={draft.note ?? ''}
+                        onChange={(e) => update(candidate.id, { note: e.target.value })}
+                        placeholder="감사 로그에 남길 사유가 있으면 적어 두세요"
+                        aria-label={`${candidate.title} — 검토 메모`}
+                      />
+                    </label>
                   </div>
                   <div className="cand__actions" onClick={(e) => e.stopPropagation()}>
                     {/* ⚠️ `disabled` 가 아니라 `aria-disabled` 입니다. 비활성
@@ -1470,6 +1563,36 @@ export default function Review() {
                           {pick.isEvidence && view.speakerNote !== null && (
                             <p className="evrow__note">{view.speakerNote}</p>
                           )}
+                          <div className="tf-row-actions" style={{ marginTop: 'var(--sp-2)' }}>
+                            {hasAudio && clipByUtterance.has(view.id) && (
+                              <button
+                                type="button"
+                                className="btn btn--ghost btn--sm"
+                                onClick={() => playClip(view.id)}
+                              >
+                                {playingId === view.id && !audioPaused
+                                  ? '⏸ 일시정지'
+                                  : playingId === view.id
+                                    ? '▶ 이어 듣기'
+                                    : '▶ 듣기'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn--ghost btn--sm"
+                              onClick={() => {
+                                setMobileTab('transcript');
+                                requestAnimationFrame(() => {
+                                  rowRefs.current.get(view.id)?.scrollIntoView({
+                                    behavior: reduceMotion ? 'auto' : 'smooth',
+                                    block: 'center',
+                                  });
+                                });
+                              }}
+                            >
+                              대화록에서 보기
+                            </button>
+                          </div>
                         </div>
                       );
                     })}

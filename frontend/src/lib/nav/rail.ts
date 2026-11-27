@@ -64,7 +64,17 @@ export interface RailItem {
  * ⚠️ 홈으로 보내지 않습니다. 홈은 **모든 프로젝트**를 보여 주는 화면이라,
  * 프로젝트를 고른 직후에 가면 방금 고른 것이 어디로 갔는지 알 수 없습니다.
  */
-const STAYS: ReadonlySet<string> = new Set<ScreenId>(['kanban', 'contributions', 'project']);
+const STAYS: ReadonlySet<string> = new Set<ScreenId>([
+  'kanban',
+  'contributions',
+  'project',
+  'chat',
+  'calendar',
+  'reports',
+  'notifications',
+  'activity',
+  'search',
+]);
 
 export function railHref(screen: ScreenId, projectId: number): string {
   const target = STAYS.has(screen) ? screen : 'kanban';

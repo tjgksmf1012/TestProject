@@ -36,20 +36,10 @@ import {
   priorityTone,
   showsBadge,
 } from '@lib/kanban/priority.ts';
-import { assigneeText, toggled, type Person } from '@lib/kanban/assignees.ts';
+import { assigneeText, splitNote, toggled, type Person } from '@lib/kanban/assignees.ts';
 import { deleteTaskConfirm } from '@lib/project/roles.ts';
 import { describeActionFailure, describeLoadFailure } from '@lib/ui/load.ts';
-import { ApiError } from '../api/client.ts';
-
-/** 실패에서 상태 코드만 꺼냅니다. `null` 은 **서버에 못 닿은 것**입니다. */
-function statusOf(error: unknown): number | null {
-  return error instanceof ApiError ? error.status : null;
-}
-
-/** 서버가 사람에게 쓴 문장. 409 에서는 이것이 일반론보다 낫습니다 (결함 300). */
-function detailOf(error: unknown): string | null {
-  return error instanceof ApiError ? error.detail : null;
-}
+import { ApiError, detailOf, statusOf } from '../api/client.ts';
 import { todayInTeamCalendar } from '@lib/time/calendar.ts';
 import { withJosa } from '@lib/text/josa.ts';
 import { Problem } from '../components/Problem.tsx';
@@ -71,6 +61,7 @@ function Card({
   allTasks,
   statuses,
   people,
+  assignablePeople,
   onMove,
   onToggleAssignee,
   onPriority,
@@ -83,6 +74,7 @@ function Card({
   allTasks: readonly Task[];
   statuses: string[];
   people: Person[];
+  assignablePeople: Person[];
   onMove: (task: Task, to: string) => void;
   onToggleAssignee: (task: Task, userId: number) => void;
   onPriority: (task: Task, priority: number) => void;
@@ -95,9 +87,21 @@ function Card({
   const warnings = taskWarnings(task, today);
   const overdue = isOverdue(task, today);
   const others = nextStatuses(task, statuses);
+  const split = splitNote(task.assignee_ids);
+  const menuPeople: Array<Person & { former?: boolean }> = [
+    ...assignablePeople,
+    ...people
+      .filter(
+        (p) =>
+          task.assignee_ids.includes(p.user_id) &&
+          !assignablePeople.some((c) => c.user_id === p.user_id),
+      )
+      .map((p) => ({ ...p, former: true })),
+  ];
 
-  // 카드 포커스 후 1~4 키 — 접근성 경로. 버튼을 상시 펼치지 않는 대신입니다.
+  // 카드 포커스 후 1~4 키 — 접근성 경로. Radix 포털 메뉴·입력칸 내부의 키 입력은 가로채지 않습니다.
   const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.target !== e.currentTarget) return;
     const n = Number(e.key);
     if (!Number.isInteger(n) || n < 1 || n > statuses.length) return;
     const to = statuses[n - 1];
@@ -154,7 +158,7 @@ function Card({
                 </Menu.Item>
               ))}
               <div className="menu__sep" />
-              {people.map((person) => (
+              {menuPeople.map((person) => (
                 <Menu.Item
                   key={person.user_id}
                   className="menu__item"
@@ -162,6 +166,7 @@ function Card({
                 >
                   {task.assignee_ids.includes(person.user_id) ? '✓ ' : ''}
                   {labelInList(person, people)}
+                  {person.former ? ' (나감 · 해제)' : ''}
                 </Menu.Item>
               ))}
               <div className="menu__sep" />
@@ -201,6 +206,11 @@ function Card({
           </span>
           <span>{assigneeText(task.assignee_ids, people)}</span>
         </span>
+        {split !== null && (
+          <span className="t11 muted" title={split}>
+            공동 배분 (1/{task.assignee_ids.length})
+          </span>
+        )}
         {(task.start_date != null || task.deadline !== null) && (
           <span className="kcard__date num">
             {task.start_date != null && task.deadline !== null
@@ -303,7 +313,20 @@ function Card({
   );
 }
 
-type QuickFilter = 'all' | 'mine' | 'meeting' | 'manual' | 'overdue';
+type QuickFilter = 'all' | 'mine' | 'meeting' | 'manual' | 'overdue' | 'unassigned';
+
+function parseQuickFilter(raw: string | null): QuickFilter {
+  if (
+    raw === 'mine' ||
+    raw === 'meeting' ||
+    raw === 'manual' ||
+    raw === 'overdue' ||
+    raw === 'unassigned'
+  ) {
+    return raw;
+  }
+  return 'all';
+}
 
 export default function Kanban() {
   const params = useParams();
@@ -311,10 +334,10 @@ export default function Kanban() {
   const projectId = Number(params['projectId']);
   const taskParam = Number(searchParams.get('task'));
   const focusedTaskId = Number.isInteger(taskParam) && taskParam > 0 ? taskParam : null;
+  const assigneeParam = Number(searchParams.get('assignee'));
+  const urlAssignee = Number.isInteger(assigneeParam) && assigneeParam > 0 ? assigneeParam : null;
   const board = useTasks(projectId);
   const { data: me } = useMe();
-  /* 못 불러왔으면 **무슨 일이 있었는지** 말합니다. 문구는 한 벌
-     (`describeLoadFailure`)에서 옵니다 — 화면마다 지으면 갈라집니다. */
   const cannotLoad =
     board.error == null
       ? null
@@ -322,16 +345,19 @@ export default function Kanban() {
   const membersQuery = useMembers(projectId);
   const { createTask, patchTask, setAssignees, deleteTask } = useTaskMutations(projectId);
   const [overCol, setOverCol] = useState<string | null>(null);
-  const [selectedAssignee, setSelectedAssignee] = useState<number | null>(null);
-  const requestedFilter = searchParams.get('filter');
-  const [quickFilter, setQuickFilter] = useState<QuickFilter>(
-    requestedFilter === 'mine' ||
-      requestedFilter === 'meeting' ||
-      requestedFilter === 'manual' ||
-      requestedFilter === 'overdue'
-      ? requestedFilter
-      : 'all',
+  const [selectedAssignee, setSelectedAssignee] = useState<number | null>(urlAssignee);
+  const [quickFilter, setQuickFilter] = useState<QuickFilter>(() =>
+    parseQuickFilter(searchParams.get('filter')),
   );
+  const [searchTerm, setSearchTerm] = useState('');
+  const [priorityFilter, setPriorityFilter] = useState<string>('');
+
+  useEffect(() => {
+    setSelectedAssignee(urlAssignee);
+    setQuickFilter(parseQuickFilter(searchParams.get('filter')));
+    setSearchTerm('');
+    setPriorityFilter('');
+  }, [projectId, urlAssignee, searchParams]);
 
   // 새 업무 만들기 모달
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -341,11 +367,16 @@ export default function Kanban() {
   const [newStartDate, setNewStartDate] = useState('');
   const [newDeadline, setNewDeadline] = useState('');
   const [newAssignees, setNewAssignees] = useState<number[]>([]);
+  const [newBlockedBy, setNewBlockedBy] = useState<number[]>([]);
   const [createTitleError, setCreateTitleError] = useState<string | null>(null);
 
   // 업무 수정 모달
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   const [editTitle, setEditTitle] = useState('');
+  const [editStatus, setEditStatus] = useState('todo');
+  const [editPriority, setEditPriority] = useState<number>(PRIORITY_DEFAULT);
+  const [editAssignees, setEditAssignees] = useState<number[]>([]);
+  const [editDeadlineReason, setEditDeadlineReason] = useState('');
   const [editTitleError, setEditTitleError] = useState<string | null>(null);
   const [previewEvidenceTask, setPreviewEvidenceTask] = useState<Task | null>(null);
   const previewTimeline = useTimeline(previewEvidenceTask?.origin?.meeting_id);
@@ -356,11 +387,6 @@ export default function Kanban() {
   const statuses = board.data?.statuses ?? [];
   const tasks = board.data?.tasks ?? [];
   const today = todayInTeamCalendar();
-  // ⚠️ **아직 못 받은 것과 정말 0 인 것은 다릅니다.** 위의 `?? []` 때문에
-  //    불러오는 중에도 못 받았을 때도 빈 배열이 되고, 그대로 세면 머리말이
-  //    `회의에서 0 · PR 연결 0 · 지연 0` 이라고 **단언**합니다 — 바로 아래
-  //    사슬은 "빈 칸을 0 으로 그리지 않습니다" 라고 적어 두고 `—` 를
-  //    그리는데 머리말이 반대로 말하고 있었습니다(불변식 셋째).
   const known = board.data !== undefined;
   const currentPeople: Person[] = (membersQuery.data ?? []).map((m) => ({
     user_id: m.user_id,
@@ -382,20 +408,35 @@ export default function Kanban() {
     [tasks, selectedAssignee],
   );
   const filteredTasks = useMemo(() => {
+    const needle = searchTerm.trim().toLowerCase();
     return assigneeFiltered.filter((t) => {
-      if (quickFilter === 'mine') return me != null && t.assignee_ids.includes(me.user_id);
-      if (quickFilter === 'meeting') return t.origin !== null;
-      if (quickFilter === 'manual') return t.origin === null;
-      if (quickFilter === 'overdue') return isOverdue(t, today);
+      if (quickFilter === 'mine' && !(me != null && t.assignee_ids.includes(me.user_id))) return false;
+      if (quickFilter === 'meeting' && t.origin === null) return false;
+      if (quickFilter === 'manual' && t.origin !== null) return false;
+      if (quickFilter === 'overdue' && !isOverdue(t, today)) return false;
+      if (quickFilter === 'unassigned' && t.assignee_ids.length > 0) return false;
+      if (priorityFilter !== '' && String(t.priority) !== priorityFilter) return false;
+      if (
+        needle !== '' &&
+        !t.title.toLowerCase().includes(needle) &&
+        !t.marker.toLowerCase().includes(needle)
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [assigneeFiltered, quickFilter, me, today]);
+  }, [assigneeFiltered, quickFilter, priorityFilter, searchTerm, me, today]);
   const columns = toColumns(filteredTasks, statuses);
   const s = summarize(tasks, today);
   const quickSummary = summarize(assigneeFiltered, today);
-  const hasActiveFilter = selectedAssignee !== null || quickFilter !== 'all';
+  const hasActiveFilter =
+    selectedAssignee !== null ||
+    quickFilter !== 'all' ||
+    priorityFilter !== '' ||
+    searchTerm.trim() !== '';
   const openCreateModal = (defaultStatus = 'todo') => {
     setNewStatus(statuses.includes(defaultStatus) ? defaultStatus : (statuses[0] ?? 'todo'));
+    setNewBlockedBy([]);
     setCreateTitleError(null);
     createTask.reset();
     setShowCreateModal(true);
@@ -453,9 +494,16 @@ export default function Kanban() {
   const startEdit = (task: Task) => {
     setEditingTask(task);
     setEditTitle(task.title);
+    setEditStatus(task.status);
+    setEditPriority(task.priority);
+    setEditAssignees(task.assignee_ids);
     setEditStartDate(task.start_date ?? '');
     setEditDeadline(task.deadline ?? '');
+    setEditDeadlineReason('');
     setEditBlockedBy(task.blocked_by ?? []);
+    setEditTitleError(null);
+    patchTask.reset();
+    setAssignees.reset();
   };
 
   const [activeMobileCol, setActiveMobileCol] = useState<string>('todo');
@@ -493,6 +541,7 @@ export default function Kanban() {
         start_date: newStartDate ? newStartDate : null,
         deadline: newDeadline ? newDeadline : null,
         assignee_ids: newAssignees,
+        blocked_by: newBlockedBy,
       },
       {
         onSuccess: () => {
@@ -503,13 +552,14 @@ export default function Kanban() {
           setNewStartDate('');
           setNewDeadline('');
           setNewAssignees([]);
+          setNewBlockedBy([]);
           setCreateTitleError(null);
         },
       }
     );
   };
 
-  const handleSaveEdit = (e: React.FormEvent) => {
+  const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingTask) return;
     if (!editTitle.trim()) {
@@ -518,23 +568,31 @@ export default function Kanban() {
     }
     if (editDateProblem !== null) return;
     setEditTitleError(null);
-    patchTask.mutate(
-      {
-        taskId: editingTask.id,
-        patch: {
-          title: editTitle.trim(),
-          start_date: editStartDate ? editStartDate : null,
-          deadline: editDeadline ? editDeadline : null,
-          blocked_by: editBlockedBy,
-        },
-      },
-      {
-        onSuccess: () => {
-          setEditingTask(null);
-          setEditTitleError(null);
-        },
+    const deadlineChanged = (editDeadline || null) !== (editingTask.deadline ?? null);
+    const patch: Record<string, string | number | number[] | null> = {
+      title: editTitle.trim(),
+      status: editStatus,
+      priority: editPriority,
+      start_date: editStartDate ? editStartDate : null,
+      deadline: editDeadline ? editDeadline : null,
+      blocked_by: editBlockedBy,
+    };
+    if (deadlineChanged && editDeadlineReason.trim() !== '') {
+      patch['reason'] = editDeadlineReason.trim();
+    }
+    const assigneesChanged =
+      editAssignees.length !== editingTask.assignee_ids.length ||
+      editAssignees.some((id) => !editingTask.assignee_ids.includes(id));
+    try {
+      await patchTask.mutateAsync({ taskId: editingTask.id, patch });
+      if (assigneesChanged) {
+        await setAssignees.mutateAsync({ taskId: editingTask.id, userIds: editAssignees });
       }
-    );
+      setEditingTask(null);
+      setEditTitleError(null);
+    } catch {
+      // 오류는 patchTask.error / setAssignees.error 로 모달 안에 표시됩니다.
+    }
   };
 
   return (
@@ -594,6 +652,10 @@ export default function Kanban() {
               label: `${MANUAL_TASK_BADGE} (${countText(known ? assigneeFiltered.length - quickSummary.fromMeetings : null)})`,
             },
             { id: 'overdue' as const, label: `지연됨 (${countText(known ? quickSummary.overdue : null)})` },
+            {
+              id: 'unassigned' as const,
+              label: `미배정 (${countText(known ? assigneeFiltered.filter((t) => t.assignee_ids.length === 0).length : null)})`,
+            },
           ].map((chip) => (
             <button
               key={chip.id}
@@ -605,14 +667,39 @@ export default function Kanban() {
               {chip.label}
             </button>
           ))}
+          <input
+            type="search"
+            className="input input--sm"
+            style={{ width: '160px', marginLeft: 'auto' }}
+            aria-label="업무 제목·번호 필터"
+            placeholder="제목·TASK 검색"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+          />
+          <div style={{ minWidth: '112px' }}>
+            <DiscordSelect
+              compact
+              ariaLabel="우선순위 필터"
+              value={priorityFilter}
+              onChange={setPriorityFilter}
+              options={[
+                { value: '', label: '모든 우선순위' },
+                ...PRIORITIES.map((p) => ({
+                  value: String(p),
+                  label: describePriority(p),
+                })),
+              ]}
+            />
+          </div>
           {hasActiveFilter && (
             <button
               type="button"
               className="btn btn--ghost btn--sm"
-              style={{ marginLeft: 'auto' }}
               onClick={() => {
                 setQuickFilter('all');
                 setSelectedAssignee(null);
+                setPriorityFilter('');
+                setSearchTerm('');
               }}
             >
               필터 초기화
@@ -655,9 +742,14 @@ export default function Kanban() {
         )}
         {cannotLoad === null && board.isSuccess && tasks.length === 0 && (
           <div className="empty" style={{ alignSelf: 'flex-start', flex: 1 }}>
-            {/* ⭐ 문장은 `@lib` 한 벌입니다 (결함 313). 레거시가 여기와
-                갈라져 「직접 만들 수도 있습니다」라고 말하고 있었습니다. */}
-            {emptyBoardLine()}
+            <p style={{ margin: '0 0 var(--sp-3)' }}>{emptyBoardLine()}</p>
+            <button
+              type="button"
+              className="btn btn--primary btn--sm"
+              onClick={() => openCreateModal('todo')}
+            >
+              + 새 업무 만들기
+            </button>
           </div>
         )}
         {cannotLoad === null &&
@@ -671,6 +763,8 @@ export default function Kanban() {
                 onClick={() => {
                   setQuickFilter('all');
                   setSelectedAssignee(null);
+                  setPriorityFilter('');
+                  setSearchTerm('');
                 }}
               >
                 필터 초기화
@@ -731,6 +825,7 @@ export default function Kanban() {
                       allTasks={tasks}
                       statuses={statuses}
                       people={people}
+                      assignablePeople={currentPeople}
                       onMove={move}
                       onToggleAssignee={toggleAssignee}
                       onPriority={setPriority}
@@ -836,7 +931,7 @@ export default function Kanban() {
                     background: 'var(--c-surface)',
                   }}
                 >
-                  {people.map((p) => {
+                  {currentPeople.map((p) => {
                     const checked = newAssignees.includes(p.user_id);
                     return (
                       <label
@@ -848,12 +943,49 @@ export default function Kanban() {
                           checked={checked}
                           onChange={() => setNewAssignees((prev) => toggled(prev, p.user_id))}
                         />
-                        <span>{labelInList(p, people)}</span>
+                        <span>{labelInList(p, currentPeople)}</span>
                       </label>
                     );
                   })}
                 </div>
               </div>
+              <p className="t12 muted" style={{ margin: 0 }}>
+                {unknownOriginNote()}
+              </p>
+              {tasks.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '13px' }}>
+                  <span>선행 업무 (선택)</span>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '4px',
+                      maxHeight: '100px',
+                      overflowY: 'auto',
+                      padding: '6px 8px',
+                      border: '1px solid var(--c-line)',
+                      borderRadius: 'var(--r-sm)',
+                      background: 'var(--c-surface)',
+                    }}
+                  >
+                    {tasks.map((t) => (
+                      <label
+                        key={t.id}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={newBlockedBy.includes(t.id)}
+                          onChange={() => setNewBlockedBy((prev) => toggled(prev, t.id))}
+                        />
+                        <span>
+                          <span className="num">{t.marker}</span> {t.title}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '13px', flex: 1, minWidth: '140px' }}>
                   <span>시작일</span>
@@ -1045,6 +1177,74 @@ export default function Kanban() {
               </label>
               <Problem id="edit-title-problem" tone="incomplete">{editTitleError}</Problem>
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '13px', flex: 1, minWidth: '130px' }}>
+                  <span>상태</span>
+                  <DiscordSelect
+                    compact
+                    ariaLabel="업무 상태"
+                    value={editStatus}
+                    onChange={setEditStatus}
+                    options={(statuses.length > 0 ? statuses : ['todo', 'in_progress', 'review', 'done']).map(
+                      (st) => ({ value: st, label: describeStatus(st) }),
+                    )}
+                  />
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '13px', flex: 1, minWidth: '130px' }}>
+                  <span>우선순위</span>
+                  <DiscordSelect
+                    compact
+                    ariaLabel="업무 우선순위"
+                    value={String(editPriority)}
+                    onChange={(val) => setEditPriority(Number(val))}
+                    options={PRIORITIES.map((p) => ({
+                      value: String(p),
+                      label: describePriority(p),
+                    }))}
+                  />
+                </div>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '13px' }}>
+                <span>담당자</span>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                    padding: '6px 8px',
+                    border: '1px solid var(--c-line)',
+                    borderRadius: 'var(--r-sm)',
+                    background: 'var(--c-surface)',
+                  }}
+                >
+                  {[
+                    ...currentPeople.map((p) => ({ ...p, former: false })),
+                    ...formerPeople
+                      .filter(
+                        (f) =>
+                          (editingTask?.assignee_ids.includes(f.user_id) ||
+                            editAssignees.includes(f.user_id)) &&
+                          !currentPeople.some((c) => c.user_id === f.user_id),
+                      )
+                      .map((f) => ({ ...f, former: true })),
+                  ].map((p) => (
+                    <label
+                      key={p.user_id}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={editAssignees.includes(p.user_id)}
+                        onChange={() => setEditAssignees((prev) => toggled(prev, p.user_id))}
+                      />
+                      <span>
+                        {labelInList(p, people)}
+                        {p.former ? ' (나감)' : ''}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '13px', flex: 1, minWidth: '140px' }}>
                   <span>시작일</span>
                   <DatePicker
@@ -1064,10 +1264,24 @@ export default function Kanban() {
                   />
                 </div>
               </div>
+              {editingTask !== null && (editDeadline || null) !== (editingTask.deadline ?? null) && (
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '13px' }}>
+                  <span>마감일 변경 사유 (선택 — 감사 로그에 기록)</span>
+                  <input
+                    type="text"
+                    className="input"
+                    value={editDeadlineReason}
+                    onChange={(e) => setEditDeadlineReason(e.target.value)}
+                    placeholder="예: API 범위 변경으로 일정 조정"
+                  />
+                </label>
+              )}
               <Problem id="edit-date-problem" tone="incomplete">{editDateProblem}</Problem>
-              {patchTask.error != null && (
+              {(patchTask.error != null || setAssignees.error != null) && (
                 <Problem>
-                  {describeActionFailure('업무 바꾸기', statusOf(patchTask.error), detailOf(patchTask.error))}
+                  {patchTask.error != null
+                    ? describeActionFailure('업무 바꾸기', statusOf(patchTask.error), detailOf(patchTask.error))
+                    : describeActionFailure('담당자 바꾸기', statusOf(setAssignees.error), detailOf(setAssignees.error))}
                 </Problem>
               )}
               {tasks.filter((t) => t.id !== editingTask?.id).length > 0 && (

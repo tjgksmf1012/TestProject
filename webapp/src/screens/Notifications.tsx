@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell.tsx';
 import { Problem } from '../components/Problem.tsx';
-import { ApiError } from '../api/client.ts';
+import { detailOf, statusOf } from '../api/client.ts';
 import {
   useMarkNotificationsRead,
   useNotifications,
@@ -20,30 +20,43 @@ import {
 } from '@lib/notifications/view.ts';
 import { describeActionFailure, describeLoadFailure } from '@lib/ui/load.ts';
 
-function statusOf(error: unknown): number | null {
-  return error instanceof ApiError ? error.status : null;
-}
-
-function detailOf(error: unknown): string | null {
-  return error instanceof ApiError ? error.detail : null;
-}
+const NOTIFICATION_CAP = 50;
 
 export default function Notifications() {
   const params = useParams();
-  const projectId = Number(params['projectId']);
-  const list = useNotifications(Number.isFinite(projectId) ? projectId : undefined);
-  const unreadQuery = useUnreadNotifications(Number.isFinite(projectId) ? projectId : undefined);
-  const markRead = useMarkNotificationsRead(Number.isFinite(projectId) ? projectId : undefined);
+  const rawProjectId = Number(params['projectId']);
+  const validProjectId =
+    Number.isInteger(rawProjectId) && rawProjectId > 0 ? rawProjectId : undefined;
+  const list = useNotifications(validProjectId);
+  const unreadQuery = useUnreadNotifications(validProjectId);
+  const markRead = useMarkNotificationsRead(validProjectId);
   const [filter, setFilter] = useState<'all' | 'unread' | 'deadline'>('all');
+
+  const rawUnreadCount = unreadQuery.data?.unread_count;
+  const prevUnreadRef = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (
+      rawUnreadCount !== undefined &&
+      prevUnreadRef.current !== undefined &&
+      rawUnreadCount !== prevUnreadRef.current
+    ) {
+      void list.refetch();
+    }
+    prevUnreadRef.current = rawUnreadCount;
+  }, [rawUnreadCount, list]);
+
+  useEffect(() => {
+    setFilter('all');
+  }, [validProjectId]);
 
   const cannotLoad =
     list.error == null ? null : describeLoadFailure('알림', statusOf(list.error));
 
-  const unreadCount = unreadQuery.data?.unread_count ?? 0;
-  const canReadAll = canMarkAllRead(unreadCount);
-  const all = list.data ?? [];
+  const all = (list.data ?? []).filter((n) => n.kind !== 'github');
   const isStoredUnread = (n: Notice) => n.notification_id !== null && !n.read;
   const storedUnreadCount = all.filter(isStoredUnread).length;
+  const unreadCount = unreadQuery.isSuccess ? (rawUnreadCount ?? 0) : storedUnreadCount;
+  const canReadAll = canMarkAllRead(unreadCount);
   const deadlineCount = all.filter((n) => n.notification_id === null).length;
   const items =
     filter === 'unread'
@@ -54,32 +67,33 @@ export default function Notifications() {
   const empty = emptyNote();
 
   const spaTarget = (notice: Notice): { internal: string } | { external: string } | null => {
+    if (validProjectId === undefined) return null;
     if (notice.meeting_id !== null) {
       return { internal: `/meeting/${notice.meeting_id}/lobby` };
     }
     if (notice.task_id !== null) {
-      return { internal: `${appRailHref('kanban', projectId)}?task=${notice.task_id}` };
+      return { internal: `${appRailHref('kanban', validProjectId)}?task=${notice.task_id}` };
     }
     if (notice.message_id !== null) {
       return {
         internal:
           notice.channel_id !== null
-            ? `/project/${projectId}/chat?channel=${notice.channel_id}`
-            : `/project/${projectId}/chat`,
+            ? `/project/${validProjectId}/chat?channel=${notice.channel_id}`
+            : `/project/${validProjectId}/chat`,
       };
     }
-    const legacy = hrefFor(notice, projectId);
+    const legacy = hrefFor(notice, validProjectId);
     return legacy !== null ? { external: legacy } : null;
   };
 
   return (
     <AppShell
       title="알림"
-      projectId={projectId}
+      projectId={validProjectId}
       meta={
         <span className="meta-chips">
           <span className="meta-chip">
-            미확인 <strong className="num">{cannotLoad === null && unreadQuery.isSuccess ? unreadCount : '—'}</strong>
+            미확인 <strong className="num">{cannotLoad === null && (unreadQuery.isSuccess || list.isSuccess) ? unreadCount : '—'}</strong>
           </span>
           <span className="meta-chip">
             전체 <strong className="num">{cannotLoad === null && list.isSuccess ? all.length : '—'}</strong>
@@ -89,6 +103,17 @@ export default function Notifications() {
       actions={
         cannotLoad === null && list.isSuccess ? (
           <div className="appbar__actions">
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              disabled={list.isFetching}
+              onClick={() => {
+                void list.refetch();
+                void unreadQuery.refetch();
+              }}
+            >
+              {list.isFetching ? '새로고침 중…' : '새로고침'}
+            </button>
             <button
               type="button"
               className={`btn btn--secondary btn--sm${!canReadAll ? ' btn--unmet' : ''}`}
@@ -135,6 +160,11 @@ export default function Notifications() {
                 읽지 않은 저장 알림이 없습니다 (마감 임박·지연 알림은 업무 상태가 바뀌면 자동으로 사라집니다).
               </p>
             )}
+            {cannotLoad === null && list.isSuccess && (list.data?.length ?? 0) >= NOTIFICATION_CAP && (
+              <p className="t12 muted" style={{ marginBottom: 'var(--sp-3)' }}>
+                최근 알림 최대 {NOTIFICATION_CAP}건까지 표시합니다. 「모두 읽음으로」는 목록 밖 미확인 알림까지 함께 처리합니다.
+              </p>
+            )}
             {markRead.isError && (
               <Problem>
                 {describeActionFailure(
@@ -145,7 +175,12 @@ export default function Notifications() {
               </Problem>
             )}
             {cannotLoad !== null ? (
-              <Problem>{cannotLoad}</Problem>
+              <Problem>
+                <span>{cannotLoad}</span>{' '}
+                <button type="button" className="btn btn--ghost btn--sm" onClick={() => void list.refetch()}>
+                  다시 시도
+                </button>
+              </Problem>
             ) : list.isPending ? (
               <p className="t13 muted">알림을 불러오는 중입니다…</p>
             ) : items.length === 0 ? (
@@ -157,8 +192,20 @@ export default function Notifications() {
                       ? '임박했거나 지난 마감 알림이 없습니다'
                       : empty.what}
                 </p>
-                <p className="t12 muted" style={{ margin: '0 0 4px' }}>{empty.why}</p>
-                <p className="t12 faint" style={{ margin: 0 }}>{empty.how}</p>
+                {filter !== 'all' && all.length > 0 ? (
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    onClick={() => setFilter('all')}
+                  >
+                    전체 알림 보기 ({all.length}건)
+                  </button>
+                ) : (
+                  <>
+                    <p className="t12 muted" style={{ margin: '0 0 4px' }}>{empty.why}</p>
+                    <p className="t12 faint" style={{ margin: 0 }}>{empty.how}</p>
+                  </>
+                )}
               </div>
             ) : (
               <div className="tf-notice-list">
@@ -205,7 +252,7 @@ export default function Notifications() {
                               }
                             }}
                           >
-                            채팅 열기 →
+                            열기 →
                           </a>
                         )}
                         {n.notification_id !== null && !n.read && (

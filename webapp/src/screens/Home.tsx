@@ -46,7 +46,7 @@ import {
 } from '@lib/analytics/trends.ts';
 import { codeProblem, normalizeCode, titleProblem } from '@lib/project/setup.ts';
 import { appSecondaryHref } from '@lib/nav/links.ts';
-import { describeActionFailure } from '@lib/ui/load.ts';
+import { describeActionFailure, describeLoadFailure } from '@lib/ui/load.ts';
 import { meetingLabel } from '@lib/ui/naming.ts';
 import { plainText } from '@lib/ui/plain.ts';
 import { Problem } from '../components/Problem.tsx';
@@ -70,11 +70,18 @@ function MeetingRow({
 }) {
   const step = nextStepFor({ ...meeting, title: meeting.title }, projectId);
   const coverage = meeting.coverage;
+  const label = meetingLabel(meeting.title, meeting.meeting_id);
+  const titleDest =
+    meeting.status === 'needs_review' || meeting.status === 'confirmed'
+      ? `/meeting/${meeting.meeting_id}/review`
+      : `/meeting/${meeting.meeting_id}/lobby`;
 
   return (
     <div className="mrow">
       <span className="mrow__status">{!waiting && <StatusChip status={meeting.status} />}</span>
-      <span className="mrow__title">{meetingLabel(meeting.title, meeting.meeting_id)}</span>
+      <span className="mrow__title">
+        <Link to={titleDest}>{label}</Link>
+      </span>
       <span className="mrow__date num">{describeMeetingWhen(meeting)}</span>
       <span className="mrow__ribbon">
         {hasLane(coverage) && (
@@ -84,10 +91,7 @@ function MeetingRow({
               { start: 0, end: coverage as number, kind: 'known' },
               { start: coverage as number, end: 1, kind: 'unknown' },
             ]}
-            label={describeCoverageRibbon(
-              meetingLabel(meeting.title, meeting.meeting_id),
-              coverage as number,
-            )}
+            label={describeCoverageRibbon(label, coverage as number)}
           />
         )}
       </span>
@@ -95,6 +99,11 @@ function MeetingRow({
         {hasLane(coverage) ? coverageReading(coverage as number) : ''}
       </span>
       <span className="mrow__action">
+        {meeting.status === 'confirmed' && (
+          <Link className="btn btn--sm btn--ghost" to={`/meeting/${meeting.meeting_id}/lobby`}>
+            로비
+          </Link>
+        )}
         {step.href !== null ? (
           <Link
             className={`btn btn--sm btn--${emphasisFor(step, waiting)}`}
@@ -106,7 +115,7 @@ function MeetingRow({
           <span className="mrow__none">—</span>
         )}
         <Why
-          about={`${meetingLabel(meeting.title, meeting.meeting_id)} — 다음에 할 일`}
+          about={`${label} — 다음에 할 일`}
           lines={[step.reason]}
           countsAs="안내"
         />
@@ -119,10 +128,35 @@ function MeetingRow({
 function ProjectHealthPane({
   projectId,
   analytics,
+  isError,
+  errorStatus,
+  onRetry,
 }: {
   projectId: number;
   analytics?: Analytics;
+  isError?: boolean;
+  errorStatus?: number | null;
+  onRetry?: () => void;
 }) {
+  if (isError) {
+    return (
+      <section className="pane pane--evidence tf-health-pane" aria-label="프로젝트 현황">
+        <div className="pane__head">
+          <h2 className="pane__title">프로젝트 요약</h2>
+        </div>
+        <div className="pane__body">
+          <Problem>
+            <span>{describeLoadFailure('프로젝트 현황', errorStatus ?? null)}</span>{' '}
+            {onRetry && (
+              <button type="button" className="btn btn--ghost btn--sm" onClick={onRetry}>
+                다시 시도
+              </button>
+            )}
+          </Problem>
+        </div>
+      </section>
+    );
+  }
   if (!analytics) return null;
   const views = signalViews(analytics.signals);
   const late = overdueText(analytics.progress);
@@ -167,13 +201,35 @@ function ProjectHealthPane({
             <Why about="담당 업무 수 안내" lines={[plainText(LOAD_NOTE)]} countsAs="안내" />
           </div>
           <ul className="tf-load-grid">
-            {analytics.load.map((row) => (
-              <li key={row.user_id ?? 'none'} className="tf-load-chip">
-                <span className="tf-load-chip__name">{row.name}</span>
-                <span className="tf-load-chip__val num">{row.open_tasks}건</span>
-              </li>
-            ))}
+            {analytics.load.map((row) => {
+              const href =
+                row.user_id !== null
+                  ? `/project/${projectId}/kanban?assignee=${row.user_id}`
+                  : `/project/${projectId}/kanban?filter=unassigned`;
+              return (
+                <li key={row.user_id ?? 'none'} className="tf-load-chip">
+                  <Link
+                    to={href}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      width: '100%',
+                      color: 'inherit',
+                      textDecoration: 'none',
+                      gap: '6px',
+                    }}
+                  >
+                    <span className="tf-load-chip__name">{row.name}</span>
+                    <span className="tf-load-chip__val num">{row.open_tasks}건</span>
+                  </Link>
+                </li>
+              );
+            })}
           </ul>
+          <p className="t11 muted" style={{ margin: '8px 0 0' }}>
+            {plainText(LOAD_NOTE)}
+          </p>
         </div>
 
         {/* 3. 감지된 신호 */}
@@ -336,35 +392,49 @@ function StartDialog({
           }}
         >
           <Dialog.Title className="sec__title">프로젝트 시작하기</Dialog.Title>
-          <label className="field">
-            <span className="field__label">새 프로젝트 이름</span>
-            <div className="sec__row">
-              <input
-                className="input"
-                autoFocus={focus === 'create'}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-              <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void create()}>
-                만들기
-              </button>
-            </div>
-          </label>
-          <label className="field">
-            <span className="field__label">또는 초대 코드로 참가</span>
-            <div className="sec__row">
-              <input
-                className="input input--num"
-                placeholder="ABCD-EFGH"
-                autoFocus={focus === 'join'}
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-              />
-              <button type="button" className="btn btn--secondary" disabled={busy} onClick={() => void join()}>
-                참가
-              </button>
-            </div>
-          </label>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!busy) void create();
+            }}
+          >
+            <label className="field">
+              <span className="field__label">새 프로젝트 이름</span>
+              <div className="sec__row">
+                <input
+                  className="input"
+                  autoFocus={focus === 'create'}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                />
+                <button type="submit" className="btn btn--primary" disabled={busy}>
+                  만들기
+                </button>
+              </div>
+            </label>
+          </form>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!busy) void join();
+            }}
+          >
+            <label className="field">
+              <span className="field__label">또는 초대 코드로 참가</span>
+              <div className="sec__row">
+                <input
+                  className="input input--num"
+                  placeholder="ABCD-EFGH"
+                  autoFocus={focus === 'join'}
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                />
+                <button type="submit" className="btn btn--secondary" disabled={busy}>
+                  참가
+                </button>
+              </div>
+            </label>
+          </form>
           <Problem>{error}</Problem>
           <Dialog.Close asChild>
             <button type="button" className="btn btn--ghost btn--sm">
@@ -447,9 +517,16 @@ export default function Home() {
               회의 <strong>{project.meeting_count}</strong>
             </span>
             {project.needs_review > 0 ? (
-              <span className="meta-chip meta-chip--highlight">
+              <button
+                type="button"
+                className="meta-chip meta-chip--highlight"
+                style={{ cursor: 'pointer', border: 'none' }}
+                onClick={() =>
+                  document.getElementById('home-needs-review')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+              >
                 검토 필요 <strong>{project.needs_review}</strong>
-              </span>
+              </button>
             ) : (
               <span className="meta-chip">
                 검토 필요 <strong>0</strong>
@@ -739,8 +816,31 @@ export default function Home() {
                   <Link to={`/project/${project.project_id}/chat`} className="btn btn--secondary">
                     💬 프로젝트 채팅 열기 →
                   </Link>
+                  {project.member_count <= 1 && (
+                    <Link to={`/project/${project.project_id}/settings/general`} className="btn btn--ghost">
+                      팀원 초대하기 →
+                    </Link>
+                  )}
                 </div>
               </div>
+            )}
+
+            {meetings.isError && (
+              <Problem>
+                <span>
+                  {describeLoadFailure(
+                    '회의 목록',
+                    meetings.error instanceof ApiError ? meetings.error.status : null,
+                  )}
+                </span>{' '}
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => void meetings.refetch()}
+                >
+                  다시 시도
+                </button>
+              </Problem>
             )}
 
             {(projectsQuery.data?.length ?? 0) >= 2 && (
@@ -776,7 +876,7 @@ export default function Home() {
             )}
 
             {sections.needsReview.length > 0 && (
-              <section className="mgroup">
+              <section id="home-needs-review" className="mgroup">
                 <h2 className="mgroup__title">
                   <StatusChip status="needs_review" />
                   <span className="mgroup__count num">{sections.needsReview.length}</span>
@@ -796,7 +896,7 @@ export default function Home() {
               <section className="mgroup mgroup--flat">
                 <div className="tf-section-subhdr" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
                   <span>최근 회의 목록 ({sections.rest.length})</span>
-                  {sections.rest.length > 4 && (
+                  {sections.rest.length >= 2 && (
                     <div className="kboard-filters" style={{ padding: 0, borderBottom: 0, background: 'transparent' }} role="group" aria-label="회의 상태 필터">
                       {[
                         { id: 'all' as const, label: '전체' },
@@ -859,7 +959,13 @@ export default function Home() {
           </div>
         </section>
         {project !== undefined && (
-          <ProjectHealthPane projectId={project.project_id} analytics={analytics.data} />
+          <ProjectHealthPane
+            projectId={project.project_id}
+            analytics={analytics.data}
+            isError={analytics.isError}
+            errorStatus={analytics.error instanceof ApiError ? analytics.error.status : null}
+            onRetry={() => void analytics.refetch()}
+          />
         )}
       </div>
       <StartDialog

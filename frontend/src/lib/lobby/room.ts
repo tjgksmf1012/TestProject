@@ -416,9 +416,9 @@ export function roomStatus(
    */
   canStart = true,
 ): RoomStatus {
-  const recording = statuses.filter(
-    (s) => s.verdict === 'healthy' || s.verdict === 'at_risk'
-  ).length;
+  const healthyRecording = statuses.filter((s) => s.verdict === 'healthy').length;
+  const atRiskCount = statuses.filter((s) => s.verdict === 'at_risk').length;
+  const recording = healthyRecording + atRiskCount;
   const notJoined = statuses.filter(
     (s) => s.verdict === 'not_joined' && s.consent === 'granted'
   ).length;
@@ -442,8 +442,15 @@ export function roomStatus(
     message = canStart
       ? '아직 아무도 참가하지 않았습니다'
       : '아무도 참가하지 않았습니다 — 이 회의에는 녹음이 하나도 없습니다';
-  } else if (recording > 0) {
-    message = `${recording}명이 녹음 중입니다`;
+  } else if (healthyRecording > 0) {
+    message =
+      atRiskCount > 0
+        ? `${recording}명이 녹음 중입니다 (${atRiskCount}명 끊김 경고)`
+        : `${recording}명이 녹음 중입니다`;
+  } else if (atRiskCount > 0) {
+    message = canStart
+      ? `${atRiskCount}명의 녹음이 끊겨 회의가 끝나지 않습니다 — 확인하거나 강제 종료할 수 있습니다`
+      : `${atRiskCount}명의 녹음이 끊긴 채 끝났습니다`;
   } else if (notJoined > 0) {
     /* ⚠️ **국면을 봅니다** (결함 436). 이 말은 「회의가 아직 안 끝났다」는
        단언인데, 이미 처리까지 끝난(`confirmed`) 회의에서도 그대로 나갔습니다 —
@@ -460,17 +467,15 @@ export function roomStatus(
     recording,
     notJoined,
     broken,
-    // 녹음 중인 사람이 없는데 참가 안 한 사람이 남아 있으면 사람이 풀어야 한다.
-    // 모르는 채로 강제 종료를 권하지 않습니다 — 되돌릴 수 없는 일입니다.
-    //
-    // ⚠️ **`canStart` 도 봅니다** (결함 436). 이 단추가 있는 이유는 「브라우저를
-    //    그냥 닫은 사람 때문에 회의가 영영 처리되지 않는 것」을 사람이 푸는
-    //    것입니다 — 이미 큐에 들어갔거나 처리가 끝난 회의에는 풀 것이
-    //    없습니다. 결함 309 가 `canStart` 를 인자로 받게 만들어 놓고
-    //    **`!anyJoined` 갈래에만** 썼습니다: 같은 함수 안에서 한 칸만 고쳐진
-    //    모양이라 여기는 그대로 남았습니다.
+    // 정상 녹음 중인 사람이 없는데 미참가자나 끊긴(at_risk) 트랙이 남아 있으면
+    // 사람이 강제 종료로 회의를 풀 수 있어야 합니다 (브라우저 강제 종료 데드락 방지).
     needsForceFinish:
-      canStart && rosterKnown && unknown === 0 && anyJoined && recording === 0 && notJoined > 0,
+      canStart &&
+      rosterKnown &&
+      unknown === 0 &&
+      anyJoined &&
+      healthyRecording === 0 &&
+      (notJoined > 0 || atRiskCount > 0),
     message,
   };
 }

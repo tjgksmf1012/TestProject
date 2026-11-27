@@ -1,39 +1,141 @@
-import { useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell.tsx';
 import { Problem } from '../components/Problem.tsx';
-import { ApiError } from '../api/client.ts';
-import { useActivity } from '../api/hooks.ts';
+import { api, statusOf } from '../api/client.ts';
+import { useActivity, type ActivityEntry } from '../api/hooks.ts';
 import { describeEmptyActivity } from '@lib/activity/empty.ts';
 import { describeTime } from '@lib/chat/view.ts';
 import { teamDateOf } from '@lib/time/calendar.ts';
 import { describeLoadFailure } from '@lib/ui/load.ts';
 
-function statusOf(error: unknown): number | null {
-  return error instanceof ApiError ? error.status : null;
+const PAGE_LIMIT = 100;
+const REMOVES_TARGET = new Set([
+  'task_deleted',
+  'member_removed',
+  'meeting_discarded',
+  'meeting_cancelled',
+  'data_revoked',
+]);
+
+function targetHref(entry: ActivityEntry, projectId: number | undefined): string | null {
+  if (projectId === undefined || REMOVES_TARGET.has(entry.action)) return null;
+  const t = entry.target || '';
+  const taskMatch = /^task:(\d+)$/.exec(t) ?? /^tasks\/(\d+)$/.exec(t);
+  if (taskMatch) return `/project/${projectId}/kanban?task=${taskMatch[1]}`;
+  const meetingMatch = /^meetings?[:/](\d+)$/.exec(t);
+  if (meetingMatch) return `/meeting/${meetingMatch[1]}/lobby`;
+  if (t.startsWith('final_contributions')) return `/project/${projectId}/contributions`;
+  if (t.startsWith('members/')) return `/project/${projectId}/settings/members`;
+  if (t.startsWith('projects/')) return `/project/${projectId}/settings/general`;
+  return null;
+}
+
+function csvCell(value: string): string {
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  return `"${safe.replace(/"/g, '""')}"`;
 }
 
 export default function Activity() {
   const params = useParams();
-  const projectId = Number(params['projectId']);
-  const validProjectId = Number.isFinite(projectId) && projectId > 0 ? projectId : undefined;
-  const activity = useActivity(validProjectId, 100);
+  const rawProjectId = Number(params['projectId']);
+  const validProjectId =
+    Number.isInteger(rawProjectId) && rawProjectId > 0 ? rawProjectId : undefined;
+  const activity = useActivity(validProjectId, PAGE_LIMIT);
   const [filter, setFilter] = useState<'all' | 'contribution' | 'general'>('all');
+  const [keyword, setKeyword] = useState('');
+  const [olderEntries, setOlderEntries] = useState<ActivityEntry[]>([]);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderExhausted, setOlderExhausted] = useState(false);
+  const [olderError, setOlderError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFilter('all');
+    setKeyword('');
+    setOlderEntries([]);
+    setOlderExhausted(false);
+    setOlderError(null);
+  }, [validProjectId]);
 
   const cannotLoad =
     activity.error == null ? null : describeLoadFailure('활동 기록', statusOf(activity.error));
 
-  const entries = activity.data ?? [];
+  const entries = useMemo(() => {
+    const base = activity.data ?? [];
+    if (olderEntries.length === 0) return base;
+    const seen = new Set(base.map((e) => e.id));
+    return [...base, ...olderEntries.filter((e) => !seen.has(e.id))];
+  }, [activity.data, olderEntries]);
+
+  const mayHaveMore =
+    !olderExhausted &&
+    ((olderEntries.length === 0 && (activity.data?.length ?? 0) >= PAGE_LIMIT) ||
+      (olderEntries.length > 0 && olderEntries.length % PAGE_LIMIT === 0));
+
+  const loadOlder = async () => {
+    if (validProjectId === undefined || loadingOlder || entries.length === 0) return;
+    const lastId = entries[entries.length - 1]!.id;
+    setLoadingOlder(true);
+    setOlderError(null);
+    try {
+      const page = await api.get<ActivityEntry[]>(
+        `/api/projects/${validProjectId}/activity?limit=${PAGE_LIMIT}&before_id=${lastId}`,
+      );
+      if (page.length < PAGE_LIMIT) setOlderExhausted(true);
+      if (page.length > 0) {
+        setOlderEntries((prev) => {
+          const seen = new Set(prev.map((e) => e.id));
+          return [...prev, ...page.filter((e) => !seen.has(e.id))];
+        });
+      }
+    } catch (err) {
+      setOlderError(describeLoadFailure('이전 활동 기록', statusOf(err)));
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
   const touchCount = entries.filter((e) => e.touches_contribution).length;
   const generalCount = entries.length - touchCount;
-  const shown =
-    filter === 'contribution'
-      ? entries.filter((e) => e.touches_contribution)
-      : filter === 'general'
-        ? entries.filter((e) => !e.touches_contribution)
-        : entries;
+  const shown = useMemo(() => {
+    const needle = keyword.trim().toLowerCase();
+    return entries.filter((e) => {
+      if (filter === 'contribution' && !e.touches_contribution) return false;
+      if (filter === 'general' && e.touches_contribution) return false;
+      if (needle !== '') {
+        const hay = `${e.label} ${e.target_label} ${e.who ?? '시스템'}`.toLowerCase();
+        if (!hay.includes(needle)) return false;
+      }
+      return true;
+    });
+  }, [entries, filter, keyword]);
+
+  const exportCsv = () => {
+    const lines = [
+      ['시각', '구분', '작업자', '행동', '대상'].map(csvCell).join(','),
+      ...shown.map((e) =>
+        [
+          `${teamDateOf(e.at) ?? ''} ${describeTime(e.at)}`.trim(),
+          e.touches_contribution ? '기여도 반영' : '일반 결정',
+          e.who ?? '시스템',
+          e.label,
+          e.target_label || e.target,
+        ]
+          .map(csvCell)
+          .join(','),
+      ),
+    ];
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `project-${validProjectId ?? 'team'}-activity.csv`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   const empty = describeEmptyActivity();
+  const hasFilter = filter !== 'all' || keyword.trim() !== '';
 
   return (
     <AppShell
@@ -42,12 +144,22 @@ export default function Activity() {
       meta={
         <span className="meta-chips">
           <span className="meta-chip">
-            전체 <strong className="num">{cannotLoad === null && activity.isSuccess ? entries.length : '—'}</strong>건
+            표시 <strong className="num">{cannotLoad === null && activity.isSuccess ? entries.length : '—'}</strong>건
+            {mayHaveMore ? '+' : ''}
           </span>
           <span className="meta-chip">
             기여도 반영 <strong className="num">{cannotLoad === null && activity.isSuccess ? touchCount : '—'}</strong>건
           </span>
         </span>
+      }
+      actions={
+        cannotLoad === null && activity.isSuccess && shown.length > 0 ? (
+          <div className="appbar__actions">
+            <button type="button" className="btn btn--secondary btn--sm" onClick={exportCsv}>
+              CSV 내보내기
+            </button>
+          </div>
+        ) : undefined
       }
     >
       <div className="panes">
@@ -77,12 +189,26 @@ export default function Activity() {
                     {chip.label}
                   </button>
                 ))}
+                <input
+                  type="search"
+                  className="input input--sm"
+                  style={{ width: '160px' }}
+                  aria-label="활동 기록 검색"
+                  placeholder="작업자·내용 검색"
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                />
               </div>
             )}
           </div>
           <div className="pane__body">
             {cannotLoad !== null ? (
-              <Problem>{cannotLoad}</Problem>
+              <Problem>
+                <span>{cannotLoad}</span>{' '}
+                <button type="button" className="btn btn--ghost btn--sm" onClick={() => void activity.refetch()}>
+                  다시 시도
+                </button>
+              </Problem>
             ) : activity.isPending ? (
               <p className="t13 muted">활동 기록을 불러오는 중입니다…</p>
             ) : shown.length === 0 ? (
@@ -90,34 +216,74 @@ export default function Activity() {
                 <p style={{ margin: '0 0 6px', fontWeight: 600 }}>
                   {entries.length === 0 ? '아직 기록된 활동이 없습니다' : '선택한 조건에 해당하는 기록이 없습니다'}
                 </p>
-                <p className="t12 muted" style={{ margin: '0 0 4px' }}>{empty.why}</p>
-                <p className="t12 faint" style={{ margin: 0 }}>{empty.how}</p>
+                {hasFilter && entries.length > 0 ? (
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    onClick={() => {
+                      setFilter('all');
+                      setKeyword('');
+                    }}
+                  >
+                    필터 초기화
+                  </button>
+                ) : (
+                  <>
+                    <p className="t12 muted" style={{ margin: '0 0 4px' }}>{empty.why}</p>
+                    <p className="t12 faint" style={{ margin: 0 }}>{empty.how}</p>
+                  </>
+                )}
               </div>
             ) : (
-              <ul className="tf-act-list">
-                {shown.map((entry) => (
-                  <li
-                    key={entry.id}
-                    className={`tf-act-item${entry.touches_contribution ? ' is-weighty' : ''}`}
-                  >
-                    <div className="tf-act-item__top">
-                      <time className="num t12 muted" dateTime={entry.at}>
-                        {teamDateOf(entry.at) ?? ''} {describeTime(entry.at)}
-                      </time>
-                      {entry.touches_contribution && (
-                        <span className="tf-act-tag">기여도 반영</span>
-                      )}
-                      <span className="tf-act-who t12">{entry.who ?? '시스템'}</span>
-                    </div>
-                    <div className="tf-act-item__body">
-                      <strong>{entry.label}</strong>
-                      {entry.target_label !== '' && (
-                        <span className="muted"> · {entry.target_label}</span>
-                      )}
-                    </div>
-                  </li>
-                ))}
-              </ul>
+              <>
+                <ul className="tf-act-list">
+                  {shown.map((entry) => {
+                    const href = targetHref(entry, validProjectId);
+                    return (
+                      <li
+                        key={entry.id}
+                        className={`tf-act-item${entry.touches_contribution ? ' is-weighty' : ''}`}
+                      >
+                        <div className="tf-act-item__top">
+                          <time className="num t12 muted" dateTime={entry.at}>
+                            {teamDateOf(entry.at) ?? ''} {describeTime(entry.at)}
+                          </time>
+                          {entry.touches_contribution && (
+                            <span className="tf-act-tag">기여도 반영</span>
+                          )}
+                          <span className="tf-act-who t12">{entry.who ?? '시스템'}</span>
+                        </div>
+                        <div className="tf-act-item__body">
+                          <strong>{entry.label}</strong>
+                          {entry.target_label !== '' && (
+                            href !== null ? (
+                              <span className="muted">
+                                {' · '}
+                                <Link to={href}>{entry.target_label}</Link>
+                              </span>
+                            ) : (
+                              <span className="muted"> · {entry.target_label}</span>
+                            )
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {olderError !== null && <Problem>{olderError}</Problem>}
+                {mayHaveMore && (
+                  <div style={{ marginTop: 'var(--sp-4)', textAlign: 'center' }}>
+                    <button
+                      type="button"
+                      className="btn btn--secondary btn--sm"
+                      disabled={loadingOlder}
+                      onClick={() => void loadOlder()}
+                    >
+                      {loadingOlder ? '불러오는 중…' : '이전 기록 더 보기'}
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </section>

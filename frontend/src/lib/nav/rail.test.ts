@@ -174,8 +174,15 @@ describe('appRailHref — 같은 판단, SPA 주소 (베타 QA)', () => {
     strictEqual(railHref('home', 7), '/kanban.html?project=7');
   });
 
+  it('프로젝트 보조 화면에서도 프로젝트를 바꾸면 같은 화면에 머무른다', () => {
+    for (const screen of ['chat', 'calendar', 'reports', 'notifications', 'activity', 'search'] as const) {
+      strictEqual(appRailHref(screen, 7), `/project/7/${screen}`, screen);
+      strictEqual(railHref(screen, 7), `/${screen}.html?project=7`, screen);
+    }
+  });
+
   it('회의 화면에서 프로젝트를 바꾸면 그 프로젝트의 칸반으로', () => {
-    for (const screen of ['lobby', 'review', 'record', 'chat'] as const) {
+    for (const screen of ['lobby', 'review', 'record'] as const) {
       strictEqual(appRailHref(screen, 7), '/project/7/kanban', screen);
     }
   });

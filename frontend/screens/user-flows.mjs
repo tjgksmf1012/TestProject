@@ -277,6 +277,20 @@ export async function exerciseUserFlows(browser, base) {
     await demo.getByRole('button', { name: '예시: 스프린트 회의', exact: true }).click();
     await demo.getByRole('button', { name: '규칙 예시 실행', exact: true }).click();
     await demo.getByRole('heading', { name: '업무 키워드가 있는 발언' }).waitFor();
+    const demoScrollable = await demo.locator('main.demo-lab__standalone .pane__body').evaluate((el) => ({
+      overflowY: getComputedStyle(el).overflowY,
+      canScroll: el.scrollHeight > el.clientHeight,
+    }));
+    assert.equal(demoScrollable.overflowY, 'auto', '로그아웃 AI 데모 랩 본문 세로 스크롤 확인');
+    assert.equal(demoScrollable.canScroll, true, '로그아웃 AI 데모 랩 본문 실제 스크롤 가능 확인');
+
+    // ?next= 로그인 복귀 흐름 검증
+    await demo.goto(`${base}/app/project/1/kanban`);
+    await demo.waitForURL(/\/app\/login\?next=%2Fproject%2F1%2Fkanban/);
+    await demo.getByLabel('이메일', { exact: true }).fill('minsu@example.com');
+    await demo.getByLabel('비밀번호', { exact: true }).fill('teamflow-demo');
+    await demo.getByRole('button', { name: '로그인', exact: true }).click();
+    await demo.waitForURL(/\/app\/project\/1\/kanban/);
 
     // CHAT-006·007 첨부 업로드·구성원 인증 다운로드·외부인 차단 + 멘션 집계
     const tinyPng = Buffer.from(
@@ -332,6 +346,57 @@ export async function exerciseUserFlows(browser, base) {
     assert(icsText.includes('BEGIN:VCALENDAR') && icsText.includes('스모크 연동 회의'));
     assert.equal((await fresh.request.get(`${base}/api/projects/1/calendar.ics`)).status(), 403);
 
+    // SPA 채팅 실시간 WS 수신 · 이미지 첨부 · 반응 토글(PUT null) · 멘션 배지 · 음성 채널 회의 시작
+    const spaChat = await owner.newPage();
+    spaChat.on('pageerror', (error) => errors.push(error.message));
+    const mateChat = await teammate.newPage();
+    mateChat.on('pageerror', (error) => errors.push(error.message));
+    await spaChat.goto(`${base}/app/project/1/chat`);
+    await spaChat.locator('.tf-chat-channel-btn', { hasText: '스모크대화' }).click();
+    await mateChat.goto(`${base}/app/project/1/chat`);
+    await mateChat.locator('.tf-chat-channel-btn', { hasText: '스모크대화' }).click();
+    await mateChat.getByText('스모크 이미지 첨부 확인').waitFor({ timeout: 10000 });
+    await mateChat.getByText(/나를 부른 글 \d+건/).waitFor({ timeout: 10000 });
+
+    await spaChat.locator('.tf-chat-composer input[type="file"]').setInputFiles({
+      name: 'spa-smoke.png',
+      mimeType: 'image/png',
+      buffer: tinyPng,
+    });
+    await spaChat.locator('.tf-chat-composer textarea').fill('@이하늘 SPA 실시간 첨부 확인');
+    await spaChat.getByRole('button', { name: '보내기', exact: true }).click();
+    await spaChat.locator('img.tf-chat-att-img').last().waitFor({ timeout: 10000 });
+    await mateChat.getByText('SPA 실시간 첨부 확인').waitFor({ timeout: 10000 });
+
+    const lastMsg = spaChat.locator('article.tf-chat-msg').last();
+    await lastMsg.getByRole('button', { name: '+ 반응', exact: true }).click();
+    await lastMsg.getByRole('button', { name: '확인했어요', exact: true }).click();
+    const okChip = lastMsg.locator('button.tf-chat-reaction-chip--mine').first();
+    await okChip.waitFor({ timeout: 10000 });
+    assert.equal(await okChip.getAttribute('aria-pressed'), 'true');
+    const removeResp = spaChat.waitForResponse(
+      (res) => res.request().method() === 'PUT' && /\/api\/messages\/\d+\/reaction$/.test(res.url()),
+    );
+    await okChip.click();
+    assert.equal((await removeResp).status(), 200);
+    await okChip.waitFor({ state: 'detached', timeout: 10000 });
+
+    await spaChat.locator('.tf-chat-channel-btn', { hasText: '스모크음성방' }).click();
+    await spaChat.getByRole('button', { name: '새 회의 로비 열기', exact: true }).click();
+    await spaChat.waitForURL(/\/app\/meeting\/\d+\/lobby/, { timeout: 10000 });
+    await spaChat.close();
+    await mateChat.close();
+
+    // SPA 캘린더: 시각 피커 중복 없음 · 음성 채널 선택 · .ics 링크 확인
+    await page.goto(`${base}/app/project/1/calendar`);
+    await page.getByRole('combobox', { name: '회의 시각' }).click();
+    assert.equal(await page.getByRole('option', { name: '10:00', exact: true }).count(), 1);
+    await page.keyboard.press('Escape');
+    await page.getByRole('combobox', { name: '연결할 음성 채널' }).click();
+    await page.getByRole('option', { name: '스모크음성방 (음성)', exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('a[href*="/calendar.ics"]').count(), 1);
+
     // PROJECT-002 SMTP 미설정 시 정직한 503 안내 + AI-REVIEW-009 핵심 구간 검증
     await page.goto(`${base}/app/project/1/settings/general`);
     await page.locator('#invite-email-input').fill('newcomer@example.test');
@@ -344,9 +409,15 @@ export async function exerciseUserFlows(browser, base) {
     }
     await page.goto(`${base}/app/meeting/1/review`);
     await page.locator('h1, h2').first().waitFor();
+    const titleInput = page.locator('input[aria-label*="제목"]').first();
+    if ((await titleInput.count()) > 0) {
+      await titleInput.click();
+      await page.keyboard.type('jk');
+      assert.match(await titleInput.inputValue(), /jk$/);
+    }
     assert.deepEqual(errors, []);
 
-    console.log('✅ 가입 격리·선택 동의 기본값·개별 동의·2인 통화·녹음/최소화/이동·필터·마이크 해제·초점·Ctrl+K·테마·권한/연결/데모·첨부/멘션/ICS/이메일초대/핵심구간 통과');
+    console.log('✅ 가입 격리·선택 동의·개별 동의·2인 통화·녹음/최소화·필터·마이크 해제·초점·Ctrl+K·테마·권한/연결/데모/?next=·SPA 채팅(WS/첨부/반응/음성)·캘린더·이메일초대·검토 입력 통과');
   } finally {
     for (const ctx of contexts) await ctx.close();
   }
