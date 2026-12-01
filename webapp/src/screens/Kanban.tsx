@@ -507,7 +507,13 @@ export default function Kanban() {
   };
 
   const [activeMobileCol, setActiveMobileCol] = useState<string>('todo');
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const scrolledTaskRef = useRef<number | null>(null);
+  const activeFilterCount =
+    (selectedAssignee !== null ? 1 : 0) +
+    (quickFilter !== 'all' ? 1 : 0) +
+    (priorityFilter !== '' ? 1 : 0) +
+    (searchTerm.trim() !== '' ? 1 : 0);
 
   useEffect(() => {
     if (!board.isSuccess || focusedTaskId === null) return;
@@ -639,7 +645,31 @@ export default function Kanban() {
       }
     >
       {cannotLoad === null && tasks.length > 0 && (
-        <div className="kboard-filters" role="group" aria-label="빠른 업무 필터">
+        <div className="tf-kanban-mobile-bar">
+          <input
+            type="search"
+            className="input input--sm tf-kanban-mobile-bar__search"
+            aria-label="모바일 업무 검색"
+            placeholder="업무 검색…"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+          />
+          <button
+            type="button"
+            className={`btn btn--sm ${mobileFiltersOpen || activeFilterCount > 0 ? 'btn--primary' : 'btn--secondary'}`}
+            aria-expanded={mobileFiltersOpen}
+            onClick={() => setMobileFiltersOpen((prev) => !prev)}
+          >
+            {activeFilterCount > 0 ? `필터 (${activeFilterCount})` : '필터'}
+          </button>
+        </div>
+      )}
+      {cannotLoad === null && tasks.length > 0 && (
+        <div
+          className={`kboard-filters kboard-filters--kanban${mobileFiltersOpen ? ' is-mobile-open' : ''}`}
+          role="group"
+          aria-label="빠른 업무 필터"
+        >
           {[
             { id: 'all' as const, label: `전체 (${countText(known ? assigneeFiltered.length : null)})` },
             {
@@ -778,7 +808,7 @@ export default function Kanban() {
             <section
               key={column.status}
               id={`col-${column.status}`}
-              className={`col${overCol === column.status ? ' col--over' : ''}`}
+              className={`col${overCol === column.status ? ' col--over' : ''}${activeMobileCol === column.status ? ' col--mobile-active' : ''}`}
               aria-label={`${column.label} ${column.tasks.length}건`}
               onDragOver={(e) => {
                 if (e.dataTransfer.types.includes(TASK_DRAG_TYPE)) {

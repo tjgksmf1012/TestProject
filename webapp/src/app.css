@@ -7290,14 +7290,179 @@ body {
   }
 }
 
-/* 9. 모바일 네이티브 바텀 시트 모달 & 1열 히어로/모드 선택 (<= 48rem) */
+/* 9. 모바일 네이티브 바텀 시트 모달 & 컴팩트 히어로/모드 선택 (<= 48rem) */
+.tf-kanban-mobile-bar {
+  display: none;
+}
+
+@media (max-width: 54rem) {
+  /* 9a. 50:50 중첩 스크롤 함정 제거 — 로비·달력·보고서·홈 모두 한 페이지로 부드럽게 스크롤 */
+  .panes {
+    display: block;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .panes > .pane {
+    flex: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    width: 100% !important;
+    border-right: 0;
+    border-bottom: 1px solid var(--c-line);
+  }
+  .panes > .pane:last-child {
+    border-bottom: 0;
+  }
+  .panes > .pane > .pane__body {
+    overflow: visible;
+    height: auto;
+    padding: 14px 14px 24px;
+  }
+
+  /* 9b. 홈: 하단 탭바와 중복되는 빠른 이동 카드 제거 + 카드 줄맞춤 교정 */
+  .tf-home-quickbar {
+    display: none;
+  }
+  .mrow {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "status action"
+      "title  action"
+      "date   cov"
+      "ribbon ribbon";
+    column-gap: 10px;
+    row-gap: 6px;
+    padding: 12px 14px;
+  }
+  .mrow__status { grid-area: status; }
+  .mrow__title  { grid-area: title; font-size: var(--fs-14); line-height: 1.35; }
+  .mrow__action { grid-area: action; align-self: center; display: inline-flex; align-items: center; gap: 6px; }
+  .mrow__date   { grid-area: date; }
+  .mrow__ribbon { grid-area: ribbon; min-width: 0; }
+  .mrow__cov    { grid-area: cov; text-align: right; }
+  .mrow--waiting {
+    grid-template-areas:
+      "title  action"
+      "date   cov"
+      "ribbon ribbon";
+  }
+  .mrow--waiting .mrow__status {
+    display: none;
+  }
+  .mrow__status:empty {
+    display: none;
+  }
+  .kboard-filter-chip,
+  .tf-filter-pill {
+    min-height: 34px;
+    padding: 5px 12px;
+    font-size: var(--fs-12);
+  }
+
+  /* 9c. 칸반: 6줄 필터 벽을 1줄 검색+필터 토글로 접고, 선택된 열 1개만 전체 폭 표시 */
+  .tf-kanban-mobile-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px 4px;
+  }
+  .tf-kanban-mobile-bar__search {
+    flex: 1;
+    min-width: 0;
+    min-height: 36px;
+  }
+  .kboard-filters--kanban:not(.is-mobile-open) {
+    display: none;
+  }
+  .kboard-filters--kanban.is-mobile-open {
+    padding: 8px 14px 10px;
+    gap: 6px;
+  }
+  .mobile-col-pills {
+    margin: 4px 14px 8px;
+  }
+  .board {
+    display: block;
+    overflow-x: visible;
+    overflow-y: auto;
+    padding: 0 14px 20px;
+  }
+  .board .col {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    margin: 0;
+  }
+  .board .col:not(.col--mobile-active) {
+    display: none;
+  }
+  .board .col .col__head {
+    padding: 8px 12px;
+  }
+
+  /* 9d. 검토 화면: 중복 헤더 카운트 정리 + 1열 가독성 폼 + 컴팩트 안내 */
+  .pane--candidates > .pane__head {
+    padding: 8px 14px;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .pane--candidates > .pane__head > .pane__title,
+  .pane--candidates > .pane__head > .pane__count {
+    display: none;
+  }
+  .pane--candidates .notice {
+    padding: 8px 12px;
+    font-size: var(--fs-12);
+    line-height: 1.45;
+    margin-bottom: 10px;
+  }
+
+  /* 9e. 채팅 빈 화면 여백 정리 */
+  .tf-chat-main {
+    min-height: 0;
+    flex: 0 1 auto;
+  }
+}
+
 @media (max-width: 48rem) {
   .tf-mobile-hero {
-    padding: var(--sp-5);
+    padding: 14px;
+    gap: 10px;
+    margin-bottom: 14px;
   }
-  .tf-mobile-hero__modes,
+  .tf-mobile-hero__eyebrow {
+    display: none;
+  }
+  .tf-mobile-hero__title {
+    font-size: var(--fs-16);
+  }
+  .tf-mobile-hero__modes {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .tf-hero-mode {
+    padding: 10px 11px;
+    gap: 4px;
+  }
+  .tf-hero-mode__title {
+    font-size: var(--fs-13);
+  }
+  .tf-hero-mode__sub {
+    font-size: var(--fs-11);
+    line-height: 1.35;
+  }
   .tf-mode-picker {
     grid-template-columns: 1fr;
+  }
+  .cand__controls {
+    gap: 10px;
+  }
+  .cand__controls .field {
+    flex: 1 1 100%;
+    min-width: 0;
   }
   .dialog {
     position: fixed;
@@ -7358,7 +7523,9 @@ body {
   .mobile-col-pills [role='tab'],
   .tf-mobile-review-tabs [role='tab'] {
     border-radius: var(--r-sm);
-    min-height: 40px;
+    min-height: 36px;
+    font-size: var(--fs-12);
+    padding: 4px 8px;
   }
   .mobile-col-pills [role='tab'][aria-selected='true'],
   .tf-mobile-review-tabs [role='tab'][aria-selected='true'] {
@@ -7368,20 +7535,58 @@ body {
   }
 }
 
+/* 9f. 좁은 폰 상단바 슬림화 (<= 40rem): 1줄 타이틀+핵심 아이콘 3개, 2줄째는 페이지 액션만 */
 @media (max-width: 40rem) {
+  .appbar {
+    padding: 8px 14px;
+    gap: 6px 8px;
+    align-items: center;
+  }
+  .appbar__title {
+    font-size: var(--fs-16);
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .appbar__meta,
+  .appbar__spacer,
+  .appbar__divider {
+    display: none;
+  }
   .tf-toolbar {
     gap: 6px;
+    flex-shrink: 0;
   }
-  .tf-toolbar .tf-icon-pill > span:not(.tf-notif-badge):not(.visually-hidden),
+  .tf-toolbar .tf-search-pill,
+  .tf-toolbar .tf-theme-pill {
+    display: none;
+  }
+  .tf-toolbar .tf-icon-pill > span:not(.tf-bell-badge):not(.visually-hidden),
   .tf-toolbar .tf-call-pill > span:not(.visually-hidden) {
     display: none;
   }
   .tf-toolbar .tf-icon-pill,
   .tf-toolbar .tf-call-pill {
-    min-width: 40px;
-    min-height: 40px;
-    padding: 0 10px;
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0 8px;
     justify-content: center;
+  }
+  .appbar__actions {
+    flex: 1 0 100%;
+    width: 100%;
+    padding-top: 2px;
+    gap: 8px;
+    justify-content: flex-start;
+  }
+  .appbar__actions .btn,
+  .appbar__actions .dc-cselect__trigger,
+  .appbar__actions .input--compact {
+    min-height: 34px;
+    padding: 5px 11px;
+    font-size: var(--fs-12);
   }
 }
 

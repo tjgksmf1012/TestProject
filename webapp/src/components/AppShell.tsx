@@ -434,7 +434,7 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
 
             <button
               type="button"
-              className="tf-icon-pill tf-icon-pill--square"
+              className="tf-icon-pill tf-icon-pill--square tf-theme-pill"
               onClick={toggleTheme}
               aria-label={isDark ? '라이트 모드로 전환' : '다크 모드로 전환'}
               title={isDark ? '라이트 모드로 전환' : '다크 모드로 전환'}

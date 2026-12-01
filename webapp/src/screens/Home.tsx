@@ -77,7 +77,7 @@ function MeetingRow({
       : `/meeting/${meeting.meeting_id}/lobby`;
 
   return (
-    <div className="mrow">
+    <div className={`mrow${waiting ? ' mrow--waiting' : ''}`}>
       <span className="mrow__status">{!waiting && <StatusChip status={meeting.status} />}</span>
       <span className="mrow__title">
         <Link to={titleDest}>{label}</Link>
