@@ -69,6 +69,22 @@ let myTrack: TrackHealth | undefined;
 let micProblems: string[] = [];
 let socket: WebSocket | null = null;
 let localStream: MediaStream | null = null;
+let meterCtx: AudioContext | null = null;
+
+function notifyParentState(): void {
+  if (!isEmbedded) return;
+  const peerCount = roster.filter((p) => p.user_id !== me).length;
+  window.parent.postMessage(
+    {
+      type: 'teamflow-call-state',
+      micReady,
+      micMuted,
+      summary: $('summary').textContent ?? '',
+      peerCount,
+    },
+    location.origin,
+  );
+}
 
 /** user_id → 연결. 메시라 사람 수만큼 있다. */
 const peers = new Map<string, RTCPeerConnection>();
@@ -141,6 +157,7 @@ function render(): void {
   $('warnings').innerHTML = problems
     .map((w) => `<li>${escapeHtml(plainText(w))}</li>`)
     .join('');
+  notifyParentState();
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -205,17 +222,21 @@ function paintMic(): void {
   $('mic-toggle').hidden = !micOpen(state);
   // 안 열린 마이크에 **한 칸도 안 찬 레벨 막대**가 누워 있었습니다.
   ($('level').parentElement as HTMLElement).hidden = !micOpen(state);
+  notifyParentState();
 }
 
 /** ⚠️ 이게 없으면 마이크가 죽은 걸 회의가 끝난 뒤에 안다. */
 function meterFrom(stream: MediaStream): void {
+  void meterCtx?.close().catch(() => undefined);
   const context = new AudioContext();
+  meterCtx = context;
   const analyser = context.createAnalyser();
   analyser.fftSize = 512;
   context.createMediaStreamSource(stream).connect(analyser);
   const buffer = new Uint8Array(analyser.frequencyBinCount);
 
   const tick = (): void => {
+    if (meterCtx !== context) return;
     analyser.getByteTimeDomainData(buffer);
     let peak = 0;
     for (const value of buffer) peak = Math.max(peak, Math.abs(value - 128));
@@ -376,6 +397,44 @@ function openSocket(): void {
 
 const isEmbedded = params.get('embedded') === '1' && window.parent !== window;
 
+if (isEmbedded) {
+  window.addEventListener('message', (event: MessageEvent) => {
+    if (event.origin !== location.origin) return;
+    const data = event.data as { type?: string; action?: string } | null;
+    if (!data || data.type !== 'teamflow-call-cmd') return;
+    if (data.action === 'toggle-mic') {
+      const track = localStream?.getAudioTracks()[0];
+      if (!track) {
+        void openMic();
+        return;
+      }
+      track.enabled = !track.enabled;
+      micMuted = !track.enabled;
+      paintMic();
+      return;
+    }
+    if (data.action === 'retry-mic') {
+      void openMic();
+      return;
+    }
+    if (data.action === 'reload-mic') {
+      for (const track of localStream?.getAudioTracks() ?? []) track.stop();
+      localStream = null;
+      void openMic().then(() => {
+        const nextTrack = localStream?.getAudioTracks()[0] ?? null;
+        if (!nextTrack) return;
+        for (const pc of peers.values()) {
+          for (const sender of pc.getSenders()) {
+            if (sender.track?.kind === 'audio') {
+              void sender.replaceTrack(nextTrack).catch(() => undefined);
+            }
+          }
+        }
+      });
+    }
+  });
+}
+
 $('record').addEventListener('click', () => {
   if (isEmbedded) {
     window.parent.postMessage({ type: 'teamflow-call-action', action: 'open-record' }, location.origin);
@@ -403,6 +462,8 @@ $('leave').addEventListener('click', () => {
   for (const pc of peers.values()) pc.close();
   for (const ctx of peerMeters.values()) void ctx.close().catch(() => undefined);
   peerMeters.clear();
+  void meterCtx?.close().catch(() => undefined);
+  meterCtx = null;
   for (const track of localStream?.getAudioTracks() ?? []) track.stop();
   if (isEmbedded) {
     window.parent.postMessage(

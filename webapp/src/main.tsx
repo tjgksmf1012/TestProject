@@ -244,3 +244,14 @@ createRoot(container).render(
 );
 
 dropBootShell();
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker
+    .getRegistrations()
+    .then((regs) => {
+      for (const reg of regs) {
+        void reg.update().catch(() => undefined);
+      }
+    })
+    .catch(() => undefined);
+}

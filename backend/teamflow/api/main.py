@@ -6546,6 +6546,14 @@ def search_everything(
 # 잘못됐다는 신호다.
 
 
+_NO_STORE_HEADERS = {
+    "Cache-Control": "no-cache, no-store, must-revalidate",
+    "CDN-Cache-Control": "no-store",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+
+
 class _SpaStaticFiles(StaticFiles):
     """SPA 마운트 — 없는 경로는 index.html 로 돌린다.
 
@@ -6558,11 +6566,39 @@ class _SpaStaticFiles(StaticFiles):
         from starlette.exceptions import HTTPException as StarletteHTTPException
 
         try:
-            return await super().get_response(path, scope)
+            response = await super().get_response(path, scope)
         except StarletteHTTPException as exc:
             if exc.status_code == 404:
-                return await super().get_response("index.html", scope)
-            raise
+                response = await super().get_response("index.html", scope)
+            else:
+                raise
+
+        content_type = response.headers.get("content-type", "")
+        if path.startswith("assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif path in ("", "index.html") or content_type.startswith("text/html"):
+            for k, v in _NO_STORE_HEADERS.items():
+                response.headers[k] = v
+        else:
+            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return response
+
+
+class _WebStaticFiles(StaticFiles):
+    """루트 정적 파일 마운트 — HTML·서비스워커·비해시 자산의 구버전 캐시를 막는다."""
+
+    async def get_response(self, path: str, scope):  # type: ignore[override]
+        response = await super().get_response(path, scope)
+        lower = path.lower()
+        content_type = response.headers.get("content-type", "")
+        if (
+            lower in ("", "index.html", "sw.js", "manifest.webmanifest")
+            or lower.endswith((".html", ".js", ".css"))
+            or content_type.startswith("text/html")
+        ):
+            for k, v in _NO_STORE_HEADERS.items():
+                response.headers[k] = v
+        return response
 
 
 class VoiceMatchIn(BaseModel):
@@ -6710,7 +6746,7 @@ def _mount_frontend(application: FastAPI) -> Path | None:
 
         @application.get("/app", include_in_schema=False)
         async def _spa_root() -> FileResponse:  # pragma: no cover - 정적 파일
-            return FileResponse(SPA_EXPECTED_AT / "index.html")
+            return FileResponse(SPA_EXPECTED_AT / "index.html", headers=_NO_STORE_HEADERS)
 
         application.mount(
             "/app", _SpaStaticFiles(directory=SPA_EXPECTED_AT, html=True), name="spa"
@@ -6722,7 +6758,7 @@ def _mount_frontend(application: FastAPI) -> Path | None:
         return None
 
     application.mount(
-        "/", StaticFiles(directory=FRONTEND_EXPECTED_AT, html=True), name="web"
+        "/", _WebStaticFiles(directory=FRONTEND_EXPECTED_AT, html=True), name="web"
     )
     return FRONTEND_EXPECTED_AT
 

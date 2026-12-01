@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   useConsent,
@@ -11,11 +11,34 @@ import {
   useTracks,
 } from '../api/hooks.ts';
 import { apiFailureText } from '../api/client.ts';
+import {
+  AUDIO_PREFS_KEY,
+  defaultAudioPrefs,
+  parseAudioPrefs,
+  scaleMicLevel,
+  type AudioPrefs,
+} from '@lib/audio/prefs.ts';
 import { describeMeetingWhen } from '@lib/home/next.ts';
 import { describeCaptureMode, EXTRA_CONSENTS } from '@lib/lobby/room.ts';
 import { meetingLabel } from '@lib/ui/naming.ts';
 import { ChatWorkspace } from './ChatWorkspace.tsx';
 import { Problem } from './Problem.tsx';
+
+function readAudioPrefs(): AudioPrefs {
+  try {
+    return parseAudioPrefs(window.localStorage.getItem(AUDIO_PREFS_KEY));
+  } catch {
+    return defaultAudioPrefs();
+  }
+}
+
+function writeAudioPrefs(prefs: AudioPrefs): void {
+  try {
+    window.localStorage.setItem(AUDIO_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    /* ignore storage quota failures */
+  }
+}
 
 type Launch = {
   projectId: number;
@@ -104,7 +127,231 @@ function MeetingRoom({
   const [started, setStarted] = useState(false);
   const [tab, setTab] = useState<'call' | 'record' | 'chat'>('call');
   const [problem, setProblem] = useState<string | null>(null);
+  const [mediaNote, setMediaNote] = useState<string | null>(null);
+  const [camOn, setCamOn] = useState(false);
+  const [screenOn, setScreenOn] = useState(false);
+  const [handRaised, setHandRaised] = useState(false);
+  const [audioPanelOpen, setAudioPanelOpen] = useState(false);
+  const [engineExpanded, setEngineExpanded] = useState(false);
+  const [callState, setCallState] = useState<{
+    micReady: boolean;
+    micMuted: boolean;
+    summary: string;
+    peerCount: number;
+  }>({
+    micReady: false,
+    micMuted: false,
+    summary: '통화 연결을 준비하는 중입니다…',
+    peerCount: 0,
+  });
+  const [audioPrefs, setAudioPrefs] = useState<AudioPrefs>(() => readAudioPrefs());
+  const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
+  const [testingMic, setTestingMic] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
+
   const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const callFrameRef = useRef<HTMLIFrameElement | null>(null);
+  const camVideoRef = useRef<HTMLVideoElement | null>(null);
+  const screenVideoRef = useRef<HTMLVideoElement | null>(null);
+  const camStreamRef = useRef<MediaStream | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
+  const micTestStreamRef = useRef<MediaStream | null>(null);
+  const micTestCtxRef = useRef<AudioContext | null>(null);
+  const micTestRafRef = useRef(0);
+  const micTestGenRef = useRef(0);
+
+  const stopMicTest = useCallback(() => {
+    micTestGenRef.current += 1;
+    cancelAnimationFrame(micTestRafRef.current);
+    micTestStreamRef.current?.getTracks().forEach((t) => t.stop());
+    micTestStreamRef.current = null;
+    void micTestCtxRef.current?.close().catch(() => undefined);
+    micTestCtxRef.current = null;
+    setTestingMic(false);
+    setMicLevel(0);
+  }, []);
+
+  const stopAllMedia = useCallback(() => {
+    camStreamRef.current?.getTracks().forEach((t) => t.stop());
+    camStreamRef.current = null;
+    screenStreamRef.current?.getTracks().forEach((t) => t.stop());
+    screenStreamRef.current = null;
+    setCamOn(false);
+    setScreenOn(false);
+    stopMicTest();
+  }, [stopMicTest]);
+
+  const sendCallCmd = useCallback((action: 'toggle-mic' | 'retry-mic' | 'reload-mic') => {
+    callFrameRef.current?.contentWindow?.postMessage(
+      { type: 'teamflow-call-cmd', action },
+      window.location.origin,
+    );
+  }, []);
+
+  const refreshMics = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const list = await navigator.mediaDevices.enumerateDevices();
+      setMics(list.filter((d) => d.kind === 'audioinput' && d.deviceId !== ''));
+    } catch {
+      /* ignore enumeration failures */
+    }
+  }, []);
+
+  const probeMicListWithPermission = useCallback(async () => {
+    setMediaNote(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setMediaNote('이 브라우저에서는 마이크 장치 목록을 불러올 수 없습니다.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((t) => t.stop());
+      await refreshMics();
+      sendCallCmd('retry-mic');
+      setMediaNote('마이크 장치 목록을 갱신했습니다.');
+    } catch {
+      setMediaNote('마이크 권한을 허용하면 연결된 마이크 이름을 확인할 수 있습니다.');
+    }
+  }, [refreshMics, sendCallCmd]);
+
+  const updateAudioPref = <K extends keyof AudioPrefs>(key: K, value: AudioPrefs[K]) => {
+    setAudioPrefs((prev) => {
+      const next = { ...prev, [key]: value };
+      writeAudioPrefs(next);
+      return next;
+    });
+    if (key !== 'micGain') {
+      sendCallCmd('reload-mic');
+    }
+  };
+
+  const toggleMicTest = async () => {
+    if (testingMic) {
+      stopMicTest();
+      return;
+    }
+    setMediaNote(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setMediaNote('이 브라우저에서는 마이크 점검을 지원하지 않습니다.');
+      return;
+    }
+    const gen = ++micTestGenRef.current;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: audioPrefs.echoCancellation,
+          noiseSuppression: audioPrefs.noiseSuppression,
+          ...(audioPrefs.inputDeviceId !== 'default'
+            ? { deviceId: { ideal: audioPrefs.inputDeviceId } }
+            : {}),
+        },
+      });
+      if (micTestGenRef.current !== gen) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      micTestStreamRef.current = stream;
+      const ctx = new AudioContext();
+      micTestCtxRef.current = ctx;
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      ctx.createMediaStreamSource(stream).connect(analyser);
+      const buf = new Float32Array(analyser.fftSize);
+      setTestingMic(true);
+      const tick = () => {
+        if (micTestGenRef.current !== gen) return;
+        analyser.getFloatTimeDomainData(buf);
+        setMicLevel(scaleMicLevel(buf, audioPrefs.micGain));
+        micTestRafRef.current = requestAnimationFrame(tick);
+      };
+      tick();
+    } catch {
+      stopMicTest();
+      setMediaNote('마이크 권한이 차단되어 점검할 수 없습니다. 브라우저 주소창에서 권한을 확인해 주세요.');
+    }
+  };
+
+  const toggleCamera = async () => {
+    setMediaNote(null);
+    if (camOn) {
+      camStreamRef.current?.getTracks().forEach((t) => t.stop());
+      camStreamRef.current = null;
+      setCamOn(false);
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setMediaNote('이 브라우저에서는 카메라를 지원하지 않습니다.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+        audio: false,
+      });
+      camStreamRef.current = stream;
+      stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+        camStreamRef.current = null;
+        setCamOn(false);
+      });
+      setCamOn(true);
+    } catch {
+      setCamOn(false);
+      setMediaNote('카메라를 찾을 수 없거나 권한이 차단되어 있습니다.');
+    }
+  };
+
+  const toggleScreenShare = async () => {
+    setMediaNote(null);
+    if (screenOn) {
+      screenStreamRef.current?.getTracks().forEach((t) => t.stop());
+      screenStreamRef.current = null;
+      setScreenOn(false);
+      return;
+    }
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      setMediaNote('현재 기기(모바일 브라우저 등)에서는 화면 공유를 지원하지 않습니다.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: false,
+      });
+      screenStreamRef.current = stream;
+      stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+        screenStreamRef.current = null;
+        setScreenOn(false);
+      });
+      setScreenOn(true);
+    } catch {
+      setScreenOn(false);
+      setMediaNote('화면 공유가 취소되었습니다.');
+    }
+  };
+
+  useEffect(() => {
+    if (camVideoRef.current) {
+      camVideoRef.current.srcObject = camOn ? camStreamRef.current : null;
+    }
+  }, [camOn, screenOn, tab, started]);
+
+  useEffect(() => {
+    if (screenVideoRef.current) {
+      screenVideoRef.current.srcObject = screenOn ? screenStreamRef.current : null;
+    }
+  }, [screenOn, tab, started]);
+
+  useEffect(() => {
+    if (!audioPanelOpen) {
+      stopMicTest();
+      return;
+    }
+    setAudioPrefs(readAudioPrefs());
+    void refreshMics();
+  }, [audioPanelOpen, refreshMics, stopMicTest]);
+
+  useEffect(() => () => stopAllMedia(), [stopAllMedia]);
 
   useEffect(() => {
     if (state.initialMode && meetingId === undefined) {
@@ -122,6 +369,7 @@ function MeetingRoom({
   const captureModeView = describeCaptureMode(meetingDetail.data?.capture_mode ?? draftMode);
   const isOfflineSingle = captureModeView.mode === 'single';
   const mine = consent.data?.roster.find((row) => row.user_id === userId);
+  const otherRoster = (consent.data?.roster ?? []).filter((row) => row.user_id !== userId);
   const myTrack = tracks.data?.tracks.find((row) => row.user_id === userId);
   const chosen = meetings.data?.find((meeting) => meeting.meeting_id === meetingId);
   const title = meetingId === undefined ? '회의실 준비' : meetingLabel(chosen?.title, meetingId);
@@ -136,13 +384,32 @@ function MeetingRoom({
     if (!started) return;
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
-      const data = event.data as { type?: string; action?: string; meetingId?: number } | null;
-      if (!data || data.type !== 'teamflow-call-action') return;
+      const data = event.data as {
+        type?: string;
+        action?: string;
+        meetingId?: number;
+        micReady?: boolean;
+        micMuted?: boolean;
+        summary?: string;
+        peerCount?: number;
+      } | null;
+      if (!data) return;
+      if (data.type === 'teamflow-call-state') {
+        setCallState({
+          micReady: Boolean(data.micReady),
+          micMuted: Boolean(data.micMuted),
+          summary: typeof data.summary === 'string' && data.summary ? data.summary : '통화 연결 확인 중…',
+          peerCount: typeof data.peerCount === 'number' ? data.peerCount : 0,
+        });
+        return;
+      }
+      if (data.type !== 'teamflow-call-action') return;
       if (data.action === 'open-record') {
         setTab('record');
         return;
       }
       if (data.action === 'leave' || data.action === 'go-lobby') {
+        stopAllMedia();
         const targetId = data.meetingId ?? meetingId;
         void queryClient.invalidateQueries({ queryKey: ['projects'] });
         void queryClient.invalidateQueries({ queryKey: ['meetings'] });
@@ -156,7 +423,7 @@ function MeetingRoom({
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [started, meetingId, onNavigate, queryClient]);
+  }, [started, meetingId, onNavigate, queryClient, stopAllMedia]);
 
   const close = () => {
     const needsConfirm = started && myTrack?.status === 'recording';
@@ -168,6 +435,7 @@ function MeetingRoom({
     ) {
       return;
     }
+    stopAllMedia();
     publish(null);
     if (state.opener?.isConnected) state.opener.focus();
   };
@@ -297,18 +565,31 @@ function MeetingRoom({
               </div>
               <div className="dc-call-top__actions">
                 {started && (
-                  <button
-                    type="button"
-                    className="dc-btn dc-btn--ghost"
-                    onClick={() => {
-                      publish({ ...state, minimized: true });
-                      requestAnimationFrame(() =>
-                        document.querySelector<HTMLButtonElement>('.meeting-mini button')?.focus(),
-                      );
-                    }}
-                  >
-                    작게 두기
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className={`dc-btn tf-call-top-audio-btn ${audioPanelOpen ? 'dc-btn--blurple' : 'dc-btn--ghost'}`}
+                      aria-expanded={audioPanelOpen}
+                      onClick={() => {
+                        setTab('call');
+                        setAudioPanelOpen((prev) => !prev);
+                      }}
+                    >
+                      마이크 설정
+                    </button>
+                    <button
+                      type="button"
+                      className="dc-btn dc-btn--ghost"
+                      onClick={() => {
+                        publish({ ...state, minimized: true });
+                        requestAnimationFrame(() =>
+                          document.querySelector<HTMLButtonElement>('.meeting-mini button')?.focus(),
+                        );
+                      }}
+                    >
+                      작게 두기
+                    </button>
+                  </>
                 )}
                 <button type="button" className="dc-btn dc-btn--danger" onClick={close}>
                   닫기
@@ -631,7 +912,7 @@ function MeetingRoom({
                     role="tabpanel"
                     aria-labelledby={`room-tab-${key}`}
                     hidden={tab !== key}
-                    className={`meeting-room__panel${key === 'chat' ? ' meeting-room__panel--chat' : ''}`}
+                    className={`meeting-room__panel${key === 'chat' ? ' meeting-room__panel--chat' : ''}${key === 'call' ? ' meeting-room__panel--stage' : ''}`}
                   >
                     {key === 'chat' ? (
                       <ChatWorkspace
@@ -643,12 +924,401 @@ function MeetingRoom({
                           else window.location.assign(`/app${to}`);
                         }}
                       />
-                    ) : (
+                    ) : key === 'record' ? (
                       <iframe
-                        title={key === 'call' ? '실제 음성 통화' : '개별 트랙 녹음'}
-                        src={`/${key === 'call' ? 'call' : 'index'}.html?meeting=${meetingId}&embedded=1`}
+                        title="개별 트랙 녹음"
+                        src={`/index.html?meeting=${meetingId}&embedded=1`}
                         allow="microphone; autoplay"
                       />
+                    ) : (
+                      <div className="tf-stage-shell">
+                        {mediaNote && (
+                          <div className="tf-stage-notice" role="status">
+                            <span>{mediaNote}</span>
+                            <button
+                              type="button"
+                              className="dc-btn dc-btn--ghost tf-stage-notice__close"
+                              onClick={() => setMediaNote(null)}
+                            >
+                              닫기
+                            </button>
+                          </div>
+                        )}
+
+                        <div className="tf-stage-viewport">
+                          <div className="dc-spotlight tf-stage-spotlight">
+                            <div className="dc-spotlight__hdr">
+                              <div className="dc-badge-group">
+                                <span className={`dc-badge ${screenOn ? 'dc-badge--live' : 'dc-badge--ok'}`}>
+                                  {screenOn ? '화면 공유 중' : isOfflineSingle ? '대면 녹음 무대' : '화상·음성 무대'}
+                                </span>
+                                <span className="dc-badge">{callState.summary}</span>
+                              </div>
+                              {screenOn && (
+                                <button
+                                  type="button"
+                                  className="dc-btn dc-btn--danger"
+                                  onClick={() => void toggleScreenShare()}
+                                >
+                                  공유 중지
+                                </button>
+                              )}
+                            </div>
+
+                            {screenOn ? (
+                              <div className="tf-screen-box">
+                                <video
+                                  ref={screenVideoRef}
+                                  autoPlay
+                                  playsInline
+                                  muted
+                                  className="dc-video-el tf-video-screen"
+                                />
+                              </div>
+                            ) : (
+                              <div className="tf-stage-grid">
+                                <div
+                                  className={`dc-cam-tile tf-stage-tile${callState.micReady && !callState.micMuted ? ' dc-cam-tile--speaking' : ''}`}
+                                >
+                                  {camOn ? (
+                                    <video
+                                      ref={camVideoRef}
+                                      autoPlay
+                                      playsInline
+                                      muted
+                                      className="dc-video-el tf-video-cam"
+                                    />
+                                  ) : (
+                                    <div className="tf-stage-avatar-wrap">
+                                      <div className="dc-avatar dc-avatar--lg">
+                                        {(userName || '나').slice(0, 1)}
+                                      </div>
+                                      <span className="t12 muted">
+                                        {trackBadge.recording
+                                          ? `녹음 중 · ${elapsedClock}`
+                                          : !callState.micReady
+                                            ? '마이크 권한 대기'
+                                            : callState.micMuted
+                                              ? '음소거됨'
+                                              : '음성 참여 중'}
+                                      </span>
+                                    </div>
+                                  )}
+                                  <span className="dc-cam-tag">
+                                    {userName} (나)
+                                    {handRaised ? ' · 손 듦' : ''}
+                                    {!callState.micReady
+                                      ? ' · 마이크 꺼짐'
+                                      : callState.micMuted
+                                        ? ' · 음소거'
+                                        : ''}
+                                  </span>
+                                </div>
+
+                                {otherRoster.map((member) => {
+                                  const peerTrack = tracks.data?.tracks.find(
+                                    (row) => row.user_id === member.user_id,
+                                  );
+                                  const peerState =
+                                    peerTrack?.status === 'recording'
+                                      ? `녹음 중 · 청크 ${peerTrack.chunk_count}개`
+                                      : peerTrack?.status === 'completed'
+                                        ? '녹음 완료'
+                                        : member.recording === true
+                                          ? '녹음 동의 · 참여 중'
+                                          : '대기 중';
+                                  return (
+                                    <div
+                                      key={member.user_id}
+                                      className={`dc-cam-tile tf-stage-tile${peerTrack?.status === 'recording' ? ' dc-cam-tile--speaking' : ''}`}
+                                    >
+                                      <div className="tf-stage-avatar-wrap">
+                                        <div className="dc-avatar dc-avatar--lg">
+                                          {(member.name || '?').slice(0, 1)}
+                                        </div>
+                                        <span className="t12 muted">{peerState}</span>
+                                      </div>
+                                      <span className="dc-cam-tag">{member.name}</span>
+                                    </div>
+                                  );
+                                })}
+
+                                {otherRoster.length === 0 && (
+                                  <div className="dc-cam-tile tf-stage-tile tf-stage-tile--empty">
+                                    <svg
+                                      width="26"
+                                      height="26"
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="1.8"
+                                      aria-hidden="true"
+                                    >
+                                      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                                      <circle cx="9" cy="7" r="4" />
+                                      <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+                                      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                                    </svg>
+                                    <span className="t12 muted">다른 팀원의 입장을 기다리는 중입니다</span>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          {screenOn && (
+                            <div className="dc-cam-strip tf-cam-strip">
+                              <div
+                                className={`dc-cam-tile${callState.micReady && !callState.micMuted ? ' dc-cam-tile--speaking' : ''}`}
+                              >
+                                {camOn ? (
+                                  <video
+                                    ref={camVideoRef}
+                                    autoPlay
+                                    playsInline
+                                    muted
+                                    className="dc-video-el tf-video-cam"
+                                  />
+                                ) : (
+                                  <div className="dc-avatar dc-avatar--md">
+                                    {(userName || '나').slice(0, 1)}
+                                  </div>
+                                )}
+                                <span className="dc-cam-tag">
+                                  {userName} (나){handRaised ? ' · 손 듦' : ''}
+                                </span>
+                              </div>
+                              {otherRoster.map((member) => (
+                                <div key={member.user_id} className="dc-cam-tile">
+                                  <div className="dc-avatar dc-avatar--md">
+                                    {(member.name || '?').slice(0, 1)}
+                                  </div>
+                                  <span className="dc-cam-tag">{member.name}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {audioPanelOpen && (
+                          <div className="tf-audio-drawer" aria-label="마이크 및 오디오 설정">
+                            <div className="tf-audio-drawer__head">
+                              <strong className="t13">마이크 · 오디오 장치 설정</strong>
+                              <div className="tf-audio-drawer__head-actions">
+                                <button
+                                  type="button"
+                                  className="dc-btn dc-btn--ghost"
+                                  onClick={() => void probeMicListWithPermission()}
+                                >
+                                  장치 다시 찾기
+                                </button>
+                                <button
+                                  type="button"
+                                  className="dc-btn dc-btn--ghost"
+                                  onClick={() => setAudioPanelOpen(false)}
+                                >
+                                  접기
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="tf-audio-drawer__grid">
+                              <label className="tf-audio-field">
+                                <span className="t12 muted">입력 마이크</span>
+                                <select
+                                  className="dc-input"
+                                  value={audioPrefs.inputDeviceId}
+                                  onChange={(event) =>
+                                    updateAudioPref('inputDeviceId', event.target.value)
+                                  }
+                                >
+                                  <option value="default">시스템 기본 마이크</option>
+                                  {mics.map((device, idx) => (
+                                    <option key={device.deviceId} value={device.deviceId}>
+                                      {device.label || `마이크 ${idx + 1}`}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+
+                              <label className="tf-audio-field">
+                                <span className="t12 muted">
+                                  입력 감도 (<span className="num">{audioPrefs.micGain}%</span>)
+                                </span>
+                                <input
+                                  type="range"
+                                  min={50}
+                                  max={150}
+                                  step={5}
+                                  value={audioPrefs.micGain}
+                                  onChange={(event) =>
+                                    updateAudioPref('micGain', Number(event.target.value))
+                                  }
+                                />
+                              </label>
+
+                              <div className="tf-audio-toggles">
+                                <label className="dc-consent-check">
+                                  <input
+                                    type="checkbox"
+                                    checked={audioPrefs.echoCancellation}
+                                    onChange={(event) =>
+                                      updateAudioPref('echoCancellation', event.target.checked)
+                                    }
+                                  />
+                                  <span>에코 제거</span>
+                                </label>
+                                <label className="dc-consent-check">
+                                  <input
+                                    type="checkbox"
+                                    checked={audioPrefs.noiseSuppression}
+                                    onChange={(event) =>
+                                      updateAudioPref('noiseSuppression', event.target.checked)
+                                    }
+                                  />
+                                  <span>잡음 억제</span>
+                                </label>
+                              </div>
+
+                              <div className="tf-audio-test">
+                                <button
+                                  type="button"
+                                  className={`dc-btn ${testingMic ? 'dc-btn--danger' : 'dc-btn--blurple'}`}
+                                  onClick={() => void toggleMicTest()}
+                                >
+                                  {testingMic ? '점검 중지' : '마이크 점검'}
+                                </button>
+                                <div className="tf-audio-meter" aria-hidden="true">
+                                  <span style={{ width: `${micLevel}%` }} />
+                                </div>
+                                <span className="t12 num muted">{micLevel}%</span>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="dc-call-dock tf-call-dock" role="toolbar" aria-label="통화 미디어 제어">
+                          <button
+                            type="button"
+                            className={`dc-dock-btn ${
+                              !callState.micReady
+                                ? 'dc-dock-btn--locked'
+                                : callState.micMuted
+                                  ? 'dc-dock-btn--off'
+                                  : 'dc-dock-btn--on'
+                            }`}
+                            aria-pressed={callState.micReady && !callState.micMuted}
+                            onClick={() =>
+                              sendCallCmd(callState.micReady ? 'toggle-mic' : 'retry-mic')
+                            }
+                          >
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                              <line x1="12" y1="19" x2="12" y2="23" />
+                              <line x1="8" y1="23" x2="16" y2="23" />
+                            </svg>
+                            <span>
+                              {!callState.micReady
+                                ? '마이크 허용'
+                                : callState.micMuted
+                                  ? '음소거됨'
+                                  : '마이크 켜짐'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            className={`dc-dock-btn ${camOn ? 'dc-dock-btn--on' : ''}`}
+                            aria-pressed={camOn}
+                            onClick={() => void toggleCamera()}
+                          >
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                              <polygon points="23 7 16 12 23 17 23 7" />
+                              <rect x="1" y="5" width="15" height="14" rx="2" />
+                            </svg>
+                            <span>{camOn ? '카메라 끄기' : '카메라 켜기'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            className={`dc-dock-btn ${screenOn ? 'dc-dock-btn--on' : ''}`}
+                            aria-pressed={screenOn}
+                            onClick={() => void toggleScreenShare()}
+                          >
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                              <rect x="2" y="3" width="20" height="14" rx="2" />
+                              <line x1="8" y1="21" x2="16" y2="21" />
+                              <line x1="12" y1="17" x2="12" y2="21" />
+                            </svg>
+                            <span>{screenOn ? '공유 중지' : '화면 공유'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            className={`dc-dock-btn ${handRaised ? 'dc-dock-btn--on' : ''}`}
+                            aria-pressed={handRaised}
+                            onClick={() => setHandRaised((prev) => !prev)}
+                          >
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                              <path d="M18 11V6a2 2 0 0 0-4 0v4" />
+                              <path d="M14 10V4a2 2 0 0 0-4 0v6" />
+                              <path d="M10 10.5V6a2 2 0 0 0-4 0v8" />
+                              <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
+                            </svg>
+                            <span>{handRaised ? '손내리기' : '손들기'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            className={`dc-dock-btn ${audioPanelOpen ? 'dc-dock-btn--on' : ''}`}
+                            aria-expanded={audioPanelOpen}
+                            onClick={() => setAudioPanelOpen((prev) => !prev)}
+                          >
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                              <line x1="4" y1="21" x2="4" y2="14" />
+                              <line x1="4" y1="10" x2="4" y2="3" />
+                              <line x1="12" y1="21" x2="12" y2="12" />
+                              <line x1="12" y1="8" x2="12" y2="3" />
+                              <line x1="20" y1="21" x2="20" y2="16" />
+                              <line x1="20" y1="12" x2="20" y2="3" />
+                              <line x1="1" y1="14" x2="7" y2="14" />
+                              <line x1="9" y1="8" x2="15" y2="8" />
+                              <line x1="17" y1="16" x2="23" y2="16" />
+                            </svg>
+                            <span>오디오 설정</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            className={`dc-dock-btn ${trackBadge.recording ? 'dc-dock-btn--rec' : ''}`}
+                            onClick={() => setTab('record')}
+                          >
+                            <span>{trackBadge.recording ? `녹음 중 ${elapsedClock}` : '녹음 탭'}</span>
+                          </button>
+                        </div>
+
+                        <div className={`tf-call-engine${engineExpanded ? ' is-expanded' : ''}`}>
+                          <div className="tf-call-engine__bar">
+                            <span className="t12 muted">실시간 WebRTC 음성 연결</span>
+                            <button
+                              type="button"
+                              className="dc-btn dc-btn--ghost tf-call-engine__toggle"
+                              aria-expanded={engineExpanded}
+                              onClick={() => setEngineExpanded((prev) => !prev)}
+                            >
+                              {engineExpanded ? '연결 상세 접기' : '연결 상세 펼치기'}
+                            </button>
+                          </div>
+                          <iframe
+                            ref={callFrameRef}
+                            title="실제 음성 통화"
+                            src={`/call.html?meeting=${meetingId}&embedded=1`}
+                            allow="microphone; autoplay"
+                            className="tf-call-engine__frame"
+                          />
+                        </div>
+                      </div>
                     )}
                   </section>
                 ))}

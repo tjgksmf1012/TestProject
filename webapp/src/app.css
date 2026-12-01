@@ -4204,8 +4204,8 @@ input[type="checkbox"] {
   color: var(--c-ink);
   border: 1px solid var(--c-line-strong);
 }
-.dc-btn--ghost:hover,
-.dc-dock-btn:hover {
+.dc-btn--ghost:not([aria-disabled='true']):hover,
+.dc-dock-btn:not(.dc-dock-btn--on):not(.dc-dock-btn--rec):not(.dc-dock-btn--off):not([aria-disabled='true']):hover {
   background: var(--c-sunken);
   border-color: var(--c-evidence);
 }
@@ -4214,10 +4214,20 @@ input[type="checkbox"] {
   color: var(--c-ink-inverse);
   border-color: var(--c-ok);
 }
+.dc-dock-btn--on:not([aria-disabled='true']):hover {
+  background: var(--c-ok);
+  color: var(--c-ink-inverse);
+  border-color: var(--c-ink);
+}
 .dc-dock-btn--rec {
   background: var(--c-danger);
   color: var(--c-ink-inverse);
   border-color: var(--c-danger);
+}
+.dc-dock-btn--rec:not([aria-disabled='true']):hover {
+  background: var(--c-danger);
+  color: var(--c-ink-inverse);
+  border-color: var(--c-ink);
 }
 .dc-dock-btn--locked {
   background: rgba(240, 178, 50, 0.1);
@@ -7388,6 +7398,350 @@ body {
   .tf-hero-mode__badge,
   .tf-mode-banner__badge {
     border: 1px solid CanvasText;
+  }
+  .tf-audio-meter span {
+    background: Highlight;
+  }
+  .dc-dock-btn--on,
+  .dc-dock-btn--rec {
+    border: 2px solid Highlight;
+    font-weight: var(--fw-bold);
+  }
+}
+
+/* 11. 화상·음성 통화 스테이지 (카메라 · 화면 공유 · 인라인 마이크 설정 · 하단 컨트롤 독) */
+.dc-call-shell .meeting-room__panel--stage {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+.dc-call-shell .meeting-room__panel--stage[hidden] {
+  display: none;
+}
+
+.tf-stage-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.tf-stage-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--r-md);
+  background: var(--c-unknown-tint);
+  border: 1px solid var(--c-unknown-line);
+  color: var(--c-ink);
+  font-size: var(--fs-13);
+  flex-shrink: 0;
+}
+.tf-stage-notice__close {
+  flex: 0 0 auto;
+  min-height: 30px;
+  padding: 4px 10px;
+}
+
+.tf-stage-viewport {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 0 auto;
+  min-height: 0;
+}
+
+.tf-stage-spotlight {
+  flex: 1 0 auto;
+  min-height: 184px;
+  gap: 12px;
+  justify-content: flex-start;
+}
+
+.tf-screen-box {
+  flex: 1;
+  min-height: 200px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: var(--r-md);
+  background: var(--c-surface);
+  border: 1px solid var(--c-line);
+}
+
+.tf-video-screen {
+  max-height: 360px;
+  object-fit: contain;
+}
+
+.tf-video-cam {
+  width: 100%;
+  height: 100%;
+  max-height: 220px;
+  object-fit: cover;
+  transform: scaleX(-1);
+}
+
+.tf-stage-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+  min-height: 152px;
+}
+
+.tf-stage-tile {
+  min-height: 148px;
+  border-radius: var(--r-lg);
+  border: 2px solid var(--c-line);
+  background: var(--c-surface);
+}
+
+.tf-stage-tile--empty {
+  border-style: dashed;
+  background: var(--c-sunken);
+  color: var(--c-ink-muted);
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  text-align: center;
+}
+
+.tf-stage-avatar-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 14px 12px 32px;
+  text-align: center;
+}
+
+.dc-avatar--md {
+  width: 44px;
+  height: 44px;
+  font-size: var(--fs-16);
+}
+
+.tf-cam-strip {
+  height: 108px;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+}
+
+.tf-audio-drawer {
+  background: var(--c-surface);
+  border: 1px solid var(--c-line-strong);
+  border-radius: var(--r-lg);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
+}
+
+.tf-audio-drawer__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tf-audio-drawer__head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tf-audio-drawer__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  align-items: center;
+}
+
+.tf-audio-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tf-audio-toggles {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.tf-audio-test {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tf-audio-meter {
+  flex: 1;
+  height: 10px;
+  border-radius: var(--r-full);
+  background: var(--c-sunken);
+  border: 1px solid var(--c-line-strong);
+  overflow: hidden;
+  min-width: 60px;
+}
+
+.tf-audio-meter span {
+  display: block;
+  height: 100%;
+  background: var(--c-ok);
+  transition: width 90ms linear;
+}
+
+.tf-call-dock {
+  padding: 10px 12px;
+  border-radius: var(--r-lg);
+  background: var(--c-surface);
+  border: 1px solid var(--c-line);
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.tf-call-dock .dc-dock-btn {
+  min-height: 42px;
+  border-radius: var(--r-full);
+  padding: 0 15px;
+}
+
+.tf-call-engine {
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-md);
+  background: var(--c-surface);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+.tf-call-engine__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--c-sunken);
+  border-bottom: 1px solid var(--c-line);
+}
+
+.tf-call-engine__toggle {
+  min-height: 28px;
+  padding: 3px 10px;
+  font-size: var(--fs-12);
+}
+
+.dc-call-shell .meeting-room__panel iframe.tf-call-engine__frame {
+  width: 100%;
+  height: 64px;
+  min-height: 64px;
+  border: 0;
+  border-radius: 0;
+  display: block;
+}
+
+.tf-call-engine.is-expanded iframe.tf-call-engine__frame {
+  height: 260px;
+  min-height: 260px;
+}
+
+@media (max-width: 54rem) {
+  .dc-call-shell.dc-call-shell--portal:not(.dc-call-shell--compact) {
+    height: 94dvh;
+    max-height: 94dvh;
+    overflow: hidden;
+  }
+  .dc-call-shell--portal .dc-call-top {
+    height: auto;
+    min-height: 0;
+    padding: 10px 12px;
+    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .dc-call-shell--portal .dc-call-top__left {
+    min-width: 0;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .dc-call-shell--portal .dc-call-top__title {
+    font-size: var(--fs-14);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .dc-call-shell--portal .dc-call-top__actions {
+    width: 100%;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+  .tf-call-top-audio-btn {
+    display: none;
+  }
+  .dc-call-shell--portal .dc-call-desc {
+    display: none;
+  }
+  .dc-call-stage-wrap {
+    padding: 8px 12px 10px;
+    gap: 8px;
+  }
+  .tf-stage-spotlight {
+    min-height: 0;
+    padding: 10px;
+    gap: 8px;
+  }
+  .tf-stage-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    min-height: 0;
+  }
+  .tf-stage-tile {
+    min-height: 118px;
+  }
+  .tf-stage-tile:first-child {
+    grid-column: 1 / -1;
+    min-height: 148px;
+  }
+  .tf-video-cam {
+    max-height: 164px;
+  }
+  .tf-audio-drawer__grid {
+    grid-template-columns: 1fr;
+  }
+  .tf-call-dock {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 8px;
+    gap: 6px;
+    box-shadow: var(--shadow-pop);
+  }
+  .tf-call-dock .dc-dock-btn {
+    width: 100%;
+    min-height: 40px;
+    justify-content: center;
+    padding: 0 6px;
+    font-size: var(--fs-11);
+    gap: 4px;
   }
 }
 

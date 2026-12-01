@@ -31,7 +31,7 @@
  * 어긋나서 조용히 실패합니다. `npm run build:demo` 뒤에 올려야 합니다.
  */
 
-const CACHE = 'teamflow-shell-v1';
+const CACHE = 'teamflow-shell-v2';
 
 /**
  * 껍데기. 이게 있으면 오프라인에서도 화면이 뜬다.
@@ -163,6 +163,7 @@ self.addEventListener('fetch', (event) => {
 
   // ⚠️ API 는 지나간다. 위 주석의 이유 — 지운 자료가 폰에 남으면 안 된다.
   if (url.pathname.startsWith('/api/')) return;
+  if (url.pathname === '/app' || url.pathname.startsWith('/app/')) return;
 
   // 청크 업로드·다운로드도 마찬가지.
   if (url.pathname.includes('/tracks/')) return;
@@ -172,7 +173,7 @@ self.addEventListener('fetch', (event) => {
       // 네트워크를 먼저 본다. 껍데기가 바뀌었을 때 옛것을 계속 보여주면
       // 서버와 화면이 어긋난 채로 돈다.
       try {
-        const fresh = await fetch(request);
+        const fresh = await fetch(request, { cache: 'no-cache' });
         if (fresh.ok) {
           const cache = await caches.open(CACHE);
           cache.put(request, fresh.clone());
