@@ -15,6 +15,7 @@ import {
   pickMimeType,
   RECOMMENDED_BITS_PER_SECOND,
 } from './capture.ts';
+import { readStoredAudioPrefs } from '../audio/prefs.ts';
 import type {
   AudioTrackHandle,
   MediaAdapter,
@@ -25,6 +26,9 @@ import type { AppliedAudioSettings } from './capture.ts';
 import type { PendingChunk, UploadTransport } from './upload-queue.ts';
 
 export class BrowserMediaAdapter implements MediaAdapter {
+  /** 최근 획득한 녹음 MediaStream (볼륨 미터가 중복 getUserMedia 없이 재사용). */
+  lastStream: MediaStream | null = null;
+
   isSecureContext(): boolean {
     // getUserMedia 는 HTTPS(또는 localhost)에서만 열린다.
     // 무료 HTTPS 는 Cloudflare Tunnel 로 얻는다 (docs/11 §3).
@@ -45,8 +49,13 @@ export class BrowserMediaAdapter implements MediaAdapter {
         if ((e as { name?: string })?.name === 'NotFoundError') throw e;
       }
     }
+    const prefs = readStoredAudioPrefs();
+    const audioConstraints: MediaTrackConstraints = {
+      ...MULTITRACK_AUDIO_CONSTRAINTS,
+      ...(prefs.inputDeviceId !== 'default' ? { deviceId: { ideal: prefs.inputDeviceId } } : {}),
+    };
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: MULTITRACK_AUDIO_CONSTRAINTS,
+      audio: audioConstraints,
       video: false,
     });
     const track = stream.getAudioTracks()[0];
@@ -55,6 +64,7 @@ export class BrowserMediaAdapter implements MediaAdapter {
       err.name = 'NotFoundError';
       throw err;
     }
+    this.lastStream = stream;
     return new BrowserAudioTrack(stream, track);
   }
 

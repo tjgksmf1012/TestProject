@@ -496,15 +496,15 @@ describe('저장된 ②③ 선택 (결함 94)', () => {
 
   it('⭐ 저장된 거부를 그대로 돌려준다', () => {
     const saved = savedExtraConsents(
-      [entry({ raw_audio_retention: false, voiceprint_storage: false })],
+      [entry({ raw_audio_retention: false })],
       1,
     );
-    deepStrictEqual(saved, { rawAudio: false, voiceprint: false });
+    deepStrictEqual(saved, { rawAudio: false });
   });
 
   it('⭐ 아직 답 안 한 것은 `null` — 거부와 다르다', () => {
     // `null` 을 `false` 로 접으면 화면이 "거부함" 으로 그립니다.
-    deepStrictEqual(savedExtraConsents([entry({})], 1), { rawAudio: null, voiceprint: null });
+    deepStrictEqual(savedExtraConsents([entry({})], 1), { rawAudio: null });
   });
 
   it('남의 답을 내 것으로 쓰지 않는다', () => {
@@ -515,10 +515,9 @@ describe('저장된 ②③ 선택 (결함 94)', () => {
     deepStrictEqual(savedExtraConsents(roster, 1).rawAudio, true);
   });
 
-  it('명단에 내가 없으면 둘 다 `null`', () => {
+  it('명단에 내가 없으면 `null`', () => {
     deepStrictEqual(savedExtraConsents([entry({ user_id: 9 })], 1), {
       rawAudio: null,
-      voiceprint: null,
     });
   });
 });
@@ -835,26 +834,24 @@ describe('따로 받는 동의 ②③ 의 글 (결함 335)', () => {
   // ⚠️ **낱말을 세는 자가 아닙니다.** 「거부」라는 글자가 있는지가 아니라
   // **거부해도 된다고 말하는가**를 봅니다 — 「거부하면 회의를 못 합니다」도
   // 「거부」를 담고 있지만 요구를 어깁니다.
-  it('⭐ 둘 다 「거부해도 됩니다」를 말한다', () => {
+  it('⭐ 둘 다 「거부해도 됩니다」를 말하고 불필요한 성문 동의는 묻지 않는다', () => {
     for (const item of EXTRA_CONSENTS) {
       ok(item.hint.startsWith('거부해도 됩니다'), `${item.label} → ${item.hint}`);
     }
+    strictEqual(
+      EXTRA_CONSENTS.some((c) => (c.key as string) === 'voiceprint'),
+      false,
+      '트랙으로 화자가 이미 확정되고 오프라인도 익명 화자(사람 1·2)를 쓰므로 성문 동의를 묻지 않습니다',
+    );
   });
 
-  it('⭐ 거부하면 어떻게 되는지를 말한다 — ② 는 지우고 ③ 는 잃을 것이 없다', () => {
+  it('⭐ 거부하면 원본 오디오를 바로 지운다고 말한다', () => {
     const byKey = new Map(EXTRA_CONSENTS.map((c) => [c.key, c.hint]));
     const rawAudio = byKey.get('rawAudio') ?? '';
-    const voiceprint = byKey.get('voiceprint') ?? '';
     ok(/지웁니다/.test(rawAudio), rawAudio);
-    // ③ 은 `docs/07` §2.3 의 "멀티트랙 모드면 애초에 불필요" 입니다.
-    ok(/트랙별 녹음/.test(voiceprint), voiceprint);
   });
 
   it('⛔ 성문이 화자 식별을 **더 잘 하게 한다**고 말하지 않는다', () => {
-    // 파이프라인이 `speaker_source` 에 쓰는 값은 `"track"` 한 곳뿐이고
-    // `Voiceprint(` 를 만드는 프로덕션 코드는 0곳입니다. 성문에 동의해도
-    // 화자 식별은 한 자도 좋아지지 않습니다 — 없는 이득을 내걸고 받는
-    // 동의는 동의가 아닙니다.
     for (const item of EXTRA_CONSENTS) {
       ok(
         !/(더 잘|정확(도|하게)|잘 알아).*(화자|목소리)|화자.*(더 잘|정확)/.test(item.hint),

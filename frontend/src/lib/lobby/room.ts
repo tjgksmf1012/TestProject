@@ -558,18 +558,44 @@ export function captureAlerts(track: TrackHealth | undefined): string[] {
 /** 아직 응답하지 않은 선택 동의는 미리 체크하지 않습니다. */
 export const DEFAULT_OPTIONAL_CONSENT = false;
 
+/**
+ * 녹음 방식(`capture_mode`)별 안내 문구 — 온라인 통화와 오프라인 대면 녹음의
+ * 차이를 정직하게 한 벌로 설명합니다.
+ */
+export interface CaptureModeView {
+  mode: 'multitrack' | 'single';
+  badge: string;
+  title: string;
+  summary: string;
+  speakerNote: string;
+}
+
+export function describeCaptureMode(mode: string | null | undefined): CaptureModeView {
+  if (mode === 'single') {
+    return {
+      mode: 'single',
+      badge: '오프라인 대면',
+      title: '기기 한 대로 같이 녹음',
+      summary: '한 자리에 모여 이 기기 마이크로 회의 전체를 녹음합니다.',
+      speakerNote:
+        '개인 성문은 저장하지 않고, 목소리 흐름에 따라 사람 1·사람 2… 형태로 대화 내용을 자동 분류합니다.',
+    };
+  }
+  return {
+    mode: 'multitrack',
+    badge: '온라인 통화',
+    title: '각자 기기에서 녹음',
+    summary: '참여자 각자의 기기(트랙)에서 음성을 받아 누가 말했는지 바로 기록합니다.',
+    speakerNote: '이미 어느 계정의 음성인지 알고 있으므로 별도 목소리 분석·성문 수집이 필요 없습니다.',
+  };
+}
+
 export const EXTRA_CONSENTS = [
   {
     key: 'rawAudio',
     id: 'keep-audio',
-    label: '원본 음성 보관',
-    hint: '거부해도 됩니다 — 그러면 회의록을 만든 뒤 원본을 바로 지웁니다',
-  },
-  {
-    key: 'voiceprint',
-    id: 'keep-voiceprint',
-    label: '목소리 특징 저장',
-    hint: '거부해도 됩니다 — 트랙별 녹음이라 화자는 이미 확정입니다. 성문 저장·자동 매칭은 아직 지원하지 않습니다',
+    label: '원본 음성 보관 (선택)',
+    hint: '거부해도 됩니다 — 그러면 회의록을 만든 뒤 원본 오디오를 바로 지웁니다',
   },
 ] as const;
 
@@ -578,11 +604,10 @@ export type ExtraConsent = (typeof EXTRA_CONSENTS)[number];
 export function savedExtraConsents(
   roster: readonly RosterEntry[],
   userId: number,
-): { rawAudio: boolean | null; voiceprint: boolean | null } {
+): { rawAudio: boolean | null } {
   const mine = roster.find((entry) => entry.user_id === userId);
   return {
     rawAudio: mine?.raw_audio_retention ?? null,
-    voiceprint: mine?.voiceprint_storage ?? null,
   };
 }
 
@@ -915,8 +940,10 @@ export interface RecordAffordance {
 export function recordAffordance(
   /** 아직 시작할 수 있는 국면인가 (`lobbyPhase(status).canStart`). */
   stillStartable: boolean,
-  /** 전원이 동의했는가 (`canStart(roster)`). */
+  /** 녹음을 시작할 동의 조건이 충족됐는가 (온라인은 전원, 오프라인 단일 기기는 녹음 진행자 본인 동의). */
   consentReady: boolean,
+  /** 녹음 방식 (`multitrack` | `single`). */
+  captureMode: string | null | undefined = 'multitrack',
 ): RecordAffordance {
   if (!stillStartable) {
     return {
@@ -928,9 +955,15 @@ export function recordAffordance(
   if (!consentReady) {
     return {
       enabled: false,
-      label: '전원 동의 후 시작할 수 있습니다',
+      label:
+        captureMode === 'single'
+          ? '참석자 안내 및 동의 확인 후 시작할 수 있습니다'
+          : '전원 동의 후 시작할 수 있습니다',
       callLabel: '통화도 전원 동의 후에',
     };
+  }
+  if (captureMode === 'single') {
+    return { enabled: true, label: '대면 녹음 시작하기', callLabel: '대면 회의는 한 기기로 녹음합니다' };
   }
   return { enabled: true, label: '녹음 화면으로', callLabel: '통화로 회의하기' };
 }

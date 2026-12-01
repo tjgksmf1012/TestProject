@@ -11,6 +11,7 @@
  */
 
 import { bylineHtml } from '../lib/ui/byline.ts';
+import { readStoredAudioPrefs } from '../lib/audio/prefs.ts';
 import { isSessionExpired, loginUrlFor, safeApiBase, type Me } from '../lib/auth/session.ts';
 import {
   CALL_AUDIO_CONSTRAINTS,
@@ -148,9 +149,15 @@ function render(): void {
 
 async function openMic(): Promise<void> {
   try {
+    const prefs = readStoredAudioPrefs();
+    const audioConstraints: MediaTrackConstraints = {
+      ...CALL_AUDIO_CONSTRAINTS,
+      echoCancellation: prefs.echoCancellation,
+      noiseSuppression: prefs.noiseSuppression,
+      ...(prefs.inputDeviceId !== 'default' ? { deviceId: { ideal: prefs.inputDeviceId } } : {}),
+    };
     localStream = await navigator.mediaDevices.getUserMedia({
-      // ⚠️ 같은 방에서 쓰던 설정과 두 개가 반대다 (docs/15 §2.2).
-      audio: { ...CALL_AUDIO_CONSTRAINTS },
+      audio: audioConstraints,
     });
   } catch {
     micReady = false;

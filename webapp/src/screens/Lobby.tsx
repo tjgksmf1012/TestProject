@@ -18,6 +18,7 @@ import {
 } from '../api/hooks.ts';
 import {
   captureAlerts,
+  describeCaptureMode,
   lobbyPhase,
   meetingTitleProblem,
   memberStatuses,
@@ -153,18 +154,20 @@ export default function Lobby() {
   };
 
   const mine = me !== null && me !== undefined ? roster.find((r) => r.user_id === me.user_id) : undefined;
-  const saved = me !== null && me !== undefined ? savedExtraConsents(roster, me.user_id) : { rawAudio: null, voiceprint: null };
+  const saved = me !== null && me !== undefined ? savedExtraConsents(roster, me.user_id) : { rawAudio: null };
   const [rawAudio, setRawAudio] = useState<boolean | null>(null);
-  const [voiceprint, setVoiceprint] = useState<boolean | null>(null);
   const rawAudioValue = rawAudio ?? saved.rawAudio ?? DEFAULT_OPTIONAL_CONSENT;
-  const voiceprintValue = voiceprint ?? saved.voiceprint ?? DEFAULT_OPTIONAL_CONSENT;
   const iAgreed = mine !== undefined && mine.recording === true;
+  const captureModeView = describeCaptureMode(meeting.data?.capture_mode);
+  const isOfflineSingle = captureModeView.mode === 'single';
 
-  // 녹음 화면으로 넘어가는 두 관문. 문장이 아니라 **칩**으로 버튼 옆에 섭니다.
-  const startConditions: Condition[] = [
-    { label: '내 동의', met: iAgreed },
-    { label: '전원 동의', met: blockers.length === 0 },
-  ];
+  // 녹음 화면으로 넘어가는 관문. 오프라인 단일 기기 녹음은 진행자 본인 동의(참석자 안내 확인)로 바로 시작할 수 있다.
+  const startConditions: Condition[] = isOfflineSingle
+    ? [{ label: '참석자 안내·본인 동의', met: iAgreed }]
+    : [
+        { label: '내 동의', met: iAgreed },
+        { label: '전원 동의', met: blockers.length === 0 },
+      ];
   // ⚠️ **이 화면은 오래도록 회의 상태를 안 봤습니다** (결함 214). 다섯
   //    상태에서 화면이 글자까지 같았고, 검토까지 끝난 회의에서도
   //    「녹음 화면으로」가 멀쩡히 눌렸습니다. 판단은 `@lib` 에 있습니다.
@@ -212,10 +215,8 @@ export default function Lobby() {
   });
 
   const submitConsent = async (consented: boolean) => {
-    // ②③ 을 먼저 남기고 ① 을 마지막에 — 서버는 저장된 값으로 판단합니다.
     if (consented) {
       await m.consent.mutateAsync({ consent_type: 'raw_audio_retention', consented: rawAudioValue });
-      await m.consent.mutateAsync({ consent_type: 'voiceprint_storage', consented: voiceprintValue });
     }
     await m.consent.mutateAsync({ consent_type: 'recording', consented });
   };
@@ -287,46 +288,37 @@ export default function Lobby() {
               회의 강제 종료
             </button>
           )}
-          <a
-            className={`btn btn--secondary${!canGoRecord ? ' btn--unmet btn--disabled-link' : ''}`}
-            href={canGoRecord ? `/call.html?meeting=${meetingId}` : undefined}
-            role={!canGoRecord ? 'link' : undefined}
-            aria-disabled={!canGoRecord}
-            tabIndex={0}
-            aria-describedby={
-              canGoRecord ? undefined : phase.canStart ? 'start-conds' : 'phase-note'
-            }
-            title={
-              !canGoRecord
-                ? (phase.note ?? describeConditions(startConditions))
-                : undefined
-            }
-          >
-            통화 열기
-          </a>
-          {/* 못 넘어가는 이유는 **버튼 옆에** 둡니다 (GOV.UK 권고).
-              예전에는 이 사유가 왼쪽 판 한가운데 문장으로 앉아 있었고,
-              헤더가 이미 같은 말을 하고 있어 한 화면에서 방 상태를 **네 번**
-              말했습니다 — 그중 둘은 글자까지 같았습니다. */}
+          {!isOfflineSingle && (
+            <a
+              className={`btn btn--secondary${!canGoRecord ? ' btn--unmet btn--disabled-link' : ''}`}
+              href={canGoRecord ? `/call.html?meeting=${meetingId}` : undefined}
+              role={!canGoRecord ? 'link' : undefined}
+              aria-disabled={!canGoRecord}
+              tabIndex={0}
+              aria-describedby={
+                canGoRecord ? undefined : phase.canStart ? 'start-conds' : 'phase-note'
+              }
+              title={
+                !canGoRecord
+                  ? (phase.note ?? describeConditions(startConditions))
+                  : undefined
+              }
+            >
+              통화 열기
+            </a>
+          )}
+          {/* 못 넘어가는 이유는 **버튼 옆에** 둡니다 (GOV.UK 권고). */}
           {phase.canStart && startConditions.some((c) => !c.met) && (
             <span className="conds-slot">
               <Conditions items={startConditions} id="start-conds" />
-              {blockers.length > 0 && <Why about="녹음 시작 조건" lines={blockers} />}
+              {!isOfflineSingle && blockers.length > 0 && <Why about="녹음 시작 조건" lines={blockers} />}
             </span>
           )}
           <a
             className={`btn btn--primary${!canGoRecord ? ' btn--unmet btn--disabled-link' : ''}`}
             href={canGoRecord ? `/index.html?meeting=${meetingId}` : undefined}
             aria-disabled={!canGoRecord}
-            /* ⚠️ **`href` 없는 `<a>` 는 초점을 못 받습니다** (결함 219).
-               막혔을 때 `href` 를 안 주므로, 탭을 60번 눌러도 이 버튼에
-               닿지 않았습니다 — 즉 `aria-describedby` 가 가리키는 사유를
-               **낭독기가 영영 못 읽습니다.** 이 저장소가 "비활성 버튼은
-               `aria-disabled` 라 초점도 받는다" 고 적어 둔 그 약속이
-               여기서만 거짓이었습니다. 초점은 직접 줍니다. */
             tabIndex={0}
-            /* 막힌 이유가 둘입니다 — 아직 동의가 안 찼거나(조건 칩),
-               이미 끝난 회의이거나(국면 설명). 가리키는 곳이 다릅니다. */
             aria-describedby={
               canGoRecord ? undefined : phase.canStart ? 'start-conds' : 'phase-note'
             }
@@ -336,7 +328,7 @@ export default function Lobby() {
                 : undefined
             }
           >
-            녹음 화면으로
+            {isOfflineSingle ? '대면 녹음 시작하기' : '녹음 화면으로'}
           </a>
           </>
           )}
@@ -707,13 +699,18 @@ export default function Lobby() {
             <h2 className="pane__title">녹음 동의</h2>
           </div>
           <div className="pane__body">
+            <div className="tf-mode-banner" style={{ marginBottom: 'var(--sp-4)' }}>
+              <span className="tf-mode-banner__badge">{captureModeView.badge}</span>
+              <strong className="t13">{captureModeView.title}</strong>
+              <p className="t12 muted" style={{ margin: '4px 0 0' }}>
+                {captureModeView.speakerNote}
+              </p>
+            </div>
             <p className="t13" style={{ marginBottom: 'var(--sp-4)' }}>
-              {consent.data?.message ?? ''}
+              {isOfflineSingle
+                ? '현장 참석자 모두에게 녹음 사실을 알린 뒤 본인 동의를 눌러 대면 녹음을 시작하세요.'
+                : (consent.data?.message ?? '')}
             </p>
-            {/* ⛔ 글은 `@lib` 한 벌입니다 (결함 335). 여기 있던 두 줄은
-                **동의했을 때 얻는 것만** 말하고 거부하면 어떻게 되는지를
-                한 글자도 안 했습니다 — `docs/07` §2.3 이 ②③ 에 대해
-                요구하는 것이 바로 그 「거부해도 됩니다」입니다. */}
             {EXTRA_CONSENTS.map((item, i) => (
               <label
                 key={item.key}
@@ -726,16 +723,17 @@ export default function Lobby() {
               >
                 <input
                   type="checkbox"
-                  checked={item.key === 'rawAudio' ? rawAudioValue : voiceprintValue}
-                  onChange={(e) =>
-                    item.key === 'rawAudio'
-                      ? setRawAudio(e.target.checked)
-                      : setVoiceprint(e.target.checked)
-                  }
+                  checked={rawAudioValue}
+                  disabled={m.consent.isPending}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setRawAudio(next);
+                    // 이미 녹음 동의한 상태에서도 원본 보관 선택은 즉시 반영한다.
+                    if (iAgreed) {
+                      m.consent.mutate({ consent_type: 'raw_audio_retention', consented: next });
+                    }
+                  }}
                 />
-                {/* 글자와 설명을 **한 상자**에 넣습니다 — 형제로 두면
-                    라벨의 격자 항목이 셋이 되어 설명이 왼쪽으로 떨어집니다
-                    (레거시에서 223px 어긋났던 자리입니다). */}
                 <span style={{ display: 'grid', gap: '2px' }}>
                   {item.label}
                   <span className="t12 muted">{item.hint}</span>
@@ -796,9 +794,11 @@ export default function Lobby() {
             )}
             <Disclosure summary="무엇에 동의하는 건가요">
               <p>
-                녹음 동의는 이 회의의 내 트랙을 만드는 것에 대한 동의입니다. 원본
-                보관과 목소리 특징 저장은 따로 선택하며, 설정의 “내 녹음
-                지우기”로 언제든 지울 수 있습니다.
+                녹음 동의는 이 회의의 음성을 기록·전사하는 것에 대한 동의입니다.
+                온라인 통화는 각자 기기 트랙으로 화자가 자동 확정되고, 오프라인
+                대면 회의는 개인 성문을 저장하지 않고 사람 1·사람 2…로만 분류합니다.
+                원본 음성 보관 여부는 따로 선택하며, 설정의 “내 녹음 데이터
+                지우기”로 언제든 삭제할 수 있습니다.
               </p>
             </Disclosure>
           </div>

@@ -952,44 +952,81 @@ export default function Review() {
                   <span className="tlrow__at num">{row.view.at ?? ''}</span>
                   <div>
                     <span className="tlrow__who">
-                      {row.view.speaker}
+                      {(() => {
+                        const rawUtt = timeline.data?.utterances.find((u) => u.id === row.view.id);
+                        const anonLabel = rawUtt?.speaker_label ?? null;
+                        return (
+                          <>
+                            <span
+                              className={
+                                anonLabel && rawUtt?.speaker_id == null
+                                  ? 'tf-speaker-pill tf-speaker-pill--anon'
+                                  : 'tf-speaker-pill'
+                              }
+                            >
+                              {row.view.speaker}
+                            </span>
+                            {anonLabel && rawUtt?.speaker_id == null && (
+                              <span className="t11 muted" style={{ marginLeft: '4px' }}>
+                                (대면 익명)
+                              </span>
+                            )}
+                          </>
+                        );
+                      })()}
                       {row.view.type !== null && ` · ${row.view.type}`}
                       {row.view.overlap && ' · 동시 발화'}
                       {editingSpeakerUtteranceId === row.view.id ? (
-                        <span style={{ marginLeft: 'var(--sp-2)', display: 'inline-flex', gap: 'var(--sp-2)', alignItems: 'center' }}>
-                          <Picker
-                            ariaLabel="화자 선택"
-                            emptyLabel="화자 미확정"
-                            value={(() => {
-                              const rawUtt = timeline.data?.utterances.find((u) => u.id === row.view.id);
-                              if (rawUtt?.speaker_id != null) return String(rawUtt.speaker_id);
-                              const byName = members.find((m) => m.name === row.view.speaker);
-                              return byName !== undefined ? String(byName.user_id) : null;
-                            })()}
-                            options={members.map((m) => ({
-                              value: String(m.user_id),
-                              label: labelInList(m, members),
-                            }))}
-                            onChange={(val) => {
-                              const newSpeakerId = val === null ? null : Number(val);
-                              utteranceMutations.reassignSpeaker.mutate(
-                                { utteranceId: row.view.id, speakerId: newSpeakerId },
-                                {
-                                  onError: (error) => {
-                                    setReassignError(
-                                      describeActionFailure(
-                                        '화자 변경',
-                                        error instanceof ApiError ? error.status : null,
-                                        error instanceof ApiError ? error.detail : null,
-                                      ),
+                        <span style={{ marginLeft: 'var(--sp-2)', display: 'inline-flex', gap: 'var(--sp-2)', alignItems: 'center', flexWrap: 'wrap' }}>
+                          {(() => {
+                            const rawUtt = timeline.data?.utterances.find((u) => u.id === row.view.id);
+                            const anonLabel = rawUtt?.speaker_label ?? null;
+                            return (
+                              <>
+                                <Picker
+                                  ariaLabel="화자 선택"
+                                  emptyLabel={anonLabel ?? '화자 미확정'}
+                                  value={(() => {
+                                    if (rawUtt?.speaker_id != null) return String(rawUtt.speaker_id);
+                                    const byName = members.find((m) => m.name === row.view.speaker);
+                                    return byName !== undefined ? String(byName.user_id) : null;
+                                  })()}
+                                  options={members.map((m) => ({
+                                    value: String(m.user_id),
+                                    label: labelInList(m, members),
+                                  }))}
+                                  onChange={(val) => {
+                                    const newSpeakerId = val === null ? null : Number(val);
+                                    utteranceMutations.reassignSpeaker.mutate(
+                                      {
+                                        utteranceId: row.view.id,
+                                        speakerId: newSpeakerId,
+                                        applyToLabel: anonLabel !== null,
+                                      },
+                                      {
+                                        onError: (error) => {
+                                          setReassignError(
+                                            describeActionFailure(
+                                              '화자 변경',
+                                              error instanceof ApiError ? error.status : null,
+                                              error instanceof ApiError ? error.detail : null,
+                                            ),
+                                          );
+                                        },
+                                        onSuccess: () => setReassignError(null),
+                                        onSettled: () => setEditingSpeakerUtteranceId(null),
+                                      },
                                     );
-                                  },
-                                  onSuccess: () => setReassignError(null),
-                                  onSettled: () => setEditingSpeakerUtteranceId(null),
-                                },
-                              );
-                            }}
-                          />
+                                  }}
+                                />
+                                {anonLabel !== null && (
+                                  <span className="t11 muted">
+                                    {anonLabel} 발언 전체에 적용
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
                           <button
                             type="button"
                             className="btn btn--ghost btn--sm"
@@ -1002,12 +1039,12 @@ export default function Review() {
                         <button
                           type="button"
                           className="btn btn--ghost btn--xs"
-                          style={{ marginLeft: 'var(--sp-2)', padding: '0 4px', fontSize: '11px' }}
+                          style={{ marginLeft: 'var(--sp-2)', padding: '0 6px', fontSize: 'var(--fs-11)' }}
                           title="화자 변경"
                           aria-label={`발화 #${row.view.id} 화자 변경`}
                           onClick={() => setEditingSpeakerUtteranceId(row.view.id)}
                         >
-                          화자 변경
+                          화자 지정
                         </button>
                       )}
                     </span>

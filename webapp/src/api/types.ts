@@ -112,6 +112,7 @@ export interface Utterance {
   text: string;
   speaker_id: number | null;
   speaker_name: string | null;
+  speaker_label: string | null;
   speaker_source: string;
   speaker_confidence: number | null;
   is_overlap: boolean;

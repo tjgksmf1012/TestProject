@@ -163,7 +163,13 @@ export default function Login() {
             void submit();
           }}
         >
-          <h1 className="login__brand">TeamFlow</h1>
+          <div className="login__mobile-head">
+            <span className="login__badge">TF</span>
+            <h1 className="login__brand">TeamFlow</h1>
+            <p className="login__subtitle">
+              말로 정한 일을 바로 팀 업무로 — 온라인은 화자 자동 기록, 대면 회의는 사람 1·2 자동 분류
+            </p>
+          </div>
 
           {me.data && !rawNext && (
             <div className="notice" role="status">

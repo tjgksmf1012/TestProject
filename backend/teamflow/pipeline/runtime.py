@@ -255,6 +255,25 @@ def build_chunk_loader(settings: Settings) -> ChunkAudioLoader:
     )
 
 
+class FallbackAudioLoader(FileSystemAudioLoader):
+    """오프라인 단일 기기 녹음용 로더 (`FileSystemAudioLoader` 호환).
+
+    브라우저 실시간 녹음으로 올라온 청크(`ChunkAudioLoader`)를 먼저 읽고,
+    청크가 없으면 배치/테스트용 단일 WAV(`FileSystemAudioLoader`)로 폴백한다.
+    """
+
+    def __init__(self, primary: ChunkAudioLoader | None, storage_root: Path) -> None:
+        super().__init__(storage_root=storage_root)
+        self.primary = primary
+
+    def load(self, meeting_id: int) -> list[LoadedTrack]:
+        if self.primary is not None:
+            tracks = self.primary.load(meeting_id)
+            if tracks:
+                return tracks
+        return super().load(meeting_id)
+
+
 def build_audio_loader(settings: Settings, capture_mode: str):
     """회의의 녹음 방식에 맞는 로더를 고른다.
 
@@ -263,7 +282,7 @@ def build_audio_loader(settings: Settings, capture_mode: str):
     상태였다 (실제로 그랬다).
 
         multitrack → ChunkAudioLoader  청크를 절대 시각에 배치, 공백은 무음
-        single     → FileSystemAudioLoader  트랙당 WAV 하나 (모드 B 폴백)
+        single     → FallbackAudioLoader (브라우저 청크 우선, WAV 폴백)
 
     Raises:
         DecoderUnavailable: 멀티트랙인데 ffmpeg 이 없으면. 조용히 모드 B 로
@@ -272,7 +291,11 @@ def build_audio_loader(settings: Settings, capture_mode: str):
     """
     if capture_mode == "multitrack":
         return build_chunk_loader(settings)
-    return build_loader(settings)
+    try:
+        chunk_loader: ChunkAudioLoader | None = build_chunk_loader(settings)
+    except decode.DecoderUnavailable:
+        chunk_loader = None
+    return FallbackAudioLoader(primary=chunk_loader, storage_root=settings.audio_storage_root)
 
 
 #: 가짜 ASR 이 돌려주는 대본. 회의 하나 분량.
@@ -305,18 +328,21 @@ class ScriptedTranscriber:
     """
 
     script: tuple[tuple[int, int, str, float], ...] = FAKE_SCRIPT
+    single_mode: bool = False
     _calls: int = 0
 
     def transcribe(
         self, samples: np.ndarray, sample_rate: int, *, language: str = "ko"
     ) -> list[tuple[int, int, str, float]]:
+        if self.single_mode:
+            return list(self.script)
         index = self._calls
         self._calls += 1
         # 트랙 index 가 대본에서 맡는 줄들 — 라운드로빈으로 돌려 준다.
         return [line for i, line in enumerate(self.script) if i % 3 == index % 3]
 
 
-def build_transcriber(settings: Settings):
+def build_transcriber(settings: Settings, *, capture_mode: str = "multitrack"):
     """ASR 구현을 고른다.
 
     확정된 1순위: `Qwen/Qwen3-ASR-1.7B` (Apache 2.0, 타임스탬프 내장,
@@ -327,7 +353,7 @@ def build_transcriber(settings: Settings):
             "가짜 ASR 로 회의를 처리합니다 — 오디오를 읽지 않고 대본을 씁니다. "
             "시연·개발 전용입니다 (asr_backend=fake)."
         )
-        return ScriptedTranscriber()
+        return ScriptedTranscriber(single_mode=(capture_mode == "single"))
 
     if settings.asr_backend in ("qwen3", "real"):
         try:
@@ -357,21 +383,37 @@ def build_transcriber(settings: Settings):
 
 
 def build_diarizer(settings: Settings):
-    """화자 분리 구현을 고른다. 단일 마이크(모드 B) 폴백에서만 쓴다.
+    """화자 분리 구현을 고른다. 오프라인 대면(single) 단일 기기 녹음에서만 쓴다.
 
-    멀티트랙(모드 A)이면 트랙이 곧 화자라 필요 없다 — 그게 이 프로젝트의
-    핵심 설계 결정이다 (docs/04 §2).
+    온라인 멀티트랙(multitrack)이면 참여자 트랙이 곧 화자라 목소리를 분석할
+    필요가 전혀 없다. 오프라인 단일 기기 녹음에서도 개인 성문은 저장하지 않고
+    `사람 1`·`사람 2`… 익명 라벨만 붙인다.
     """
-    try:
-        from teamflow.pipeline.diarize import PyannoteDiarizer
+    from teamflow.pipeline.diarize import (
+        AcousticTurnDiarizer,
+        PyannoteDiarizer,
+        ScriptedDiarizer,
+    )
 
-        return PyannoteDiarizer(
-            model_id=settings.diarization_model,
-            token=settings.hf_token,
+    if settings.asr_backend == "fake":
+        return ScriptedDiarizer()
+
+    if settings.hf_token:
+        try:
+            import pyannote.audio  # noqa: F401
+
+            return PyannoteDiarizer(
+                model_id=settings.diarization_model,
+                token=settings.hf_token,
+            )
+        except (ImportError, ModuleNotFoundError):
+            logger.info(
+                "pyannote.audio 미설치 — 경량 음향 화자 분리기(AcousticTurnDiarizer)로 폴백합니다."
+            )
+    else:
+        logger.info(
+            "HF_TOKEN 미설정 — 경량 음향 화자 분리기(AcousticTurnDiarizer)로 "
+            "오프라인 화자를 분류합니다."
         )
-    except (ImportError, ModuleNotFoundError) as exc:
-        raise NotImplementedError(
-            f"화자 분리 구현을 로드할 수 없습니다 (설정: {settings.diarization_model}).\n"
-            "1. .venv\\Scripts\\python.exe -m pip install pyannote.audio\n"
-            "2. Hugging Face 토큰(HF_TOKEN) 설정 확인\n"
-        ) from exc
+
+    return AcousticTurnDiarizer()

@@ -5,18 +5,24 @@ import {
   useConsent,
   useLobbyMutations,
   useMe,
+  useMeeting,
   useMeetings,
   useSettingsMutations,
   useTracks,
 } from '../api/hooks.ts';
 import { apiFailureText } from '../api/client.ts';
 import { describeMeetingWhen } from '@lib/home/next.ts';
-import { EXTRA_CONSENTS } from '@lib/lobby/room.ts';
+import { describeCaptureMode, EXTRA_CONSENTS } from '@lib/lobby/room.ts';
 import { meetingLabel } from '@lib/ui/naming.ts';
 import { ChatWorkspace } from './ChatWorkspace.tsx';
 import { Problem } from './Problem.tsx';
 
-type Launch = { projectId: number; minimized: boolean; opener: HTMLElement | null } | null;
+type Launch = {
+  projectId: number;
+  minimized: boolean;
+  opener: HTMLElement | null;
+  initialMode?: 'multitrack' | 'single';
+} | null;
 let launch: Launch = null;
 const listeners = new Set<() => void>();
 const publish = (next: Launch) => {
@@ -31,15 +37,19 @@ const subscribe = (notify: () => void) => {
 };
 
 /** 현재 프로젝트를 명시해야 회의 창을 열 수 있습니다. */
-export function triggerInstantCall(projectId: number | undefined): void {
+export function triggerInstantCall(
+  projectId: number | undefined,
+  initialMode?: 'multitrack' | 'single',
+): void {
   if (projectId !== undefined && Number.isSafeInteger(projectId) && projectId > 0) {
     publish(
       launch
-        ? { ...launch, minimized: false }
+        ? { ...launch, minimized: false, ...(initialMode ? { initialMode } : {}) }
         : {
             projectId,
             minimized: false,
             opener: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+            initialMode,
           },
     );
   }
@@ -88,22 +98,35 @@ function MeetingRoom({
   const queryClient = useQueryClient();
   const [meetingId, setMeetingId] = useState<number>();
   const [draftTitle, setDraftTitle] = useState('');
+  const [draftMode, setDraftMode] = useState<'multitrack' | 'single'>(
+    state.initialMode ?? 'multitrack',
+  );
   const [started, setStarted] = useState(false);
   const [tab, setTab] = useState<'call' | 'record' | 'chat'>('call');
   const [problem, setProblem] = useState<string | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
 
+  useEffect(() => {
+    if (state.initialMode && meetingId === undefined) {
+      setDraftMode(state.initialMode);
+    }
+  }, [state.initialMode, meetingId]);
+
   const meetings = useMeetings(state.projectId);
+  const meetingDetail = useMeeting(meetingId);
   const { openMeeting } = useSettingsMutations(state.projectId);
   const consent = useConsent(meetingId, started ? 5000 : 3000);
   const tracks = useTracks(started ? meetingId : undefined, started ? 3000 : undefined);
   const mutations = useLobbyMutations(meetingId);
 
+  const captureModeView = describeCaptureMode(meetingDetail.data?.capture_mode ?? draftMode);
+  const isOfflineSingle = captureModeView.mode === 'single';
   const mine = consent.data?.roster.find((row) => row.user_id === userId);
   const myTrack = tracks.data?.tracks.find((row) => row.user_id === userId);
   const chosen = meetings.data?.find((meeting) => meeting.meeting_id === meetingId);
   const title = meetingId === undefined ? '회의실 준비' : meetingLabel(chosen?.title, meetingId);
   const joinableMeetings = (meetings.data ?? []).filter((meeting) => meeting.status === 'pending');
+  const canOpenStage = isOfflineSingle ? mine?.recording === true : Boolean(consent.data?.all_confirmed);
 
   useEffect(() => {
     if (!state.minimized) titleRef.current?.focus();
@@ -136,11 +159,11 @@ function MeetingRoom({
   }, [started, meetingId, onNavigate, queryClient]);
 
   const close = () => {
-    const needsConfirm = started && (myTrack?.status === 'recording' || myTrack?.status !== 'completed');
+    const needsConfirm = started && myTrack?.status === 'recording';
     if (
       needsConfirm &&
       !window.confirm(
-        '통화와 녹음 화면을 닫습니다. 녹음 중이라면 먼저 녹음 탭에서 종료해 주세요. 닫을까요?',
+        '녹음이 진행 중입니다. 먼저 녹음 탭에서 종료해 주세요. 그래도 닫을까요?',
       )
     ) {
       return;
@@ -152,9 +175,13 @@ function MeetingRoom({
   const chooseNew = async () => {
     setProblem(null);
     try {
-      const created = await openMeeting.mutateAsync(draftTitle);
+      const created = await openMeeting.mutateAsync({
+        title: draftTitle,
+        captureMode: draftMode,
+      });
       setDraftTitle('');
       setMeetingId(created.meeting_id);
+      if (draftMode === 'single') setTab('record');
     } catch (error) {
       setProblem(apiFailureText(error));
     }
@@ -307,8 +334,7 @@ function MeetingRoom({
                     <div className="dc-setup-card">
                       <h2 className="dc-sec-title">새 회의 시작 또는 대기 중 회의 참가</h2>
                       <p className="dc-r-sub dc-sub--lead">
-                        모든 참여자의 녹음 동의를 확인한 뒤 실시간 음성 통화와 개별 트랙 녹음을
-                        엽니다.
+                        녹음 방식을 고른 뒤 동의를 확인해 회의를 시작합니다.
                       </p>
                       <form
                         onSubmit={(e) => {
@@ -316,6 +342,34 @@ function MeetingRoom({
                           if (!openMeeting.isPending) void chooseNew();
                         }}
                       >
+                        <div className="tf-mode-picker" role="radiogroup" aria-label="회의 녹음 방식">
+                          {(
+                            [
+                              {
+                                value: 'multitrack',
+                                title: '온라인 통화 (각자 기기)',
+                                desc: '각자 기기에서 녹음해 목소리 분석 없이 화자 자동 기록',
+                              },
+                              {
+                                value: 'single',
+                                title: '오프라인 대면 (기기 1대)',
+                                desc: '한 기기로 회의실 녹음 · 사람 1, 사람 2… 자동 분류',
+                              },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              role="radio"
+                              aria-checked={draftMode === opt.value}
+                              className={`tf-mode-option${draftMode === opt.value ? ' is-selected' : ''}`}
+                              onClick={() => setDraftMode(opt.value)}
+                            >
+                              <strong className="t13">{opt.title}</strong>
+                              <span className="t12 muted">{opt.desc}</span>
+                            </button>
+                          ))}
+                        </div>
                         <label htmlFor="call-meeting-title" className="dc-label">
                           새 회의 이름 (선택)
                         </label>
@@ -455,6 +509,13 @@ function MeetingRoom({
                     <div className="dc-prejoin-roster">
                       <div>
                         <h2 className="dc-sec-title">내 동의 확인</h2>
+                        <div className="tf-mode-banner" style={{ marginBottom: 'var(--sp-3)' }}>
+                          <span className="tf-mode-banner__badge">{captureModeView.badge}</span>
+                          <strong className="t13">{captureModeView.title}</strong>
+                          <p className="t12 muted" style={{ margin: '4px 0 0' }}>
+                            {captureModeView.speakerNote}
+                          </p>
+                        </div>
                         {mine && (
                           <fieldset className="meeting-room__consents dc-consent-box">
                             <legend className="visually-hidden">내 동의</legend>
@@ -467,32 +528,30 @@ function MeetingRoom({
                               />
                               <span>회의 녹음과 전사에 동의합니다</span>
                             </label>
-                            {EXTRA_CONSENTS.map((item) => {
-                              const field =
-                                item.key === 'rawAudio' ? 'raw_audio_retention' : 'voiceprint_storage';
-                              const checked =
-                                item.key === 'rawAudio'
-                                  ? mine.raw_audio_retention === true
-                                  : mine.voiceprint_storage === true;
-                              return (
-                                <label key={item.key} className="dc-consent-check dc-consent-check--extra">
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    disabled={mutations.consent.isPending}
-                                    onChange={(event) => void giveConsent(field, event.target.checked)}
-                                  />
-                                  <span className="dc-consent-copy">
-                                    <span>{item.label}</span>
-                                    <span className="dc-r-sub">{item.hint}</span>
-                                  </span>
-                                </label>
-                              );
-                            })}
+                            {EXTRA_CONSENTS.map((item) => (
+                              <label key={item.key} className="dc-consent-check dc-consent-check--extra">
+                                <input
+                                  type="checkbox"
+                                  checked={mine.raw_audio_retention === true}
+                                  disabled={mutations.consent.isPending}
+                                  onChange={(event) =>
+                                    void giveConsent('raw_audio_retention', event.target.checked)
+                                  }
+                                />
+                                <span className="dc-consent-copy">
+                                  <span>{item.label}</span>
+                                  <span className="dc-r-sub">{item.hint}</span>
+                                </span>
+                              </label>
+                            ))}
                           </fieldset>
                         )}
                         <p id="room-consent-help" role="status" className="dc-r-sub dc-status--spaced">
-                          {consent.data?.message ?? '본인의 동의만 변경할 수 있습니다'}
+                          {isOfflineSingle
+                            ? mine?.recording === true
+                              ? '동의가 확인되었습니다. 바로 대면 녹음을 시작할 수 있습니다.'
+                              : '현장 참석자 모두에게 녹음 사실을 알린 뒤 동의에 체크해 주세요.'
+                            : (consent.data?.message ?? '본인의 동의만 변경할 수 있습니다')}
                         </p>
                       </div>
 
@@ -500,18 +559,23 @@ function MeetingRoom({
                         <button
                           type="button"
                           className="dc-btn dc-btn--green dc-btn--full-lg"
-                          aria-disabled={!consent.data?.all_confirmed}
+                          aria-disabled={!canOpenStage}
                           aria-describedby="room-consent-help"
                           onClick={() => {
-                            if (!consent.data?.all_confirmed) {
-                              setProblem('전원의 녹음 동의를 먼저 확인해 주세요');
+                            if (!canOpenStage) {
+                              setProblem(
+                                isOfflineSingle
+                                  ? '먼저 녹음 동의에 체크해 주세요'
+                                  : '전원의 녹음 동의를 먼저 확인해 주세요',
+                              );
                               return;
                             }
                             setProblem(null);
+                            if (isOfflineSingle) setTab('record');
                             setStarted(true);
                           }}
                         >
-                          통화와 녹음 화면 열기
+                          {isOfflineSingle ? '대면 녹음 화면 열기' : '통화와 녹음 화면 열기'}
                         </button>
                         <button
                           type="button"

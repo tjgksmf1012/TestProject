@@ -441,11 +441,18 @@ export function useSettingsMutations(projectId: number | undefined) {
       },
     }),
     openMeeting: useMutation({
-      mutationFn: (title?: string) => {
-        const trimmed = title?.trim();
+      mutationFn: (
+        input?: string | { title?: string; captureMode?: 'multitrack' | 'single' },
+      ) => {
+        const rawTitle = typeof input === 'string' ? input : input?.title;
+        const captureMode = typeof input === 'string' ? undefined : input?.captureMode;
+        const trimmed = rawTitle?.trim();
+        const body: Record<string, string> = {};
+        if (trimmed) body.title = trimmed;
+        if (captureMode) body.capture_mode = captureMode;
         return api.post<{ meeting_id: number; project_id: number; status: string; consent_url: string }>(
           `/api/projects/${projectId}/meetings`,
-          trimmed ? { title: trimmed } : {},
+          body,
         );
       },
       onSuccess: () => {
@@ -660,13 +667,15 @@ export function useUtteranceMutations(meetingId: number) {
       mutationFn: ({
         utteranceId,
         speakerId,
+        applyToLabel,
       }: {
         utteranceId: number;
         speakerId: number | null;
+        applyToLabel?: boolean;
       }) =>
         api.patch<Utterance>(
           `/api/meetings/${meetingId}/utterances/${utteranceId}`,
-          { speaker_id: speakerId },
+          applyToLabel ? { speaker_id: speakerId, apply_to_label: true } : { speaker_id: speakerId },
         ),
       onSuccess: () => {
         void queryClient.invalidateQueries({

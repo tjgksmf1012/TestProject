@@ -1248,6 +1248,10 @@ describe('서버가 보내는데 아무도 안 읽는 칸 (결함 93)', () => {
       '읽는다. 그 화면은 아직 없다 — 없는 것을 있는 척 그리지 않는다. ' +
       '⚠️ 대신 `event_count` 와 이 목록의 길이가 갈라지지 않는지는 ' +
       '`test_scoring.py` 가 지킨다(둘은 따로 계산되는 **두 벌**이다)',
+    voiceprint_storage:
+      '온라인 통화는 트랙으로 화자가 이미 확정이고 오프라인 대면 녹음도 개인 성문을 ' +
+      '저장하지 않고 익명 화자(사람 1·사람 2…)로 분류하므로 화면에서 성문 저장 동의를 ' +
+      '더 이상 묻지 않는다 (서버 호환 필드는 기존 삭제/폐기 안전장치용으로 유지)',
   };
 
   /**
@@ -3457,12 +3461,17 @@ describe('상태 화면 (지시서 §7)', () => {
     //      한 번도 안 보고 있었고, 그래서 SPA 가 ②③ 을 「동의하면 얻는
     //      것」으로만 설명하는 동안 이 검사는 초록이었습니다 (결함 321 과
     //      같은 모양 — **뿌리마다 따로 세십시오**).
-    for (const id of ['keep-audio', 'keep-voiceprint']) {
+    for (const id of ['keep-audio']) {
       ok(
         EXTRA_CONSENTS.some((c) => c.id === id),
         `@lib 의 EXTRA_CONSENTS 에 ${id} 가 없습니다 — 물어보지 않으면 거부할 수 없습니다`,
       );
     }
+    strictEqual(
+      EXTRA_CONSENTS.some((c) => (c.id as string) === 'keep-voiceprint'),
+      false,
+      '온라인은 트랙 확정, 오프라인은 익명 사람 1·2 분류이므로 성문 저장 동의를 묻지 않습니다',
+    );
 
     // 두 로비가 **그 한 벌을 실제로 그리는가**. 부르는 곳을 뿌리마다 셉니다.
     const lobbies: { root: string; code: string }[] = [
@@ -3478,7 +3487,7 @@ describe('상태 화면 (지시서 §7)', () => {
         /EXTRA_CONSENTS\.map\(/.test(codeOf(code)),
         `${root} 의 로비가 EXTRA_CONSENTS 를 안 그립니다 — 화면이 글을 따로 적으면 두 로비가 갈라집니다`,
       );
-      for (const type of ['raw_audio_retention', 'voiceprint_storage']) {
+      for (const type of ['raw_audio_retention']) {
         strictEqual(
           codeOf(code).includes(type),
           true,

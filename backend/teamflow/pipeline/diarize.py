@@ -140,3 +140,160 @@ class PyannoteDiarizer:
         # 시작 시각 기준 정렬
         segments.sort(key=lambda s: (s[0], s[1]))
         return segments
+
+
+@dataclass
+class AcousticTurnDiarizer:
+    """외부 모델·토큰 없이 동작하는 경량 음향 기반 화자 분리기 (오프라인 대면 회의 폴백).
+
+    개인 성문을 영구 저장하지 않으며, 해당 회의 오디오 안에서만 에너지 기반
+    발화 구간(VAD)을 자른 뒤 구간별 로그 스펙트럼·중심 주파수·영교차율 특징을
+    코사인 유사도로 묶어 익명 화자 번호(0, 1, 2, …)를 부여합니다.
+    """
+
+    frame_ms: int = 25
+    hop_ms: int = 10
+    min_turn_ms: int = 350
+    max_gap_ms: int = 450
+    similarity_threshold: float = 0.86
+    max_speakers: int = 6
+
+    def diarize(
+        self, samples: np.ndarray, sample_rate: int, *, num_speakers: int | None = None
+    ) -> list[tuple[int, int, int]]:
+        if samples is None or samples.size == 0 or sample_rate <= 0:
+            return []
+
+        mono = samples.mean(axis=1) if samples.ndim > 1 else samples
+        mono = mono.astype(np.float32, copy=False)
+        hop = max(1, int(sample_rate * self.hop_ms / 1000))
+        frame = max(hop, int(sample_rate * self.frame_ms / 1000))
+        if mono.size < frame:
+            duration_ms = max(1, int(mono.size * 1000 / sample_rate))
+            return [(0, duration_ms, 0)]
+
+        # 1. 프레임별 RMS 에너지로 발화 구간(VAD) 검출
+        n_frames = 1 + (mono.size - frame) // hop
+        rms = np.empty(n_frames, dtype=np.float32)
+        for i in range(n_frames):
+            seg = mono[i * hop : i * hop + frame]
+            rms[i] = float(np.sqrt(np.mean(seg * seg) + 1e-12))
+
+        peak = float(np.percentile(rms, 95))
+        if peak < 1e-4:
+            duration_ms = max(1, int(mono.size * 1000 / sample_rate))
+            return [(0, duration_ms, 0)]
+
+        threshold = max(peak * 0.14, 1e-4)
+        active = rms >= threshold
+
+        turns: list[tuple[int, int]] = []
+        in_turn = False
+        start_f = 0
+        for i, flag in enumerate(active):
+            if flag and not in_turn:
+                in_turn = True
+                start_f = i
+            elif not flag and in_turn:
+                in_turn = False
+                s_ms = int(start_f * self.hop_ms)
+                e_ms = int(i * self.hop_ms + self.frame_ms)
+                if turns and s_ms - turns[-1][1] <= self.max_gap_ms:
+                    turns[-1] = (turns[-1][0], e_ms)
+                else:
+                    turns.append((s_ms, e_ms))
+        if in_turn:
+            s_ms = int(start_f * self.hop_ms)
+            e_ms = int(mono.size * 1000 / sample_rate)
+            if turns and s_ms - turns[-1][1] <= self.max_gap_ms:
+                turns[-1] = (turns[-1][0], e_ms)
+            else:
+                turns.append((s_ms, e_ms))
+
+        turns = [(s, e) for s, e in turns if e - s >= self.min_turn_ms]
+        if not turns:
+            duration_ms = max(1, int(mono.size * 1000 / sample_rate))
+            return [(0, duration_ms, 0)]
+
+        # 2. 구간별 음향 특징 추출 (대역 에너지 분포 + 스펙트럼 중심 + 영교차율)
+        cap = (
+            max(1, min(num_speakers, self.max_speakers))
+            if num_speakers is not None and num_speakers > 0
+            else self.max_speakers
+        )
+        centroids: list[np.ndarray] = []
+        counts: list[int] = []
+        results: list[tuple[int, int, int]] = []
+
+        for s_ms, e_ms in turns:
+            s_idx = max(0, int(s_ms * sample_rate / 1000))
+            e_idx = min(mono.size, int(e_ms * sample_rate / 1000))
+            feat = self._extract_feature(mono[s_idx:e_idx], sample_rate)
+            if not centroids:
+                centroids.append(feat)
+                counts.append(1)
+                results.append((s_ms, e_ms, 0))
+                continue
+
+            sims = [float(np.dot(feat, c)) for c in centroids]
+            best_idx = int(np.argmax(sims))
+            if sims[best_idx] >= self.similarity_threshold or len(centroids) >= cap:
+                # 이동 평균으로 클러스터 대표 벡터 갱신
+                n = counts[best_idx]
+                updated = (centroids[best_idx] * n + feat) / (n + 1)
+                norm = float(np.linalg.norm(updated))
+                centroids[best_idx] = updated / norm if norm > 1e-8 else updated
+                counts[best_idx] = n + 1
+                results.append((s_ms, e_ms, best_idx))
+            else:
+                new_idx = len(centroids)
+                centroids.append(feat)
+                counts.append(1)
+                results.append((s_ms, e_ms, new_idx))
+
+        return results
+
+    @staticmethod
+    def _extract_feature(chunk: np.ndarray, sample_rate: int) -> np.ndarray:
+        if chunk.size < 64:
+            vec = np.ones(14, dtype=np.float32)
+            return vec / float(np.linalg.norm(vec))
+
+        window = np.hanning(min(chunk.size, 4096)).astype(np.float32)
+        seg = chunk[: window.size] * window
+        spec = np.abs(np.fft.rfft(seg)) + 1e-7
+        freqs = np.fft.rfftfreq(seg.size, d=1.0 / sample_rate)
+
+        # 음성 핵심 대역(80Hz ~ 4800Hz)을 12개 로그 간격 밴드로 집계
+        edges = np.geomspace(80.0, min(4800.0, sample_rate / 2.0 - 1.0), 13)
+        bands = np.empty(12, dtype=np.float32)
+        for i in range(12):
+            mask = (freqs >= edges[i]) & (freqs < edges[i + 1])
+            bands[i] = float(np.log1p(np.mean(spec[mask]))) if np.any(mask) else 0.0
+
+        # 스펙트럼 중심 주파수 & 영교차율 (성별/음색 변화 민감)
+        centroid = float(np.sum(freqs * spec) / np.sum(spec)) / 4000.0
+        zcr = float(np.mean(np.abs(np.diff(np.signbit(chunk).astype(np.float32))))) * 4.0
+        vec = np.concatenate([bands, np.array([centroid, zcr], dtype=np.float32)])
+        norm = float(np.linalg.norm(vec))
+        return vec / norm if norm > 1e-8 else vec
+
+
+@dataclass
+class ScriptedDiarizer:
+    """`ASR_BACKEND=fake` 시연·개발용 화자 분리기.
+
+    가짜 대본(`FAKE_SCRIPT`) 구간에 순차 익명 화자(0, 1, 2)를 매겨
+    오프라인 대면 회의의 `사람 1`·`사람 2`·`사람 3` 분류 흐름을 검증한다.
+    """
+
+    def diarize(
+        self, samples: np.ndarray, sample_rate: int, *, num_speakers: int | None = None
+    ) -> list[tuple[int, int, int]]:
+        from teamflow.pipeline.runtime import FAKE_SCRIPT
+
+        speakers = max(2, min(num_speakers or 3, 3))
+        return [
+            (start_ms, end_ms, i % speakers)
+            for i, (start_ms, end_ms, _text, _conf) in enumerate(FAKE_SCRIPT)
+        ]

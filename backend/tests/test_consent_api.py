@@ -154,19 +154,45 @@ def test_only_members_can_start_a_meeting(client: TestClient, meeting: dict):
     assert "구성원이 아닙니다" in response.json()["detail"]
 
 
-def test_single_mic_mode_is_refused(client: TestClient, meeting: dict):
-    """⭐ 만들 수 있게 두면 녹음은 되는데 처리에서 조용히 빈 결과가 나온다.
-
-    화자 분리(`build_diarizer`)가 미구현이기 때문이다. 못 만들게 막는 게
-    "만들어 놓고 나중에 빈 회의록을 보는 것" 보다 낫다.
+def test_single_mic_offline_mode_is_supported_and_unknown_mode_refused(
+    client: TestClient, meeting: dict
+):
+    """오프라인 단일 기기 녹음(`single`)은 생성·본인 동의 후 바로 트랙을 열 수 있고,
+    알 수 없는 모드는 400 으로 거절된다.
     """
     login_as(client, meeting["members"][0])
-    response = client.post(
+    bad = client.post(
         f"/api/projects/{meeting['project_id']}/meetings",
-        json={"capture_mode": "single"},
+        json={"capture_mode": "unknown"},
     )
-    assert response.status_code == 400
-    assert "멀티트랙" in response.json()["detail"]
+    assert bad.status_code == 400
+
+    ok = client.post(
+        f"/api/projects/{meeting['project_id']}/meetings",
+        json={"capture_mode": "single", "title": "오프라인 대면 회의"},
+    )
+    assert ok.status_code == 201
+    single_mid = ok.json()["meeting_id"]
+
+    # 본인 동의 전에는 트랙 개설이 거절된다
+    before = client.post(
+        f"/api/meetings/{single_mid}/tracks",
+        json={"started_at": "2026-12-01T07:00:00Z"},
+    )
+    assert before.status_code == 403
+
+    # 본인(녹음 진행자) 동의 후에는 원격 미참석 구성원을 기다리지 않고 단일 녹음 트랙을 열 수 있다
+    consent = client.post(
+        f"/api/meetings/{single_mid}/consent",
+        json={"consent_type": "recording", "consented": True},
+    )
+    assert consent.status_code == 200
+
+    joined = client.post(
+        f"/api/meetings/{single_mid}/tracks",
+        json={"started_at": "2026-12-01T07:00:05Z"},
+    )
+    assert joined.status_code == 201
 
 
 # ══════════════════════════════════════════════════════════════

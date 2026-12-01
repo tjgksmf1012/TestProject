@@ -23,6 +23,7 @@ export interface Utterance {
   text: string;
   speaker_id: number | null;
   speaker_name: string | null;
+  speaker_label?: string | null;
   /** `track` · `voiceprint` · `manual` · `diarization` */
   speaker_source: string;
   speaker_confidence: number | null;

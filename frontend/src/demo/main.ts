@@ -157,9 +157,11 @@ function syncAwake(phase: string): void {
   void (want ? awake.hold() : awake.release()).catch(() => {});
 }
 
+const mediaAdapter = new BrowserMediaAdapter();
+
 const client = new RecordingClient({
   monotonic: () => performance.now(),
-  media: new BrowserMediaAdapter(),
+  media: mediaAdapter,
   sync: apiBase || meetingId ? new HttpSyncTransport(apiBase) : new LocalSyncTransport(),
   upload: {
     async send(chunk) {
@@ -481,13 +483,27 @@ if (meetingId) {
 }
 
 let micMeterStarted = false;
+let micMeterRaf: number | null = null;
+let micMeterCtx: AudioContext | null = null;
+
+function stopMicVolumeMeter(): void {
+  if (micMeterRaf !== null) {
+    cancelAnimationFrame(micMeterRaf);
+    micMeterRaf = null;
+  }
+  if (micMeterCtx !== null) {
+    void micMeterCtx.close().catch(() => {});
+    micMeterCtx = null;
+  }
+  micMeterStarted = false;
+}
 
 async function startMicVolumeMeter(): Promise<void> {
   if (micMeterStarted) return;
-  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
   if (typeof AudioContext === 'undefined') return;
+  const stream = mediaAdapter.lastStream;
+  if (!stream || stream.getAudioTracks().every((t) => t.readyState === 'ended')) return;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     const ctx = new AudioContext();
     const source = ctx.createMediaStreamSource(stream);
     const analyser = ctx.createAnalyser();
@@ -496,23 +512,30 @@ async function startMicVolumeMeter(): Promise<void> {
     const data = new Uint8Array(analyser.frequencyBinCount);
     const meter = document.getElementById('mic-meter');
     const level = document.getElementById('mic-level');
-    if (!meter || !level) return;
+    if (!meter || !level) {
+      void ctx.close().catch(() => {});
+      return;
+    }
+    micMeterCtx = ctx;
     meter.hidden = false;
     micMeterStarted = true;
     const tick = (): void => {
+      if (!micMeterStarted) return;
       analyser.getByteFrequencyData(data);
       let sum = 0;
       for (let i = 0; i < data.length; i++) sum += data[i] ?? 0;
       const avg = data.length > 0 ? sum / data.length : 0;
       const pct = Math.min(100, Math.round((avg / 96) * 100));
       level.style.width = `${pct}%`;
-      requestAnimationFrame(tick);
+      micMeterRaf = requestAnimationFrame(tick);
     };
-    requestAnimationFrame(tick);
+    micMeterRaf = requestAnimationFrame(tick);
   } catch {
     // 권한 거부 또는 지원되지 않는 환경에서는 볼륨 미터를 생략합니다.
   }
 }
+
+window.addEventListener('pagehide', stopMicVolumeMeter);
 
 $('permission').addEventListener('click', async () => {
   await client.requestMicrophone();
@@ -680,6 +703,7 @@ async function finishRecording(): Promise<void> {
   if (elapsedTimer) clearInterval(elapsedTimer);
   wakeLock?.release();
   wakeLock = null;
+  stopMicVolumeMeter();
 
   summary = await client.stop();
   // ⚠️ 짝이 되는 자리 — 여기서 `powerSaveBlocker` 를 내립니다(Phase 2).

@@ -34,81 +34,44 @@
 
 :root {
   color-scheme: light;
-  /* ---------- 색: 무채색 ---------- */
-  --c-paper:            #FAFAFB;
+  /* ---------- 색: Tactile Calm Studio (모바일 우선 중립 스튜디오 팔레트) ---------- */
+  --c-paper:            #F4F6FA;
   --c-surface:          #FFFFFF;
   --c-surface-raised:   #FFFFFF;
-  --c-sunken:           #F0F1F4;
+  --c-sunken:           #E9EDF5;
 
-  --c-line:             #E3E5EA;
+  --c-line:             #E2E6F0;
   /* ⚠️ **화면에서 직접 쓰지 마십시오** — 아래 `--c-line-strong` 의 재료입니다. */
-  --c-line-strong-base: #C9CDD6;
-  /* 누를 수 있는 것의 **가장자리** — 보조 버튼 테두리 · 고른 날의 안쪽 링 ·
-     `?` 단추의 동그라미 · 고리를 잇는 실선.
+  --c-line-strong-base: #C3C9D8;
+  --c-line-strong: color-mix(in srgb, var(--c-line-strong-base) 60%, var(--c-ink)); /* 카드 3.94:1 ✅ 다크 5.08:1 ✅ */
 
-     ⚠️ 재료값은 흰 바탕에서 **1.59:1** 입니다. UI 컴포넌트 하한은 3:1
-     (WCAG 1.4.11) 이라 보조 버튼의 테두리가 사실상 안 보였습니다. 더 나쁜
-     것은 `.why` 옆에 **"`--c-line-strong` 은 3.53:1"** 이라고 적혀 있었던
-     것입니다 — 레거시 팔레트의 숫자를 그대로 옮겨 적었고, 값은 안 옮겨
-     왔습니다. 주석은 안 틀리고 색만 틀렸습니다.
-
-     ⚠️ `--c-line`(칸을 가르는 장식선)은 여기 안 딸려옵니다. 그것까지 3:1 로
-     올리면 화면이 표가 됩니다. */
-  --c-line-strong: color-mix(in srgb, var(--c-line-strong-base) 60%, var(--c-ink)); /* 카드 3.74:1 ✅ 다크 4.73:1 ✅ */
-
-  --c-ink:              #15171E;
-  --c-ink-muted:        #5B6172;
-  /* ⚠️ **화면에서 직접 쓰지 마십시오** — 바로 아래 `--c-ink-faint` 의
-     재료입니다. 이 값 자체는 흰 바탕 3.28:1 · 가라앉은 면 2.90:1 로 글자가
-     안 됩니다. */
-  --c-ink-faint-base:   #878EA0;
-  /* 셋째 잉크 단 — 가장 조용한 **글자**.
-
-     ⚠️ 재료값을 그대로 쓰고 있었고, 그래서 시각·눈금·개수·역할처럼 **뜻을
-     나르는 11~12px 글자 열아홉 가지**가 3.28:1 아래에 있었습니다. 레거시
-     `frontend/public/tokens.css` 는 이 문제를 진작 겪고 `--gap` 을 잉크
-     쪽으로 밀어 고쳤는데(결함 117), SPA 팔레트는 그 교훈 없이 새로 쓰였고
-     **대비를 재는 검사가 하나도 없어서** 아무도 몰랐습니다.
-
-     그래서 색기운은 남긴 채 잉크 쪽으로 30% 만 밀었습니다. `--c-ink` 는
-     어두운 모드에서 뒤집히므로 **두 모드가 같은 식 하나로** 각자의 바탕에서
-     멀어집니다 (밝은 5.40:1 · 어두운 6.02:1, 카드 기준).
-     `--c-ink-muted`(6.18:1)와는 단이 갈라진 채 남습니다.
-
-     ⚠️ 아래 숫자는 **주석이 아니라 검사입니다** — `test_design_tokens.py` 가
-     매번 다시 잽니다. 값만 고치고 숫자를 안 고치면 거기서 터집니다. */
-  --c-ink-faint: color-mix(in srgb, var(--c-ink-faint-base) 70%, var(--c-ink)); /* 카드 5.40:1 ✅ 다크 6.02:1 ✅ */
+  --c-ink:              #111318;
+  --c-ink-muted:        #505666;
+  /* ⚠️ **화면에서 직접 쓰지 마십시오** — 바로 아래 `--c-ink-faint` 의 재료입니다. */
+  --c-ink-faint-base:   #7D8599;
+  --c-ink-faint: color-mix(in srgb, var(--c-ink-faint-base) 70%, var(--c-ink)); /* 카드 6.03:1 ✅ 다크 6.68:1 ✅ */
   --c-ink-inverse:      #FFFFFF;
 
   /* ---------- 색: 의미 ---------- */
-  --c-evidence:         #3D3AAE;
-  --c-evidence-hover:   #322F94;
-  --c-evidence-active:  #29277C;
-  --c-evidence-tint:    #ECECF9;
-  --c-evidence-line:    #C9C7EE;
+  --c-evidence:         #2447EB;
+  --c-evidence-hover:   #1D3AD1;
+  --c-evidence-active:  #172FB0;
+  --c-evidence-tint:    #EEF2FF;
+  --c-evidence-line:    #C7D4FF;
 
   /* ⚠️ **화면에서 직접 쓰지 마십시오** — 아래 `--c-unknown` 의 재료입니다. */
-  --c-unknown-base:     #A8701A;
-  /* 결측 — 흙빛. ⚠️ **빨강이 아닙니다** (docs/05 §5 — 측정 불가 ≠ 0점).
+  --c-unknown-base:     #A86B14;
+  /* 결측 — 흙빛. ⚠️ **빨강이 아닙니다** (docs/05 §5 — 측정 불가 ≠ 0점). */
+  --c-unknown: color-mix(in srgb, var(--c-unknown-base) 80%, var(--c-ink)); /* 카드 5.95:1 ✅ 다크 9.46:1 ✅ */
+  --c-unknown-tint:     #FDF3E3;
+  --c-unknown-line:     #EED5AE;
 
-     ⚠️ 이 색은 거의 전부 **글자**로 쓰입니다 — "측정하지 못했습니다" ·
-     비활성 사유 · 안 이어진 고리의 `—` · 조건 칩. 하필 결측을 설명하는
-     문장들이라 안 읽히면 뜻이 통째로 사라집니다. 재료값은 흰 바탕
-     4.20:1 · 제 흙빛 띠 위 3.75:1 로 본문 하한 미달이었습니다.
+  --c-danger:           #C1292E;
+  --c-danger-tint:      #FDEEEF;
+  --c-danger-line:      #F5C6C8;
 
-     그래서 흙빛을 유지한 채 잉크 쪽으로 20% 밀었습니다 (밝은 5.65:1 ·
-     어두운 8.59:1, 카드 기준). 그림(리본의 「모르는 폭」·왼쪽 굵은 선)은
-     하한이 3:1 이라 같이 좋아지기만 합니다. */
-  --c-unknown: color-mix(in srgb, var(--c-unknown-base) 80%, var(--c-ink)); /* 카드 5.65:1 ✅ 다크 8.59:1 ✅ */
-  --c-unknown-tint:     #FAF1E0;
-  --c-unknown-line:     #E8D3AC;
-
-  --c-danger:           #B02E2E;
-  --c-danger-tint:      #FCEEEE;
-  --c-danger-line:      #F0C7C7;
-
-  --c-ok:               #1F6B45;
-  --c-ok-tint:          #E9F5EE;
+  --c-ok:               #126E45;
+  --c-ok-tint:          #E8F6EE;
 
   --c-focus:            var(--c-evidence);
 
@@ -116,19 +79,16 @@
   --font-sans:    "Pretendard Variable", Pretendard, -apple-system,
                   BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, sans-serif;
   --font-display: "Wanted Sans Variable", "Wanted Sans", var(--font-sans);
-  /* ⚠️ **이 집안에는 400·500 두 벌뿐입니다** (위 `@font-face`). 600·700 을
-     적으면 브라우저가 획을 번지게 해서 만들어 냅니다 — `guards.test.ts` 가
-     모노 규칙의 무게를 셉니다 (결함 259). */
   --font-mono:    "JetBrains Mono", "IBM Plex Mono", ui-monospace,
                   "SF Mono", Consolas, monospace;
 
-  --fs-11: 0.6875rem;   --lh-11: 1.4;   --ls-11:  0.06em;
+  --fs-11: 0.6875rem;   --lh-11: 1.4;   --ls-11:  0.04em;
   --fs-12: 0.75rem;     --lh-12: 1.5;   --ls-12: -0.005em;
   --fs-13: 0.8125rem;   --lh-13: 1.55;  --ls-13: -0.005em;
   --fs-14: 0.875rem;    --lh-14: 1.6;   --ls-14: -0.01em;
-  --fs-16: 1rem;        --lh-16: 1.6;   --ls-16: -0.01em;
-  --fs-20: 1.25rem;     --lh-20: 1.4;   --ls-20: -0.015em;
-  --fs-26: 1.625rem;    --lh-26: 1.3;   --ls-26: -0.02em;
+  --fs-16: 1rem;        --lh-16: 1.6;   --ls-16: -0.015em;
+  --fs-20: 1.25rem;     --lh-20: 1.38;  --ls-20: -0.02em;
+  --fs-26: 1.625rem;    --lh-26: 1.28;  --ls-26: -0.025em;
   --fs-34: 2.125rem;    --lh-34: 1.2;   --ls-34: -0.03em;
   --fs-46: 2.875rem;    --lh-46: 1.15;  --ls-46: -0.035em;
 
@@ -139,18 +99,15 @@
   --sp-5: 0.75rem;  --sp-6: 1rem;    --sp-7: 1.25rem;  --sp-8: 1.5rem;
   --sp-9: 2rem;     --sp-10: 2.5rem; --sp-11: 3.5rem;  --sp-12: 4.5rem;
 
-  /* ---------- 모양 ---------- */
-  --r-sm: 4px; --r-md: 6px; --r-lg: 10px; --r-full: 999px;
-  --shadow-pop: 0 1px 2px rgba(21,23,30,.08), 0 8px 24px rgba(21,23,30,.10);
-  --shadow-card: none;
+  /* ---------- 모양 (Tactile Soft Cards & Bottom Sheets) ---------- */
+  --r-sm: 8px; --r-md: 12px; --r-lg: 18px; --r-sheet: 24px; --r-full: 999px;
+  --shadow-pop: 0 2px 6px rgba(17,19,24,.06), 0 14px 36px rgba(17,19,24,.11);
+  --shadow-card: 0 1px 2px rgba(17,19,24,.04), 0 4px 14px rgba(17,19,24,.04);
+  --shadow-dock: 0 -2px 16px rgba(17,19,24,.06);
 
   /* ---------- 레이아웃 ---------- */
   --rail-w: 72px;
   --header-h: 56px;
-  /* 손가락 끝 접촉면. ⚠️ **폰 지원이 아닙니다** — 창 반쪽·브라우저 확대
-     200%·터치 노트북에서 필요합니다. 없앴다가 낸 결함이 기록에 있습니다
-     (72·150). 레거시 `app.css` 는 이 규칙을 전체에 걸고 있었는데 SPA 로
-     옮기며 **통째로 빠졌고**, 터치로 재니 버튼이 32px 이었습니다. */
   --tap: 2.75rem;
   --measure: 72ch;
 
@@ -158,57 +115,57 @@
   --ribbon-h-lg: 30px;
   --ribbon-h-md: 14px;
   --ribbon-h-sm: 6px;
-  --ribbon-radius: 2px;
-  /* 채움은 인디고 — 검정/흰색이면 "측정된 양"이 화면의 주인공이 됩니다
-     (수정 지시서 v2 F1·F12). 다크 값은 v2 가 지정한 #6F5CE8 — 흰 글자보다
-     어둡게, "모르는 폭"보다 조용하게. */
+  --ribbon-radius: 4px;
   --ribbon-known: var(--c-evidence);
   --ribbon-unknown: var(--c-unknown);
   --ribbon-empty: var(--c-line);
 
   /* ---------- 모션 ---------- */
-  --dur-fast: 120ms; --dur-base: 180ms; --dur-slow: 320ms;
-  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 140ms; --dur-base: 220ms; --dur-slow: 340ms;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* 다크 — 반전이 아니라 별도 설계.
-   베이스 명도 8~12%, elevation 은 명도 +4~8%, 액센트는 밝히고 채도 낮춤 */
+/* 다크 — Deep Obsidian Studio (반전이 아닌 별도 설계) */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --c-paper: #121319;          --c-surface: #191B23;
-  --c-surface-raised: #21242E; --c-sunken: #0E0F14;
-  --c-line: #2A2E3B;           --c-line-strong-base: #3D4354;
-  --c-ink: #E9EBF2;            --c-ink-muted: #9BA2B5;
-  --c-ink-faint-base: #6E7688; --c-ink-inverse: #121319;
-  --c-evidence: #8F8BF2;       --c-evidence-hover: #A3A0F5;
-  --c-evidence-active: #B6B3F8;--c-evidence-tint: #23234A;
-  --c-evidence-line: #3A3A6E;
-  --c-unknown-base: #D6A24F;   --c-unknown-tint: #332A16;
-  --c-unknown-line: #55431F;
-  --c-danger: #E06A6A;         --c-danger-tint: #3A1E1E;
-  --c-danger-line: #5C2E2E;
-  --c-ok: #5FBF8C;             --c-ok-tint: #16301F;
-  --ribbon-known: #6F5CE8;
-  --shadow-pop: 0 1px 2px rgba(0,0,0,.5), 0 8px 24px rgba(0,0,0,.45);
+  --c-paper: #0B0D12;          --c-surface: #141720;
+  --c-surface-raised: #1C202D; --c-sunken: #080A0F;
+  --c-line: #232838;           --c-line-strong-base: #3B4256;
+  --c-ink: #F0F2F7;            --c-ink-muted: #9BA3B8;
+  --c-ink-faint-base: #727A90; --c-ink-inverse: #0B0D12;
+  --c-evidence: #849DFF;       --c-evidence-hover: #9BB0FF;
+  --c-evidence-active: #B2C2FF;--c-evidence-tint: #1A2242;
+  --c-evidence-line: #33437D;
+  --c-unknown-base: #DFA64B;   --c-unknown-tint: #332714;
+  --c-unknown-line: #57421E;
+  --c-danger: #F07373;         --c-danger-tint: #3A1C1E;
+  --c-danger-line: #612E32;
+  --c-ok: #5BC48E;             --c-ok-tint: #132F21;
+  --ribbon-known: #6B86FF;
+  --shadow-pop: 0 2px 8px rgba(0,0,0,.55), 0 16px 40px rgba(0,0,0,.55);
+  --shadow-card: 0 1px 2px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.04);
+  --shadow-dock: 0 -4px 24px rgba(0,0,0,.45);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --c-paper: #121319;          --c-surface: #191B23;
-    --c-surface-raised: #21242E; --c-sunken: #0E0F14;
-    --c-line: #2A2E3B;           --c-line-strong-base: #3D4354;
-    --c-ink: #E9EBF2;            --c-ink-muted: #9BA2B5;
-    --c-ink-faint-base: #6E7688; --c-ink-inverse: #121319;
-    --c-evidence: #8F8BF2;       --c-evidence-hover: #A3A0F5;
-    --c-evidence-active: #B6B3F8;--c-evidence-tint: #23234A;
-    --c-evidence-line: #3A3A6E;
-    --c-unknown-base: #D6A24F;   --c-unknown-tint: #332A16;
-    --c-unknown-line: #55431F;
-    --c-danger: #E06A6A;         --c-danger-tint: #3A1E1E;
-    --c-danger-line: #5C2E2E;
-    --c-ok: #5FBF8C;             --c-ok-tint: #16301F;
-    --ribbon-known: #6F5CE8;
-    --shadow-pop: 0 1px 2px rgba(0,0,0,.5), 0 8px 24px rgba(0,0,0,.45);
+    --c-paper: #0B0D12;          --c-surface: #141720;
+    --c-surface-raised: #1C202D; --c-sunken: #080A0F;
+    --c-line: #232838;           --c-line-strong-base: #3B4256;
+    --c-ink: #F0F2F7;            --c-ink-muted: #9BA3B8;
+    --c-ink-faint-base: #727A90; --c-ink-inverse: #0B0D12;
+    --c-evidence: #849DFF;       --c-evidence-hover: #9BB0FF;
+    --c-evidence-active: #B2C2FF;--c-evidence-tint: #1A2242;
+    --c-evidence-line: #33437D;
+    --c-unknown-base: #DFA64B;   --c-unknown-tint: #332714;
+    --c-unknown-line: #57421E;
+    --c-danger: #F07373;         --c-danger-tint: #3A1C1E;
+    --c-danger-line: #612E32;
+    --c-ok: #5BC48E;             --c-ok-tint: #132F21;
+    --ribbon-known: #6B86FF;
+    --shadow-pop: 0 2px 8px rgba(0,0,0,.55), 0 16px 40px rgba(0,0,0,.55);
+    --shadow-card: 0 1px 2px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.04);
+    --shadow-dock: 0 -4px 24px rgba(0,0,0,.45);
   }
 }
 
@@ -6885,6 +6842,552 @@ a.tf-search-hit__title:hover {
   .dc-close-btn {
     min-width: var(--tap);
     min-height: var(--tap);
+  }
+}
+
+/* ==========================================================================
+   Tactile Calm Studio — 2026 모바일 우선 전면 리디자인 레이어
+   (Apple Design Awards · Toss TDS · Linear · Granola · Clova Note 패턴 반영)
+   ========================================================================== */
+
+@keyframes tfSheetUp {
+  from {
+    transform: translateY(14px);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+/* 1. 표면 · 카드 · 버튼 · 입력의 촉각적 현대화 */
+body {
+  background: var(--c-paper);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.card,
+.crow,
+.mrow,
+.kcard,
+.tf-act-item,
+.tf-search-hit,
+.tf-cal-form-card,
+.tf-cal-item,
+.tf-notif-row,
+.tf-chat-msg {
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+}
+
+.btn {
+  border-radius: var(--r-md);
+  font-weight: var(--fw-semibold);
+  letter-spacing: -0.01em;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.btn:active:not([aria-disabled='true']) {
+  transform: scale(0.985);
+}
+.btn--primary {
+  box-shadow: 0 1px 2px rgba(36, 71, 235, 0.22);
+}
+.btn--primary:hover:not([aria-disabled='true']) {
+  box-shadow: 0 4px 12px rgba(36, 71, 235, 0.28);
+}
+
+.input,
+.textarea,
+.picker__trigger,
+.dp__trigger {
+  border-radius: var(--r-md);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.input:focus-visible,
+.textarea:focus-visible,
+.picker__trigger:focus-visible,
+.dp__trigger:focus-visible {
+  outline: none;
+  border-color: var(--c-evidence);
+  box-shadow: 0 0 0 3px var(--c-evidence-tint);
+}
+
+/* 2. 모바일 친화 로그인 환영 카드 */
+.login__mobile-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-6);
+}
+.login__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: var(--c-evidence);
+  color: var(--c-ink-inverse);
+  font-family: var(--font-display);
+  font-size: var(--fs-16);
+  font-weight: var(--fw-bold);
+  letter-spacing: -0.03em;
+  box-shadow: 0 6px 18px rgba(36, 71, 235, 0.26);
+}
+.login__mobile-head .login__brand {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--fs-26);
+  font-weight: var(--fw-bold);
+  letter-spacing: -0.03em;
+}
+.login__subtitle {
+  margin: 0;
+  font-size: var(--fs-13);
+  line-height: 1.55;
+  color: var(--c-ink-muted);
+}
+
+/* 3. 홈 원탭 회의 시작 히어로 카드 (온라인 통화 vs 오프라인 대면) */
+.tf-mobile-hero {
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--c-evidence-tint) 60%, var(--c-surface)),
+    var(--c-surface) 72%
+  );
+  border: 1px solid var(--c-evidence-line);
+  border-radius: var(--r-lg);
+  padding: var(--sp-6);
+  margin-bottom: var(--sp-5);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+}
+.tf-mobile-hero__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  flex-wrap: wrap;
+}
+.tf-mobile-hero__eyebrow {
+  display: inline-block;
+  font-size: var(--fs-11);
+  font-weight: var(--fw-semibold);
+  color: var(--c-evidence);
+  letter-spacing: 0.02em;
+  margin-bottom: 2px;
+}
+.tf-mobile-hero__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--fs-20);
+  font-weight: var(--fw-bold);
+  letter-spacing: -0.025em;
+  color: var(--c-ink);
+}
+.tf-mobile-hero__modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+.tf-hero-mode {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  text-align: left;
+  padding: var(--sp-5);
+  border-radius: var(--r-md);
+  border: 1px solid var(--c-line);
+  background: var(--c-surface);
+  color: var(--c-ink);
+  cursor: pointer;
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+}
+.tf-hero-mode:hover:not([aria-disabled='true']) {
+  border-color: var(--c-evidence);
+  background: color-mix(in srgb, var(--c-evidence-tint) 42%, var(--c-surface));
+}
+.tf-hero-mode:active:not([aria-disabled='true']) {
+  transform: scale(0.985);
+}
+.tf-hero-mode__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: var(--r-full);
+  font-size: var(--fs-11);
+  font-weight: var(--fw-semibold);
+  background: var(--c-evidence-tint);
+  color: var(--c-evidence);
+  border: 1px solid var(--c-evidence-line);
+}
+.tf-hero-mode--offline .tf-hero-mode__badge {
+  background: var(--c-unknown-tint);
+  color: var(--c-unknown);
+  border-color: var(--c-unknown-line);
+}
+.tf-hero-mode__title {
+  font-size: var(--fs-14);
+  font-weight: var(--fw-bold);
+  color: var(--c-ink);
+  margin-top: 2px;
+}
+.tf-hero-mode__sub {
+  font-size: var(--fs-12);
+  color: var(--c-ink-muted);
+  line-height: 1.45;
+}
+
+/* 4. 녹음 방식 안내 배너 & 2-모드 선택기 (Lobby · CallStageModal) */
+.tf-mode-banner {
+  padding: var(--sp-4) var(--sp-5);
+  border-radius: var(--r-md);
+  background: var(--c-sunken);
+  border: 1px solid var(--c-line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tf-mode-banner__badge {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--r-full);
+  background: var(--c-evidence-tint);
+  color: var(--c-evidence);
+  border: 1px solid var(--c-evidence-line);
+  font-size: var(--fs-11);
+  font-weight: var(--fw-semibold);
+  margin-bottom: 4px;
+}
+.tf-mode-picker {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-4);
+}
+.tf-mode-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  text-align: left;
+  padding: var(--sp-4);
+  border-radius: var(--r-md);
+  border: 1.5px solid var(--c-line-strong);
+  background: var(--c-surface);
+  color: var(--c-ink);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.tf-mode-option:hover:not([aria-disabled='true']) {
+  border-color: var(--c-evidence);
+  background: color-mix(in srgb, var(--c-evidence-tint) 30%, var(--c-surface));
+}
+.tf-mode-option.is-selected {
+  border-color: var(--c-evidence);
+  background: var(--c-evidence-tint);
+}
+
+/* 5. Clova Note 스타일 화자 배지 (온라인 확정 vs 오프라인 익명 사람 1·2) */
+.tf-speaker-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: var(--r-full);
+  background: var(--c-sunken);
+  color: var(--c-ink);
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-12);
+}
+.tf-speaker-pill--anon {
+  background: var(--c-unknown-tint);
+  color: var(--c-unknown);
+  border: 1px solid var(--c-unknown-line);
+}
+
+/* 6. 채팅 모바일 접이식 채널 전환 바 (데스크톱에서는 숨김) */
+.tf-chat-mobile-chbar {
+  display: none;
+}
+.tf-chat-mobile-chbtn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-5);
+  border-radius: var(--r-md);
+  border: 1px solid var(--c-line-strong);
+  background: var(--c-surface);
+  color: var(--c-ink);
+  cursor: pointer;
+  min-height: var(--tap);
+  box-shadow: var(--shadow-card);
+}
+.tf-chat-mobile-chbtn:hover:not([aria-disabled='true']) {
+  border-color: var(--c-evidence);
+  background: var(--c-sunken);
+}
+.tf-chat-mobile-chbtn__name {
+  font-size: var(--fs-14);
+  font-weight: var(--fw-bold);
+  margin-right: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 7. 모바일 셸 전면 고도화 (<= 63.97rem — 반투명 글래스 상단바 & 엄지존 하단 독) */
+@media (max-width: 63.97rem) {
+  .appbar {
+    background: color-mix(in srgb, var(--c-surface) 90%, transparent);
+    backdrop-filter: blur(18px) saturate(180%);
+    -webkit-backdrop-filter: blur(18px) saturate(180%);
+    border-bottom: 1px solid var(--c-line);
+    padding: var(--sp-3) var(--sp-4);
+    gap: var(--sp-2) var(--sp-3);
+  }
+  .appbar__title {
+    font-family: var(--font-display);
+    font-size: var(--fs-16);
+    font-weight: var(--fw-bold);
+    letter-spacing: -0.025em;
+  }
+  .meta-chips {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    max-width: 100%;
+    align-items: center;
+    scrollbar-width: none;
+  }
+  .meta-chips::-webkit-scrollbar {
+    display: none;
+  }
+  .meta-chip,
+  button.meta-chip--highlight {
+    min-height: 28px;
+    padding: 3px 10px;
+    line-height: 1.3;
+  }
+  .appbar__actions {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    max-width: 100%;
+    scrollbar-width: none;
+  }
+  .appbar__actions::-webkit-scrollbar {
+    display: none;
+  }
+  .mrow {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding: var(--sp-4) var(--sp-5);
+  }
+  .mrow__title {
+    text-align: left;
+    justify-self: start;
+  }
+  .rail {
+    background: color-mix(in srgb, var(--c-surface) 92%, transparent);
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    border-top: 1px solid var(--c-line);
+    box-shadow: var(--shadow-dock);
+    padding: var(--sp-2) var(--sp-3) max(var(--sp-2), env(safe-area-inset-bottom));
+    gap: var(--sp-1);
+  }
+  .rail__item {
+    border-radius: 14px;
+    border-left: 0;
+    border-bottom: 0;
+    min-height: 48px;
+    padding: var(--sp-2) var(--sp-3);
+    gap: 3px;
+  }
+  .rail__item[aria-current='page'] {
+    background: var(--c-evidence-tint);
+    color: var(--c-evidence);
+    font-weight: var(--fw-bold);
+  }
+  .pane__body {
+    padding: var(--sp-5) var(--sp-4);
+  }
+  .tf-home-quickbar {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: var(--sp-2);
+    padding: var(--sp-3) var(--sp-4);
+    border-radius: var(--r-lg);
+  }
+  .tf-home-quickbar > button {
+    align-self: flex-end;
+    min-height: 36px;
+    padding: 4px 10px;
+    font-size: var(--fs-12);
+    color: var(--c-ink-muted);
+    background: transparent;
+  }
+  .tf-home-quickbar__links {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+  .tf-home-quickbar__links::-webkit-scrollbar {
+    display: none;
+  }
+  .tf-home-quickbar__links > * {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+  .login__form-side {
+    padding: var(--sp-6) var(--sp-5);
+    background: var(--c-paper);
+  }
+  .login__form {
+    background: var(--c-surface);
+    border: 1px solid var(--c-line);
+    border-radius: var(--r-sheet);
+    padding: var(--sp-7) var(--sp-6);
+    box-shadow: var(--shadow-pop);
+  }
+}
+
+/* 8. 채팅 모바일 접이식 채널 드로어 (<= 52rem) */
+@media (max-width: 52rem) {
+  .tf-chat-mobile-chbar {
+    display: flex;
+    width: 100%;
+  }
+  .tf-chat-layout:not(.is-channels-open) .tf-chat-sidebar {
+    display: none;
+  }
+  .tf-chat-layout.is-channels-open .tf-chat-sidebar {
+    display: flex;
+    border-radius: var(--r-lg);
+    box-shadow: var(--shadow-card);
+    animation: tfSheetUp var(--dur-fast) var(--ease);
+  }
+  .tf-chat-stream {
+    max-height: calc(100dvh - 15.5rem);
+  }
+}
+
+/* 9. 모바일 네이티브 바텀 시트 모달 & 1열 히어로/모드 선택 (<= 48rem) */
+@media (max-width: 48rem) {
+  .tf-mobile-hero {
+    padding: var(--sp-5);
+  }
+  .tf-mobile-hero__modes,
+  .tf-mode-picker {
+    grid-template-columns: 1fr;
+  }
+  .dialog {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    transform: none;
+    width: 100%;
+    max-width: 100%;
+    max-height: 90dvh;
+    overflow-y: auto;
+    border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+    padding: var(--sp-6) var(--sp-5) max(var(--sp-7), env(safe-area-inset-bottom));
+    animation: tfSheetUp 220ms var(--ease);
+  }
+  .dc-cmdk,
+  .dc-cmdk.dc-cmdk--portal,
+  .dc-modal,
+  .dc-modal.dc-modal--portal,
+  .dc-call-shell,
+  .dc-call-shell.dc-call-shell--portal,
+  .dc-call-shell.dc-call-shell--portal.dc-call-shell--compact {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    transform: none;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    height: auto;
+    margin: 0;
+    max-height: 92dvh;
+    overflow-y: auto;
+    border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    box-shadow: 0 0 0 100vmax rgba(11, 13, 18, 0.46), 0 -10px 36px rgba(11, 13, 18, 0.22);
+    padding-bottom: max(var(--sp-4), env(safe-area-inset-bottom));
+    animation: tfSheetUp 220ms var(--ease);
+  }
+  .dc-call-shell--portal .dc-call-top {
+    border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+  }
+  .dc-btn {
+    border-radius: var(--r-md);
+  }
+  .mobile-col-pills,
+  .tf-mobile-review-tabs {
+    background: var(--c-sunken);
+    padding: 4px;
+    border-radius: var(--r-md);
+    gap: 4px;
+  }
+  .mobile-col-pills [role='tab'],
+  .tf-mobile-review-tabs [role='tab'] {
+    border-radius: var(--r-sm);
+    min-height: 40px;
+  }
+  .mobile-col-pills [role='tab'][aria-selected='true'],
+  .tf-mobile-review-tabs [role='tab'][aria-selected='true'] {
+    background: var(--c-surface);
+    color: var(--c-ink);
+    box-shadow: var(--shadow-card);
+  }
+}
+
+@media (max-width: 40rem) {
+  .tf-toolbar {
+    gap: 6px;
+  }
+  .tf-toolbar .tf-icon-pill > span:not(.tf-notif-badge):not(.visually-hidden),
+  .tf-toolbar .tf-call-pill > span:not(.visually-hidden) {
+    display: none;
+  }
+  .tf-toolbar .tf-icon-pill,
+  .tf-toolbar .tf-call-pill {
+    min-width: 40px;
+    min-height: 40px;
+    padding: 0 10px;
+    justify-content: center;
+  }
+}
+
+/* 10. 고대비 모드(forced-colors) 생존 보장 */
+@media (forced-colors: active) {
+  .rail__item[aria-current='page'],
+  .tf-mode-option.is-selected,
+  .mobile-col-pills [role='tab'][aria-selected='true'],
+  .tf-mobile-review-tabs [role='tab'][aria-selected='true'] {
+    border: 2px solid Highlight;
+    font-weight: var(--fw-bold);
+  }
+  .tf-speaker-pill--anon,
+  .tf-hero-mode__badge,
+  .tf-mode-banner__badge {
+    border: 1px solid CanvasText;
   }
 }
 

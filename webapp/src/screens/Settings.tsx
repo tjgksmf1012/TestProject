@@ -693,19 +693,13 @@ function GeneralSection({
         </div>
         {statusInput === 'finished' && (
           <p className="t12 muted" style={{ marginTop: 'var(--sp-2)' }}>
-            ⚠️ 종료됨으로 저장하면 성문 데이터가 영구 폐기되며 달력 지연 표시가 중단됩니다.
+            종료됨으로 저장하면 달력 지연 표시가 중단되며, 남아 있는 임시 음성 자료가 정리됩니다.
           </p>
         )}
       </div>
       <div className="sec__row" style={{ marginTop: 'var(--sp-5)' }}>
-        {/* ⚠️ **구성원에게도 멀쩡히 눌렸습니다** (결함 225). 서버는 403
-            을 주는데 화면은 아무 말도 안 했습니다. `canManage` 는 처음부터
-            `@lib` 에 있었고 이 화면만 안 불렀습니다. */}
         <button
           type="button"
-          /* ⚠️ 권한(`renameBlocked`)은 `aria-disabled` 였는데 값 문제는
-             `disabled` 였습니다 (결함 234) — 소유자가 이름을 비우면
-             버튼이 **초점 밖으로** 사라졌습니다. */
           className={`btn btn--primary${titleBlocked !== null ? ' btn--unmet' : ''}`}
           aria-disabled={titleBlocked !== null}
           aria-describedby={titleBlocked !== null ? 'title-problem' : undefined}
@@ -719,7 +713,7 @@ function GeneralSection({
               statusInput === 'finished' &&
               status !== 'finished' &&
               !window.confirm(
-                '프로젝트를 종료 상태로 전환하면 팀원의 음성 성문 데이터가 영구 폐기됩니다 (개인정보보호 원칙). 계속하시겠습니까?',
+                '프로젝트를 종료 상태로 전환하면 달력 지연 표시가 중단되고 남아 있는 임시 음성 자료가 정리됩니다. 계속하시겠습니까?',
               )
             ) {
               return;
@@ -884,8 +878,8 @@ function DangerSection({ revoke }: { revoke: ReturnType<typeof useSettingsMutati
         <div>
           <h4>지워지는 것</h4>
           <ul>
-            <li>내 목소리가 녹음된 원본 파일</li>
-            <li>내 성문 데이터</li>
+            <li>내 목소리가 녹음된 원본 오디오 파일</li>
+            <li>이전 버전에서 남은 음성 특징 자료(있는 경우)</li>
           </ul>
         </div>
         <div>
@@ -911,14 +905,14 @@ function DangerSection({ revoke }: { revoke: ReturnType<typeof useSettingsMutati
           onClick={() => {
             if (
               window.confirm(
-                '내 녹음 원본과 성문 데이터를 지웁니다. 되돌릴 수 없습니다. 계속할까요?',
+                '이 프로젝트에 저장된 내 녹음 원본 데이터를 지웁니다. 되돌릴 수 없습니다. 계속할까요?',
               )
             ) {
               revoke.mutate();
             }
           }}
         >
-          내 녹음과 성문 지우기
+          내 녹음 데이터 지우기
         </button>
       </div>
       {/* ⚠️ **결과 문구를 여기서 짓지 않습니다.**

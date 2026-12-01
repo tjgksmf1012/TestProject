@@ -764,6 +764,9 @@ class Utterance(Base):
     id: Mapped[int] = _pk()
     meeting_id: Mapped[int] = mapped_column(ForeignKey("meetings.id"), nullable=False)
     speaker_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    # 오프라인 대면(single) 녹음에서 화자 분리로 붙은 익명 라벨 ("사람 1", "사람 2" …).
+    # 온라인 멀티트랙 통화는 트랙으로 화자가 확정되므로 NULL 이다.
+    speaker_label: Mapped[str | None] = mapped_column(String(40))
     track_id: Mapped[int | None] = mapped_column(ForeignKey("meeting_tracks.id"))
     start_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     end_ms: Mapped[int] = mapped_column(Integer, nullable=False)

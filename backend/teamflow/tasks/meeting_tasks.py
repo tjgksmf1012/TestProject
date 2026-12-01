@@ -99,12 +99,15 @@ def _build_steps(capture_mode: str):
                 open_tasks=open_tasks,
             )
 
-    # 로더·전사기는 실제 머신에서 주입한다.
+    # 로더·전사기를 조립한다.
     from teamflow.pipeline import runtime
 
+    transcriber = runtime.build_transcriber(settings)
+    if capture_mode == "single" and isinstance(transcriber, runtime.ScriptedTranscriber):
+        transcriber.single_mode = True
     return (
         runtime.build_audio_loader(settings, capture_mode),
-        runtime.build_transcriber(settings),
+        transcriber,
         _Analyzer(),
     )
 
@@ -180,6 +183,9 @@ def process_meeting_task(self: Task, meeting_id: int) -> dict:
         )
 
     loader, transcriber, analyzer = _build_steps(capture_mode)
+    from teamflow.pipeline import runtime
+
+    diarizer = runtime.build_diarizer(settings) if capture_mode == "single" else None
 
     try:
         import redis as redis_lib
@@ -201,6 +207,8 @@ def process_meeting_task(self: Task, meeting_id: int) -> dict:
             analyzer=analyzer,
             members=members,
             meeting_date=meeting_date,
+            capture_mode=capture_mode,
+            diarizer=diarizer,
             lock_backend=lock_backend,
             progress=progress,
             prior_decisions=prior_decisions,
@@ -275,6 +283,9 @@ def process_meeting_sync(meeting_id: int) -> dict:
         )
 
     loader, transcriber, analyzer = _build_steps(capture_mode)
+    from teamflow.pipeline import runtime
+
+    diarizer = runtime.build_diarizer(settings) if capture_mode == "single" else None
     result = process_meeting(
         meeting_id,
         loader=loader,
@@ -282,6 +293,8 @@ def process_meeting_sync(meeting_id: int) -> dict:
         analyzer=analyzer,
         members=members,
         meeting_date=meeting_date,
+        capture_mode=capture_mode,
+        diarizer=diarizer,
         lock_backend=None,
         progress=None,
         prior_decisions=prior_decisions,
@@ -303,6 +316,7 @@ def _serialize(result: PipelineResult) -> dict:
         "segments": [
             {
                 "user_id": s.user_id,
+                "speaker_label": s.speaker_label,
                 "track_id": s.track_id,
                 "start_ms": s.start_ms,
                 "end_ms": s.end_ms,
@@ -501,6 +515,7 @@ def persist_results_task(meeting_id: int, payload: dict) -> dict:
             row = m.Utterance(
                 meeting_id=meeting_id,
                 speaker_id=seg["user_id"],
+                speaker_label=seg.get("speaker_label"),
                 track_id=seg["track_id"],
                 start_ms=seg["start_ms"],
                 end_ms=seg["end_ms"],

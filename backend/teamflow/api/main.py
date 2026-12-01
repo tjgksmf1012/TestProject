@@ -1855,13 +1855,11 @@ def create_meeting(
     if project is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "프로젝트를 찾을 수 없습니다")
 
-    if payload.capture_mode != "multitrack":
-        # 모드 B 는 화자 분리(`build_diarizer`)가 미구현이다. 만들 수 있게
-        # 두면 녹음은 되는데 처리에서 조용히 빈 결과가 나온다.
+    if payload.capture_mode not in ("multitrack", "single"):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            "지금은 멀티트랙(각자 폰으로 녹음)만 지원합니다. "
-            "단일 마이크는 화자 분리 구현 후에 열립니다 (docs/04 §2).",
+            "녹음 방식은 'multitrack'(온라인 통화·각자 기기) 또는 "
+            "'single'(오프라인 대면·기기 1대)만 지원합니다.",
         )
 
     # 통신비밀보호법 L1 — 녹음을 시작하는 사람은 회의 당사자여야 한다.
@@ -3729,6 +3727,8 @@ class UtteranceOut(BaseModel):
     # 이름을 같이 보냅니다. id 만 주면 화면이 명단을 또 받아 와야 하고,
     # 그 명단이 낡으면 같은 발화에 다른 이름이 붙습니다.
     speaker_name: str | None
+    # 오프라인 대면(single) 녹음에서 붙은 익명 화자 라벨 ("사람 1", "사람 2" …).
+    speaker_label: str | None = None
     # ⚠️ **이 둘을 빼면 안 됩니다.** 화자가 어떻게 정해졌는지가
     # `track`(멀티트랙 확정)인지 `diarization`(미매핑)인지에 따라
     # "누가 말했다" 의 무게가 완전히 다릅니다. 원문만 보여 주고 출처를
@@ -3821,7 +3821,10 @@ def _utterances_out(session: Session, rows: list[m.Utterance]) -> list[Utterance
             end_ms=r.end_ms,
             text=r.text,
             speaker_id=r.speaker_id,
-            speaker_name=names.get(r.speaker_id) if r.speaker_id is not None else None,
+            speaker_name=(
+                names.get(r.speaker_id) if r.speaker_id is not None else r.speaker_label
+            ),
+            speaker_label=r.speaker_label,
             speaker_source=r.speaker_source,
             speaker_confidence=(
                 float(r.speaker_confidence) if r.speaker_confidence is not None else None
@@ -3835,6 +3838,8 @@ def _utterances_out(session: Session, rows: list[m.Utterance]) -> list[Utterance
 
 class UtterancePatch(BaseModel):
     speaker_id: int | None = None
+    # 오프라인 대면 녹음에서 같은 익명 화자("사람 1") 발화를 한 번에 지정할 때 True
+    apply_to_label: bool = False
     model_config = {"extra": "forbid"}
 
 
@@ -3853,6 +3858,8 @@ def patch_utterance_speaker(
 
     화자를 사람이 지정하면 `speaker_source='manual'` 로 남고,
     확정된 화자로 세어 기여도 신뢰도에 반영됩니다.
+    오프라인 대면 회의에서 `apply_to_label=True` 로 넘기면 같은 익명 화자
+    (`사람 1` 등)의 발화를 한 번에 해당 팀원으로 연결합니다.
     """
     meeting = _load_meeting_for(session, meeting_id, user)
     utterance = session.get(m.Utterance, utterance_id)
@@ -3870,18 +3877,34 @@ def patch_utterance_speaker(
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST, "해당 사용자는 프로젝트의 구성원이 아닙니다"
             )
-        utterance.speaker_id = payload.speaker_id
-        utterance.speaker_source = "manual"
-        utterance.speaker_confidence = 1.0
+
+    if payload.apply_to_label and utterance.speaker_label:
+        targets = list(
+            session.scalars(
+                select(m.Utterance).where(
+                    m.Utterance.meeting_id == meeting_id,
+                    m.Utterance.speaker_label == utterance.speaker_label,
+                )
+            ).all()
+        )
     else:
-        utterance.speaker_id = None
-        utterance.speaker_source = "manual"
-        utterance.speaker_confidence = None
+        targets = [utterance]
+
+    for target in targets:
+        if payload.speaker_id is not None:
+            target.speaker_id = payload.speaker_id
+            target.speaker_source = "manual"
+            target.speaker_confidence = 1.0
+        else:
+            target.speaker_id = None
+            target.speaker_source = "diarization" if target.speaker_label else "manual"
+            target.speaker_confidence = None
 
     session.flush()
-    meeting_contribution_service.sync_utterance_speaker_event(
-        session, meeting, utterance
-    )
+    for target in targets:
+        meeting_contribution_service.sync_utterance_speaker_event(
+            session, meeting, target
+        )
     return _utterances_out(session, [utterance])[0]
 
 

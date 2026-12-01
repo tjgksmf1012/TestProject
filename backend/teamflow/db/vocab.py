@@ -81,11 +81,13 @@ NOT_STORED_YET: frozenset[SpeakerSource] = frozenset(
 #: `EVENT_PRODUCED`/`EVENT_NOT_PRODUCED_YET` 과 그것을 대조하는 검사가
 #: 있습니다 — 같은 표의 옆 칸은 따로 재야 합니다.
 #:
-#: `track`(멀티트랙 기본)과 `manual`(수동 지정:
+#: `track`(온라인 멀티트랙 기본), `diarization`(오프라인 단일 기기 녹음의
+#: 익명 화자 `사람 1`·`사람 2`…), `manual`(수동 지정:
 #: `PATCH /api/meetings/{id}/utterances/{id}`)을 씁니다.
 WRITTEN: frozenset[SpeakerSource] = frozenset(
     {
         SpeakerSource.TRACK,
+        SpeakerSource.DIARIZATION,
         SpeakerSource.MANUAL,
     }
 )
@@ -97,9 +99,8 @@ WRITTEN: frozenset[SpeakerSource] = frozenset(
 #: 뭉치면 "왜 안 나오는가" 의 답이 달라집니다.
 #:
 #: · `voiceprint` — `Voiceprint(` 를 만드는 프로덕션 코드가 0곳입니다.
-#:   멀티트랙이면 성문이 필요 없기 때문이고, 그런데도 **동의는 먼저**
-#:   받습니다 (`docs/07` P3·§2.3, `docs/17` 의 닫은 결정).
-#: · `diarization` — 단일 트랙·혼합 녹음 경로가 없어 나올 자리가 없습니다.
+#:   온라인 통화는 트랙으로 화자가 이미 확정이고, 오프라인 대면 회의는
+#:   개인 성문을 저장하지 않고 익명 화자(`사람 1`, `사람 2`…)로 분류합니다.
 #:
 #: ⚠️ **여기 있는 값에도 화면은 제 가지를 가집니다** (`review/evidence.ts`).
 #: 경로가 열리는 날 화면부터 만들지 않아도 되게 해 둔 것이지, "이미 되는
@@ -107,7 +108,6 @@ WRITTEN: frozenset[SpeakerSource] = frozenset(
 NOT_WRITTEN_YET: frozenset[SpeakerSource] = frozenset(
     {
         SpeakerSource.VOICEPRINT,
-        SpeakerSource.DIARIZATION,
     }
 )
 

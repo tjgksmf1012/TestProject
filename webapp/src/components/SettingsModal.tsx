@@ -625,11 +625,11 @@ export function SettingsModal({
                           <div>
                             <div className="dc-r-title">발언자 구분 방식</div>
                             <div className="dc-r-sub">
-                              참가자별 개별 녹음 트랙을 기준으로 발언자를 구분하므로 겹친 대화도 정확히 분리됩니다.
+                              온라인 통화는 각자 기기 트랙으로 화자가 자동 확정되며, 오프라인 대면 회의는 개인 성문 저장 없이 목소리 흐름만으로 사람 1·사람 2…로 분류합니다.
                             </div>
                           </div>
                         </div>
-                        <span className="dc-badge">트랙 기준</span>
+                        <span className="dc-badge">성문 미수집</span>
                       </div>
 
                       {voiceprint.isError && (

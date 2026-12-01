@@ -417,9 +417,10 @@ def join_track(
     """
     require_project_member(session, meeting_id, user_id)
     require_own_consent(session, meeting_id, user_id)
-    require_consent(session, meeting_id)
 
     meeting = session.get(m.Meeting, meeting_id)
+    if meeting is None or meeting.capture_mode != "single":
+        require_consent(session, meeting_id)
     if meeting is not None and meeting.status in _MEETING_AUDIO_FROZEN:
         raise TrackError(
             "이 회의는 이미 처리에 들어가 새로 녹음에 참여할 수 없습니다 — "
@@ -500,7 +501,8 @@ def store_chunk(
     # (철회하면 granted 가 줄지만 total 도 그대로라 "아직 동의하지 않았습니다"
     # 로 걸리기는 한다. 그래도 이유가 정확해야 화면이 옳은 말을 한다).
     require_own_consent(session, meeting_id, track.user_id)
-    require_consent(session, meeting_id)
+    if meeting is None or meeting.capture_mode != "single":
+        require_consent(session, meeting_id)
 
     store.write(meeting_id, track_id, seq, data)
 
@@ -931,7 +933,7 @@ def try_finalize_meeting(
             False, False, len(tracks), len(finished), f"{waiting}명이 아직 녹음 중입니다"
         )
 
-    if not force:
+    if not force and meeting.capture_mode != "single":
         expected = {
             row.user_id
             for row in session.scalars(

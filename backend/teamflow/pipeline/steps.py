@@ -43,17 +43,18 @@ class LoadedTrack:
 class TranscribedSegment:
     """ASR 결과 한 조각."""
 
-    user_id: int
+    user_id: int | None
     track_id: int | None
     start_ms: int
     end_ms: int
     text: str
     confidence: float = 1.0
     is_overlap: bool = False
-    # track   : 멀티트랙 → 화자 확정
-    # manual  : 사람이 지정
-    # diarization : SPEAKER_XX 미매핑
+    # track       : 온라인 멀티트랙 → 참여자 계정으로 화자 확정
+    # manual      : 사람이 지정
+    # diarization : 오프라인 단일 기기 녹음 → "사람 1", "사람 2" … 익명 분류
     speaker_source: str = "track"
+    speaker_label: str | None = None
 
 
 class AudioLoader(Protocol):

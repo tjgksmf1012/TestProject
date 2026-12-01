@@ -129,7 +129,6 @@ function Lobby() {
   const [reprocessNote, setReprocessNote] = useState<Note | null>(null);
   const [minutesNote, setMinutesNote] = useState<Note | null>(null);
   const [keepAudio, setKeepAudio] = useState<boolean>(DEFAULT_OPTIONAL_CONSENT);
-  const [keepVoiceprint, setKeepVoiceprint] = useState<boolean>(DEFAULT_OPTIONAL_CONSENT);
   const [slow, setSlow] = useState(false);
   // 누르는 동안 잠급니다 (결함 89). 동의는 멱등이지만, 두 번 누르면 두
   // 요청이 겹쳐 **나중에 도착한 쪽의 명단**이 화면에 남습니다.
@@ -262,7 +261,6 @@ function Lobby() {
     if (extrasApplied.current || roster.length === 0 || meId === 0) return;
     const saved = savedExtraConsents(roster, meId);
     if (saved.rawAudio !== null) setKeepAudio(saved.rawAudio);
-    if (saved.voiceprint !== null) setKeepVoiceprint(saved.voiceprint);
     extrasApplied.current = true;
   }, [roster, meId]);
 
@@ -310,19 +308,13 @@ function Lobby() {
         // 사람에게 말합니다 — 조용히 넘어가면 화면의 체크박스와 서버의
         // 기록이 어긋난 채로 남습니다.
         if (consented) {
-          const extras: [string, boolean][] = [
-            ['raw_audio_retention', keepAudio],
-            ['voiceprint_storage', keepVoiceprint],
-          ];
-          for (const [type, value] of extras) {
-            const extra = await postConsent(type, value);
-            if (extra === null || !extra.ok) {
-              setConsentNote({
-                text: '녹음 동의는 접수됐지만 아래 두 항목을 저장하지 못했습니다. 다시 눌러 주세요.',
-                tone: 'bad',
-              });
-              return;
-            }
+          const extra = await postConsent('raw_audio_retention', keepAudio);
+          if (extra === null || !extra.ok) {
+            setConsentNote({
+              text: '녹음 동의는 접수됐지만 원본 음성 보관 선택을 저장하지 못했습니다. 다시 눌러 주세요.',
+              tone: 'bad',
+            });
+            return;
           }
         }
         setRoster(body.roster);
@@ -674,12 +666,8 @@ function Lobby() {
               <input
                 type="checkbox"
                 id={item.id}
-                checked={item.key === 'rawAudio' ? keepAudio : keepVoiceprint}
-                onChange={(e) =>
-                  item.key === 'rawAudio'
-                    ? setKeepAudio(e.target.checked)
-                    : setKeepVoiceprint(e.target.checked)
-                }
+                checked={keepAudio}
+                onChange={(e) => setKeepAudio(e.target.checked)}
               />
               {/* 글자와 설명은 **한 상자**에 (가드: 체크박스 라벨의 설명을 형제로 두지 않는다). */}
               <span>

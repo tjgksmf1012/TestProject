@@ -183,6 +183,7 @@ export function ChatWorkspace({
   const taskMutations = useTaskMutations(projectId);
 
   const [channels, setChannels] = useState<ChatChannel[]>([]);
+  const [mobileChannelsOpen, setMobileChannelsOpen] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [hasOlder, setHasOlder] = useState(false);
@@ -942,7 +943,24 @@ export function ChatWorkspace({
       )}
 
       {!loading && loadFailed === null && (
-        <div className={`tf-chat-layout${embedded ? ' tf-chat-layout--embedded' : ''}`}>
+        <div className={`tf-chat-layout${embedded ? ' tf-chat-layout--embedded' : ''}${mobileChannelsOpen ? ' is-channels-open' : ''}`}>
+          {/* 모바일 전용: 접이식 채널 전환 바 (대화 화면을 가리지 않음) */}
+          <div className="tf-chat-mobile-chbar">
+            <button
+              type="button"
+              className="tf-chat-mobile-chbtn"
+              aria-expanded={mobileChannelsOpen}
+              onClick={() => setMobileChannelsOpen((prev) => !prev)}
+            >
+              <span className="tf-chat-channel-badge">
+                {activeChannel ? (carriesMessages(activeChannel) ? '#' : '음성') : '#'}
+              </span>
+              <span className="tf-chat-mobile-chbtn__name">
+                {activeChannel?.name ?? '채널 선택'}
+              </span>
+              <span className="t12 muted">채널 {channels.length}개 · {mobileChannelsOpen ? '접기 ▲' : '전환 ▼'}</span>
+            </button>
+          </div>
           {/* 왼쪽: 채널 목록 */}
           <aside className="tf-chat-sidebar" aria-label="채널 목록">
             <div className="tf-chat-sidebar__head">
@@ -1078,7 +1096,10 @@ export function ChatWorkspace({
                           type="button"
                           className="tf-chat-channel-btn"
                           aria-current={isSelected ? 'page' : undefined}
-                          onClick={() => handleSelectChannel(ch.id)}
+                          onClick={() => {
+                            handleSelectChannel(ch.id);
+                            setMobileChannelsOpen(false);
+                          }}
                         >
                           <span className="tf-chat-channel-badge">
                             {carriesMessages(ch) ? '#' : '음성'}

@@ -27,6 +27,7 @@ from teamflow.meeting.schema import format_transcript
 from teamflow.meeting.validation import ValidationResult, validate_analysis
 from teamflow.pipeline.steps import (
     AudioLoader,
+    Diarizer,
     LoadedTrack,
     MeetingAnalyzer,
     NullProgress,
@@ -103,6 +104,8 @@ def process_meeting(
     analyzer: MeetingAnalyzer,
     members: list[TeamMemberName],
     meeting_date: date,
+    capture_mode: str = "multitrack",
+    diarizer: Diarizer | None = None,
     lock_backend: LockBackend | None = None,
     progress: ProgressReporter | None = None,
     prior_decisions: list[str] | None = None,
@@ -111,6 +114,13 @@ def process_meeting(
     gpu_ttl: int = 1800,
 ) -> PipelineResult:
     """회의 하나를 끝까지 처리한다.
+
+    - `capture_mode == "multitrack"` (온라인 통화·각자 기기): 참여자 트랙이 곧
+      화자이므로 목소리 분석(화자 분리)을 하지 않고 `speaker_source="track"` 으로
+      확정 기록한다.
+    - `capture_mode == "single"` (오프라인 대면·기기 1대): 한 기기에 섞여 녹음된
+      음성을 화자 분리로 `사람 1`, `사람 2`… 익명 라벨로 분류(`speaker_source="diarization"`)
+      하여 정리한다. 개인 성문은 저장하지 않는다.
 
     GPU 단계는 배타 락 안에서 돈다. 락을 못 잡으면 `GpuBusy` 를 그대로 올려
     호출자(Celery 태스크)가 큐로 되돌리게 한다 — 워커 안에서 대기하면
@@ -134,29 +144,44 @@ def process_meeting(
             return result
         result.track_ids = [t.track_id for t in tracks]
 
-        # ── 2. 정렬 · 주화자 판정 (CPU) ────────────────────
-        step(Stage.ALIGN, f"트랙 {len(tracks)}개")
-        aligned, analysis, offsets = _align_and_analyze(tracks)
-        result.alignment = offsets
-        result.track_stats = mt.track_stats(analysis, len(tracks))
-
-        # ── 3. ASR (GPU) ──────────────────────────────────
-        step(Stage.TRANSCRIBE)
-        if lock_backend is not None:
-            with gpu_lease(lock_backend, job_id=f"meeting:{meeting_id}", ttl=gpu_ttl) as lease:
-                result.segments = _transcribe_tracks(
-                    tracks, aligned, analysis, transcriber, reporter, meeting_id, lease=lease
+        # ── 2 & 3. 정렬/화자 분리 · ASR ────────────────────
+        if capture_mode == "single":
+            step(Stage.ALIGN, "오프라인 단일 녹음 화자 분리 준비")
+            room_track = tracks[0]
+            step(Stage.TRANSCRIBE)
+            if lock_backend is not None:
+                with gpu_lease(lock_backend, job_id=f"meeting:{meeting_id}", ttl=gpu_ttl) as lease:
+                    result.segments = _transcribe_single_track(
+                        room_track, transcriber, diarizer, reporter, meeting_id, lease=lease
+                    )
+                    if not lease.extend():
+                        raise GpuLeaseLost(f"meeting:{meeting_id}")
+            else:
+                result.segments = _transcribe_single_track(
+                    room_track, transcriber, diarizer, reporter, meeting_id
                 )
-                # ⚠️ 여기서 **한 번 더** 확인한다. 트랙 하나가 통째로 TTL 보다
-                # 길면 트랙 머리의 갱신도 늦으므로, ASR 이 끝난 시점에 리스가
-                # 아직 내 것인지 물어본다. 아니면 이 결과는 GPU 를 둘이 나눠
-                # 쓰며 만든 것이라 믿을 수 없다.
-                if not lease.extend():
-                    raise GpuLeaseLost(f"meeting:{meeting_id}")
         else:
-            result.segments = _transcribe_tracks(
-                tracks, aligned, analysis, transcriber, reporter, meeting_id
-            )
+            step(Stage.ALIGN, f"트랙 {len(tracks)}개")
+            aligned, analysis, offsets = _align_and_analyze(tracks)
+            result.alignment = offsets
+            result.track_stats = mt.track_stats(analysis, len(tracks))
+
+            step(Stage.TRANSCRIBE)
+            if lock_backend is not None:
+                with gpu_lease(lock_backend, job_id=f"meeting:{meeting_id}", ttl=gpu_ttl) as lease:
+                    result.segments = _transcribe_tracks(
+                        tracks, aligned, analysis, transcriber, reporter, meeting_id, lease=lease
+                    )
+                    # ⚠️ 여기서 **한 번 더** 확인한다. 트랙 하나가 통째로 TTL 보다
+                    # 길면 트랙 머리의 갱신도 늦으므로, ASR 이 끝난 시점에 리스가
+                    # 아직 내 것인지 물어본다. 아니면 이 결과는 GPU 를 둘이 나눠
+                    # 쓰며 만든 것이라 믿을 수 없다.
+                    if not lease.extend():
+                        raise GpuLeaseLost(f"meeting:{meeting_id}")
+            else:
+                result.segments = _transcribe_tracks(
+                    tracks, aligned, analysis, transcriber, reporter, meeting_id
+                )
 
         if not result.segments:
             result.stage = Stage.FAILED
@@ -168,7 +193,7 @@ def process_meeting(
         step(Stage.ANALYZE, f"발화 {len(result.segments)}개")
         by_user = {m.user_id: m.name for m in members}
         utterances = [
-            (index, by_user.get(seg.user_id, f"화자{seg.user_id}"), seg.text)
+            (index, _speaker_display(seg, by_user), seg.text)
             for index, seg in enumerate(result.segments, start=1)
         ]
         analysis_out = analyzer.analyze(
@@ -299,8 +324,111 @@ def _transcribe_tracks(
                 )
             )
 
-    segments.sort(key=lambda s: (s.start_ms, s.user_id))
+    segments.sort(key=lambda s: (s.start_ms, s.user_id or 0))
     return segments
+
+
+def _transcribe_single_track(
+    track: LoadedTrack,
+    transcriber: Transcriber,
+    diarizer: Diarizer | None,
+    reporter: ProgressReporter,
+    meeting_id: int,
+    *,
+    lease: GpuLease | None = None,
+) -> list[TranscribedSegment]:
+    """오프라인 단일 기기 녹음(single)을 화자 분리 + ASR 로 처리한다.
+
+    누가 누군지 성문으로 추측하지 않고, 목소리 구간만 묶어
+    등장 순서대로 `사람 1`, `사람 2`, `사람 3`… 라벨을 붙인다.
+    """
+    if lease is not None and not lease.extend():
+        raise GpuLeaseLost(f"meeting:{meeting_id}")
+
+    reporter.report(
+        meeting_id,
+        Stage.TRANSCRIBE,
+        _STAGE_START[Stage.TRANSCRIBE],
+        "오프라인 화자 분류 중",
+    )
+    if diarizer is None:
+        from teamflow.pipeline.diarize import AcousticTurnDiarizer
+
+        diarizer = AcousticTurnDiarizer()
+
+    try:
+        diar_spans = diarizer.diarize(track.samples, track.sample_rate)
+    except Exception:
+        logger.warning("주 화자 분리기 실패 — 경량 음향 화자 분리기로 폴백합니다.", exc_info=True)
+        from teamflow.pipeline.diarize import AcousticTurnDiarizer
+
+        diar_spans = AcousticTurnDiarizer().diarize(track.samples, track.sample_rate)
+
+    if lease is not None and not lease.extend():
+        raise GpuLeaseLost(f"meeting:{meeting_id}")
+
+    reporter.report(meeting_id, Stage.TRANSCRIBE, 45, "대화 내용 전사 중")
+    raw_segments = transcriber.transcribe(track.samples, track.sample_rate)
+    if not raw_segments:
+        return []
+
+    rank_by_speaker: dict[int, int] = {}
+    segments: list[TranscribedSegment] = []
+
+    for start_ms, end_ms, text, confidence in raw_segments:
+        cleaned_text = text.strip()
+        if not cleaned_text:
+            continue
+        speaker_idx = _pick_diarized_speaker(start_ms, end_ms, diar_spans)
+        if speaker_idx not in rank_by_speaker:
+            rank_by_speaker[speaker_idx] = len(rank_by_speaker) + 1
+        label = f"사람 {rank_by_speaker[speaker_idx]}"
+        segments.append(
+            TranscribedSegment(
+                user_id=None,
+                track_id=track.track_id,
+                start_ms=start_ms,
+                end_ms=end_ms,
+                text=cleaned_text,
+                confidence=confidence,
+                is_overlap=False,
+                speaker_source="diarization",
+                speaker_label=label,
+            )
+        )
+
+    segments.sort(key=lambda s: (s.start_ms, s.end_ms))
+    return segments
+
+
+def _pick_diarized_speaker(
+    start_ms: int, end_ms: int, diar_spans: list[tuple[int, int, int]]
+) -> int:
+    """전사 구간과 가장 많이 겹치는(또는 가장 가까운) 화자 분리 인덱스를 고른다."""
+    if not diar_spans:
+        return 0
+    overlap_by_speaker: dict[int, int] = {}
+    for d_start, d_end, spk in diar_spans:
+        ov = min(end_ms, d_end) - max(start_ms, d_start)
+        if ov > 0:
+            overlap_by_speaker[spk] = overlap_by_speaker.get(spk, 0) + ov
+    if overlap_by_speaker:
+        return max(overlap_by_speaker.items(), key=lambda kv: kv[1])[0]
+
+    mid = (start_ms + end_ms) // 2
+    nearest = min(
+        diar_spans,
+        key=lambda sp: min(abs(mid - sp[0]), abs(mid - sp[1])),
+    )
+    return nearest[2]
+
+
+def _speaker_display(seg: TranscribedSegment, by_user: dict[int, str]) -> str:
+    if seg.user_id is not None:
+        return by_user.get(seg.user_id, f"화자{seg.user_id}")
+    if seg.speaker_label:
+        return seg.speaker_label
+    return "사람 1"
 
 
 def _overlaps(start_ms: int, end_ms: int, spans: list[tuple[int, int]]) -> bool:
@@ -312,7 +440,7 @@ def transcript_text(segments: list[TranscribedSegment], members: list[TeamMember
     by_user = {m.user_id: m.name for m in members}
     return format_transcript(
         [
-            (index, by_user.get(seg.user_id, f"화자{seg.user_id}"), seg.text)
+            (index, _speaker_display(seg, by_user), seg.text)
             for index, seg in enumerate(segments, start=1)
         ]
     )

@@ -200,7 +200,13 @@ def search_utterances(session: Session, project_id: int, query: str) -> list[Hit
         return []
 
     rows = session.execute(
-        select(m.Utterance.meeting_id, m.Utterance.text, m.Meeting.title, m.User.name)
+        select(
+            m.Utterance.meeting_id,
+            m.Utterance.text,
+            m.Meeting.title,
+            m.User.name,
+            m.Utterance.speaker_label,
+        )
         .join(m.Meeting, m.Meeting.id == m.Utterance.meeting_id)
         .outerjoin(m.User, m.User.id == m.Utterance.speaker_id)
         .where(
@@ -217,9 +223,9 @@ def search_utterances(session: Session, project_id: int, query: str) -> list[Hit
             meeting_id=meeting_id,
             title=(title or "").strip() or f"회의 {meeting_id}",
             body=text or "",
-            who=who,
+            who=who or speaker_label,
         )
-        for meeting_id, text, title, who in rows
+        for meeting_id, text, title, who, speaker_label in rows
     ]
 
 

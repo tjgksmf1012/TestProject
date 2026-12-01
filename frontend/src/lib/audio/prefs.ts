@@ -41,6 +41,17 @@ export function parseAudioPrefs(raw: string | null): AudioPrefs {
   }
 }
 
+export function readStoredAudioPrefs(): AudioPrefs {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return defaultAudioPrefs();
+    }
+    return parseAudioPrefs(window.localStorage.getItem(AUDIO_PREFS_KEY));
+  } catch {
+    return defaultAudioPrefs();
+  }
+}
+
 export function scaleMicLevel(samples: ArrayLike<number>, micGain: number): number {
   if (samples.length === 0) return 0;
   let sumSq = 0;

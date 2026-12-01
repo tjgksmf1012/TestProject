@@ -549,10 +549,14 @@ export default function Home() {
       <div className="panes tf-home-panes">
         <section className="pane" style={project !== undefined ? { flex: '1 1 68%' } : undefined}>
           <div className="pane__body">
-            {/* 상단 워크스페이스 퀵 액션 벤토 카드 — 회의가 있으면 기본 접힘 한 줄 바로 표시 */}
-            {project !== undefined && isQuickCompact && (
-              <div className="tf-home-quickbar" role="region" aria-label="빠른 이동">
-                <div className="tf-home-quickbar__links">
+            {/* 모바일 우선 원탭 회의 시작 히어로 카드 (온라인 통화 vs 오프라인 대면) */}
+            {project !== undefined && (
+              <div className="tf-mobile-hero" role="region" aria-label="회의 바로 시작">
+                <div className="tf-mobile-hero__head">
+                  <div>
+                    <span className="tf-mobile-hero__eyebrow">실시간 회의 · 자동 정리</span>
+                    <h2 className="tf-mobile-hero__title">지금 바로 회의를 시작할까요?</h2>
+                  </div>
                   <button
                     type="button"
                     className="btn btn--primary btn--sm"
@@ -560,6 +564,34 @@ export default function Home() {
                   >
                     회의실 열기
                   </button>
+                </div>
+                <div className="tf-mobile-hero__modes">
+                  <button
+                    type="button"
+                    className="tf-hero-mode"
+                    onClick={() => triggerInstantCall(project.project_id, 'multitrack')}
+                  >
+                    <span className="tf-hero-mode__badge">온라인 통화</span>
+                    <strong className="tf-hero-mode__title">각자 기기에서 통화</strong>
+                    <span className="tf-hero-mode__sub">목소리 분석 없이 화자 자동 기록</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tf-hero-mode tf-hero-mode--offline"
+                    onClick={() => triggerInstantCall(project.project_id, 'single')}
+                  >
+                    <span className="tf-hero-mode__badge">오프라인 대면</span>
+                    <strong className="tf-hero-mode__title">기기 1대로 현장 녹음</strong>
+                    <span className="tf-hero-mode__sub">사람 1 · 사람 2 자동 분류 정리</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* 상단 워크스페이스 퀵 액션 바 — 모바일 가로 스와이프 필 */}
+            {project !== undefined && isQuickCompact && (
+              <div className="tf-home-quickbar" role="region" aria-label="빠른 이동">
+                <div className="tf-home-quickbar__links">
                   <Link
                     className="btn btn--secondary btn--sm"
                     to={`/project/${project.project_id}/chat`}

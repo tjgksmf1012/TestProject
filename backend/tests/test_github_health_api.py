@@ -394,9 +394,14 @@ def test_typing_a_repository_name_does_not_raise_confidence(client: TestClient, 
 def test_confidence_rises_only_after_a_delivery_proves_the_link(
     client: TestClient, seeded
 ):
+    from datetime import UTC, datetime, timedelta
+
     from teamflow.services import scoring_service
 
     set_repo(seeded["project_id"], "team/teamflow")
+    with db_session.session_scope() as s:
+        proj = s.get(m.Project, seeded["project_id"])
+        proj.deadline = datetime.now(UTC) + timedelta(days=30)
     post_webhook(client, ping_payload(), event="ping")
 
     with db_session.session_scope() as s:
