@@ -601,7 +601,7 @@ export default function Review() {
             className={`tf-mobile-review-tab ${mobileTab === 'transcript' ? 'is-active' : ''}`}
             onClick={() => setMobileTab('transcript')}
           >
-            💬 대화록 ({rows.length})
+            대화록 ({rows.length})
           </button>
           <button
             type="button"
@@ -610,7 +610,7 @@ export default function Review() {
             className={`tf-mobile-review-tab ${mobileTab === 'candidates' ? 'is-active' : ''}`}
             onClick={() => setMobileTab('candidates')}
           >
-            ⚡ 후보 ({candidates.length})
+            후보 ({candidates.length})
           </button>
           <button
             type="button"
@@ -619,7 +619,7 @@ export default function Review() {
             className={`tf-mobile-review-tab ${mobileTab === 'evidence' ? 'is-active' : ''}`}
             onClick={() => setMobileTab('evidence')}
           >
-            📌 근거{selected ? ` (${selected.evidence_utterance_ids.length})` : ''}
+            근거{selected ? ` (${selected.evidence_utterance_ids.length})` : ''}
           </button>
         </div>
       )}

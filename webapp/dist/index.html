@@ -3,18 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="color-scheme" content="light dark" />
+    <meta name="color-scheme" content="dark light" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="theme-color" content="#0B0D12" media="(prefers-color-scheme: dark)" />
-    <meta name="theme-color" content="#F4F6FA" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#1A1B1F" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#1A1B1F" />
     <link rel="manifest" href="/app/manifest.webmanifest" />
     <link rel="icon" href="/app/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/app/icon-180.png" />
     <title>TeamFlow</title>
-    <script type="module" crossorigin src="/app/assets/index-COCZAJSD.js"></script>
-    <link rel="stylesheet" crossorigin href="/app/assets/index-C7NxUQuV.css">
+    <script>
+      try {
+        var t = localStorage.getItem('tf_theme');
+        document.documentElement.dataset.theme = t === 'light' ? 'light' : 'dark';
+      } catch (e) {
+        document.documentElement.dataset.theme = 'dark';
+      }
+    </script>
+    <script type="module" crossorigin src="/app/assets/index-B_wv2FpU.js"></script>
+    <link rel="stylesheet" crossorigin href="/app/assets/index-CTsOi0CF.css">
   </head>
   <body>
     <style>
@@ -22,16 +30,16 @@
         position: fixed;
         inset: 0;
         display: flex;
-        background: #F4F6FA;
+        background: #1A1B1F;
       }
       #boot .boot__rail {
-        width: 72px; border-right: 1px solid #E2E6F0; background: #FFFFFF;
+        width: 72px; border-right: 1px solid #31333D; background: #121317;
         padding-top: 20px; text-align: center;
         font: 700 11px/1 ui-sans-serif, system-ui, sans-serif;
-        letter-spacing: .08em; color: #7D8599;
+        letter-spacing: .08em; color: #818799;
       }
       #boot .boot__main { flex: 1; }
-      #boot .boot__bar { height: 56px; border-bottom: 1px solid #E2E6F0; background: #FFFFFF; }
+      #boot .boot__bar { height: 56px; border-bottom: 1px solid #31333D; background: #23242A; }
       #boot .boot__say {
         position: absolute;
         width: 1px; height: 1px; overflow: hidden;
@@ -41,15 +49,14 @@
         #boot { flex-direction: column-reverse; }
         #boot .boot__rail {
           width: 100%; height: 60px; border-right: 0;
-          border-top: 1px solid #E2E6F0; padding-top: 0;
+          border-top: 1px solid #31333D; padding-top: 0;
           display: flex; align-items: center; justify-content: center;
         }
       }
-      @media (prefers-color-scheme: dark) {
-        #boot { background: #0B0D12; }
-        #boot .boot__rail, #boot .boot__bar { background: #141720; border-color: #232838; }
-        #boot .boot__rail { color: #727A90; }
-      }
+      :root[data-theme="light"] #boot { background: #F4F6FA; }
+      :root[data-theme="light"] #boot .boot__rail,
+      :root[data-theme="light"] #boot .boot__bar { background: #FFFFFF; border-color: #E2E6F0; }
+      :root[data-theme="light"] #boot .boot__rail { color: #7D8599; }
     </style>
     <div id="boot">
       <p class="boot__say" role="status">불러오는 중입니다</p>

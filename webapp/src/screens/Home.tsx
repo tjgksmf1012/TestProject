@@ -7,6 +7,7 @@ import { TrackRibbon } from '../components/TrackRibbon.tsx';
 import { StatusChip } from '../components/StatusChip.tsx';
 import { Why } from '../components/Why.tsx';
 import {
+  useChannels,
   useCreateProject,
   useJoinProject,
   useMeetings,
@@ -138,6 +139,8 @@ function ProjectHealthPane({
   errorStatus?: number | null;
   onRetry?: () => void;
 }) {
+  const [mobileOpen, setMobileOpen] = useState(false);
+
   if (isError) {
     return (
       <section className="pane pane--evidence tf-health-pane" aria-label="프로젝트 현황">
@@ -162,10 +165,21 @@ function ProjectHealthPane({
   const late = overdueText(analytics.progress);
 
   return (
-    <section className="pane pane--evidence tf-health-pane" aria-label="프로젝트 현황">
+    <section
+      className={`pane pane--evidence tf-health-pane${mobileOpen ? ' is-mobile-open' : ''}`}
+      aria-label="프로젝트 현황"
+    >
       <div className="pane__head">
         <h2 className="pane__title">프로젝트 요약</h2>
-        <span className="pane__hint">실시간 지표</span>
+        <span className="pane__hint">{progressText(analytics.progress)}</span>
+        <button
+          type="button"
+          className="btn btn--ghost btn--sm tf-health-mobile-toggle"
+          aria-expanded={mobileOpen}
+          onClick={() => setMobileOpen((prev) => !prev)}
+        >
+          {mobileOpen ? '접기' : '펼치기'}
+        </button>
       </div>
       <div className="pane__body tf-health-body">
         {/* 1. 업무 진행률 카드 */}
@@ -456,6 +470,7 @@ export default function Home() {
     [projectsQuery.data, search],
   );
   const meetings = useMeetings(project?.project_id);
+  const channels = useChannels(project?.project_id);
   const analytics = useAnalytics(project?.project_id);
   const m = useSettingsMutations(project?.project_id);
   const [starting, setStarting] = useState<'create' | 'join' | null>(null);
@@ -468,26 +483,7 @@ export default function Home() {
 
   const [meetingFilter, setMeetingFilter] = useState<'all' | 'active' | 'done' | 'failed'>('all');
   const [showAllMeetings, setShowAllMeetings] = useState(false);
-  const [quickCompactPref, setQuickCompactPref] = useState<boolean | null>(() => {
-    try {
-      const saved = window.localStorage.getItem('tf_home_quick_compact');
-      if (saved === 'true') return true;
-      if (saved === 'false') return false;
-      return null;
-    } catch {
-      return null;
-    }
-  });
-  const hasMeetings = (meetings.data?.length ?? 0) > 0;
-  const isQuickCompact = hasMeetings && (quickCompactPref ?? true);
-  const toggleQuickCompact = (compact: boolean) => {
-    setQuickCompactPref(compact);
-    try {
-      window.localStorage.setItem('tf_home_quick_compact', String(compact));
-    } catch {
-      // storage 접근이 막힌 경우에도 현재 세션 상태만 전환합니다.
-    }
-  };
+  const activeChannels = useMemo(() => (channels.data ?? []).slice(0, 6), [channels.data]);
   const sections = useMemo(() => sectionMeetings(meetings.data ?? []), [meetings.data]);
   const filteredRestMeetings = useMemo(() => {
     const base = sections.rest;
@@ -549,13 +545,16 @@ export default function Home() {
       <div className="panes tf-home-panes">
         <section className="pane" style={project !== undefined ? { flex: '1 1 68%' } : undefined}>
           <div className="pane__body">
-            {/* 모바일 우선 원탭 회의 시작 히어로 카드 (온라인 통화 vs 오프라인 대면) */}
+            {/* Discord 스타일 팀 라운지 카드: 음성·화상 회의실 + 채널 바로가기 */}
             {project !== undefined && (
-              <div className="tf-mobile-hero" role="region" aria-label="회의 바로 시작">
+              <div className="tf-mobile-hero tf-lounge-hero" role="region" aria-label="회의 바로 시작">
                 <div className="tf-mobile-hero__head">
-                  <div>
-                    <span className="tf-mobile-hero__eyebrow">실시간 회의 · 자동 정리</span>
-                    <h2 className="tf-mobile-hero__title">지금 바로 회의를 시작할까요?</h2>
+                  <div className="tf-lounge-hero__lead">
+                    <span className="tf-lounge-live-dot" aria-hidden="true" />
+                    <div>
+                      <span className="tf-mobile-hero__eyebrow">팀 라운지</span>
+                      <h2 className="tf-mobile-hero__title">음성 · 화상 회의실</h2>
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -573,7 +572,7 @@ export default function Home() {
                   >
                     <span className="tf-hero-mode__badge">온라인 통화</span>
                     <strong className="tf-hero-mode__title">각자 기기에서 통화</strong>
-                    <span className="tf-hero-mode__sub">목소리 분석 없이 화자 자동 기록</span>
+                    <span className="tf-hero-mode__sub">화자 자동 기록</span>
                   </button>
                   <button
                     type="button"
@@ -581,179 +580,40 @@ export default function Home() {
                     onClick={() => triggerInstantCall(project.project_id, 'single')}
                   >
                     <span className="tf-hero-mode__badge">오프라인 대면</span>
-                    <strong className="tf-hero-mode__title">기기 1대로 현장 녹음</strong>
-                    <span className="tf-hero-mode__sub">사람 1 · 사람 2 자동 분류 정리</span>
+                    <strong className="tf-hero-mode__title">기기 1대로 녹음</strong>
+                    <span className="tf-hero-mode__sub">사람 1 · 2 자동 분류</span>
                   </button>
                 </div>
-              </div>
-            )}
-
-            {/* 상단 워크스페이스 퀵 액션 바 — 모바일 가로 스와이프 필 */}
-            {project !== undefined && isQuickCompact && (
-              <div className="tf-home-quickbar" role="region" aria-label="빠른 이동">
-                <div className="tf-home-quickbar__links">
-                  <Link
-                    className="btn btn--secondary btn--sm"
-                    to={`/project/${project.project_id}/chat`}
-                  >
-                    프로젝트 채팅 →
-                  </Link>
-                  <Link
-                    className="btn btn--secondary btn--sm"
-                    to={`/project/${project.project_id}/kanban`}
-                  >
-                    칸반 보드 →
-                  </Link>
-                  <Link
-                    className="btn btn--secondary btn--sm"
-                    to={`/project/${project.project_id}/contributions`}
-                  >
-                    기여도 보기 →
-                  </Link>
-                  <Link
-                    className="btn btn--secondary btn--sm"
-                    to={appSecondaryHref('reports', project.project_id)}
-                  >
-                    보고서 →
-                  </Link>
-                  <Link
-                    className="btn btn--ghost btn--sm"
-                    to={appSecondaryHref('calendar', project.project_id)}
-                  >
-                    일정 달력
-                  </Link>
-                  <Link
-                    className="btn btn--ghost btn--sm"
-                    to={appSecondaryHref('activity', project.project_id)}
-                  >
-                    활동 기록
-                  </Link>
-                  <Link
-                    className="btn btn--ghost btn--sm"
-                    to={appSecondaryHref('search', project.project_id)}
-                  >
-                    통합 검색
-                  </Link>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn--ghost btn--sm"
-                  aria-expanded="false"
-                  onClick={() => toggleQuickCompact(false)}
-                >
-                  빠른 안내 펼치기
-                </button>
-              </div>
-            )}
-            {project !== undefined && !isQuickCompact && (
-              <>
-                {hasMeetings && (
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 'var(--sp-2)' }}>
-                    <button
-                      type="button"
-                      className="btn btn--ghost btn--sm"
-                      aria-expanded="true"
-                      onClick={() => toggleQuickCompact(true)}
+                <div className="tf-lounge-channels" aria-label="팀 채널 바로가기">
+                  <span className="tf-lounge-channels__label">채널</span>
+                  {activeChannels.length > 0 ? (
+                    activeChannels.map((ch) => (
+                      <Link
+                        key={ch.id}
+                        className={`tf-lounge-ch-pill${ch.kind === 'voice' ? ' tf-lounge-ch-pill--voice' : ''}`}
+                        to={appSecondaryHref('chat', project.project_id)}
+                      >
+                        {ch.kind === 'voice' ? (
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+                            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                            <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                          </svg>
+                        ) : (
+                          <span aria-hidden="true">#</span>
+                        )}
+                        <span>{ch.name}</span>
+                      </Link>
+                    ))
+                  ) : (
+                    <Link
+                      className="tf-lounge-ch-pill"
+                      to={appSecondaryHref('chat', project.project_id)}
                     >
-                      빠른 안내 접기
-                    </button>
-                  </div>
-                )}
-                <div className="tf-home-bento">
-                <div className="tf-bento-card tf-bento-card--call">
-                  <div className="tf-bento-card__top">
-                    <span className="tf-bento-icon tf-bento-icon--green">
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                        <polygon points="23 7 16 12 23 17 23 7" />
-                        <rect x="1" y="5" width="15" height="14" rx="2" />
-                      </svg>
-                    </span>
-                    <span className="tf-bento-badge">실시간 회의</span>
-                  </div>
-                  <div className="tf-bento-card__title">음성 회의실</div>
-                  <div className="tf-bento-card__sub">
-                    개별 동의를 확인한 뒤 음성 통화와 녹음 화면을 엽니다
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn--primary btn--sm tf-bento-btn"
-                    onClick={() => triggerInstantCall(project.project_id)}
-                  >
-                    회의실 열기
-                  </button>
-                </div>
-
-                <div className="tf-bento-card">
-                  <div className="tf-bento-card__top">
-                    <span className="tf-bento-icon">
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                        <path d="M4 5h16v10H8l-4 4V5z" />
-                      </svg>
-                    </span>
-                    <span className="tf-bento-badge">실시간 채널</span>
-                  </div>
-                  <div className="tf-bento-card__title">프로젝트 채팅</div>
-                  <div className="tf-bento-card__sub">
-                    #일반 등 채널별로 대화하고 @이름으로 팀원을 언급합니다 (기여도와 무관)
-                  </div>
-                  <Link
-                    className="btn btn--secondary btn--sm tf-bento-btn"
-                    to={`/project/${project.project_id}/chat`}
-                  >
-                    채팅 열기 →
-                  </Link>
-                </div>
-
-                <div className="tf-bento-card">
-                  <div className="tf-bento-card__top">
-                    <span className="tf-bento-icon">
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                        <rect x="3" y="4" width="5" height="16" rx="1" />
-                        <rect x="10" y="4" width="5" height="11" rx="1" />
-                        <rect x="17" y="4" width="4" height="14" rx="1" />
-                      </svg>
-                    </span>
-                    <span className="tf-bento-badge num">
-                      {analytics.data ? progressText(analytics.data.progress) : '업무 보드'}
-                    </span>
-                  </div>
-                  <div className="tf-bento-card__title">칸반 보드</div>
-                  <div className="tf-bento-card__sub">
-                    회의에서 승인된 할 일 배정, 진행 상태, 마감 일정을 관리합니다
-                  </div>
-                  <Link
-                    className="btn btn--secondary btn--sm tf-bento-btn"
-                    to={`/project/${project.project_id}/kanban`}
-                  >
-                    칸반 보드 열기 →
-                  </Link>
-                </div>
-
-                <div className="tf-bento-card">
-                  <div className="tf-bento-card__top">
-                    <span className="tf-bento-icon">
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                        <path d="M4 6h16M4 12h16M4 18h16" />
-                        <circle cx="9" cy="6" r="2" fill="currentColor" />
-                        <circle cx="14" cy="12" r="2" fill="currentColor" />
-                        <circle cx="11" cy="18" r="2" fill="currentColor" />
-                      </svg>
-                    </span>
-                    <span className="tf-bento-badge">활동 요약</span>
-                  </div>
-                  <div className="tf-bento-card__title">팀원별 기여도</div>
-                  <div className="tf-bento-card__sub">
-                    회의 참여와 업무 완료 근거를 바탕으로 팀원별 기여도를 확인합니다
-                  </div>
-                  <Link
-                    className="btn btn--secondary btn--sm tf-bento-btn"
-                    to={`/project/${project.project_id}/contributions`}
-                  >
-                    기여도 보기 →
-                  </Link>
+                      <span># 채널 시작하기 →</span>
+                    </Link>
+                  )}
                 </div>
               </div>
-              </>
             )}
 
             {projectsQuery.isSuccess && project === undefined && (
@@ -790,12 +650,11 @@ export default function Home() {
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px', flexWrap: 'wrap', gap: '8px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span style={{ fontSize: '20px' }}>🚀</span>
                     <h2 style={{ fontSize: 'var(--fs-16)', fontWeight: 'var(--fw-bold)', margin: 0 }}>
-                      TeamFlow AI 첫 발자국 가이드 (30초 온보딩)
+                      TeamFlow 시작 가이드
                     </h2>
                   </div>
-                  <span className="dc-badge dc-badge--ok">클린 워크스페이스 준비됨</span>
+                  <span className="dc-badge dc-badge--ok">워크스페이스 준비됨</span>
                 </div>
                 <p className="t13 muted" style={{ margin: '0 0 16px 0', lineHeight: 1.6 }}>
                   TeamFlow AI는 <strong>“회의에서 나온 말이 칸반과 기여도 기록까지 자동으로 이어지는 도구”</strong>입니다.
@@ -843,10 +702,10 @@ export default function Home() {
                       })
                     }
                   >
-                    🎤 첫 회의 시작하기
+                    첫 회의 시작하기
                   </button>
                   <Link to={`/project/${project.project_id}/chat`} className="btn btn--secondary">
-                    💬 프로젝트 채팅 열기 →
+                    프로젝트 채팅 열기 →
                   </Link>
                   {project.member_count <= 1 && (
                     <Link to={`/project/${project.project_id}/settings/general`} className="btn btn--ghost">

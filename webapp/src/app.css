@@ -43,13 +43,13 @@
   --c-line:             #E2E6F0;
   /* ⚠️ **화면에서 직접 쓰지 마십시오** — 아래 `--c-line-strong` 의 재료입니다. */
   --c-line-strong-base: #C3C9D8;
-  --c-line-strong: color-mix(in srgb, var(--c-line-strong-base) 60%, var(--c-ink)); /* 카드 3.94:1 ✅ 다크 5.08:1 ✅ */
+  --c-line-strong: color-mix(in srgb, var(--c-line-strong-base) 60%, var(--c-ink)); /* 카드 3.94:1 ✅ 다크 4.80:1 ✅ */
 
   --c-ink:              #111318;
   --c-ink-muted:        #505666;
   /* ⚠️ **화면에서 직접 쓰지 마십시오** — 바로 아래 `--c-ink-faint` 의 재료입니다. */
   --c-ink-faint-base:   #7D8599;
-  --c-ink-faint: color-mix(in srgb, var(--c-ink-faint-base) 70%, var(--c-ink)); /* 카드 6.03:1 ✅ 다크 6.68:1 ✅ */
+  --c-ink-faint: color-mix(in srgb, var(--c-ink-faint-base) 70%, var(--c-ink)); /* 카드 6.03:1 ✅ 다크 6.45:1 ✅ */
   --c-ink-inverse:      #FFFFFF;
 
   /* ---------- 색: 의미 ---------- */
@@ -62,7 +62,7 @@
   /* ⚠️ **화면에서 직접 쓰지 마십시오** — 아래 `--c-unknown` 의 재료입니다. */
   --c-unknown-base:     #A86B14;
   /* 결측 — 흙빛. ⚠️ **빨강이 아닙니다** (docs/05 §5 — 측정 불가 ≠ 0점). */
-  --c-unknown: color-mix(in srgb, var(--c-unknown-base) 80%, var(--c-ink)); /* 카드 5.95:1 ✅ 다크 9.46:1 ✅ */
+  --c-unknown: color-mix(in srgb, var(--c-unknown-base) 80%, var(--c-ink)); /* 카드 5.95:1 ✅ 다크 8.47:1 ✅ */
   --c-unknown-tint:     #FDF3E3;
   --c-unknown-line:     #EED5AE;
 
@@ -125,47 +125,47 @@
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* 다크 — Deep Obsidian Studio (반전이 아닌 별도 설계) */
+/* 다크 — Discord Ash Dark-First (차분한 차콜·블러플·보이스 그린) */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --c-paper: #0B0D12;          --c-surface: #141720;
-  --c-surface-raised: #1C202D; --c-sunken: #080A0F;
-  --c-line: #232838;           --c-line-strong-base: #3B4256;
-  --c-ink: #F0F2F7;            --c-ink-muted: #9BA3B8;
-  --c-ink-faint-base: #727A90; --c-ink-inverse: #0B0D12;
-  --c-evidence: #849DFF;       --c-evidence-hover: #9BB0FF;
-  --c-evidence-active: #B2C2FF;--c-evidence-tint: #1A2242;
-  --c-evidence-line: #33437D;
-  --c-unknown-base: #DFA64B;   --c-unknown-tint: #332714;
-  --c-unknown-line: #57421E;
-  --c-danger: #F07373;         --c-danger-tint: #3A1C1E;
-  --c-danger-line: #612E32;
-  --c-ok: #5BC48E;             --c-ok-tint: #132F21;
-  --ribbon-known: #6B86FF;
-  --shadow-pop: 0 2px 8px rgba(0,0,0,.55), 0 16px 40px rgba(0,0,0,.55);
-  --shadow-card: 0 1px 2px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.04);
-  --shadow-dock: 0 -4px 24px rgba(0,0,0,.45);
+  --c-paper: #1A1B1F;          --c-surface: #23242A;
+  --c-surface-raised: #2C2E36; --c-sunken: #121317;
+  --c-line: #31333D;           --c-line-strong-base: #494D5C;
+  --c-ink: #F2F3F5;            --c-ink-muted: #B5BAC1;
+  --c-ink-faint-base: #818799; --c-ink-inverse: #111216;
+  --c-evidence: #8593FF;       --c-evidence-hover: #9AA6FF;
+  --c-evidence-active: #B2BBFF;--c-evidence-tint: #282B42;
+  --c-evidence-line: #495085;
+  --c-unknown-base: #E2AA4D;   --c-unknown-tint: #332919;
+  --c-unknown-line: #5C4724;
+  --c-danger: #F27474;         --c-danger-tint: #3A1F23;
+  --c-danger-line: #643238;
+  --c-ok: #4BC785;             --c-ok-tint: #1A3125;
+  --ribbon-known: #7888FF;
+  --shadow-pop: 0 4px 14px rgba(0,0,0,.45), 0 18px 44px rgba(0,0,0,.52);
+  --shadow-card: 0 1px 2px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.03);
+  --shadow-dock: 0 -4px 24px rgba(0,0,0,.42);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --c-paper: #0B0D12;          --c-surface: #141720;
-    --c-surface-raised: #1C202D; --c-sunken: #080A0F;
-    --c-line: #232838;           --c-line-strong-base: #3B4256;
-    --c-ink: #F0F2F7;            --c-ink-muted: #9BA3B8;
-    --c-ink-faint-base: #727A90; --c-ink-inverse: #0B0D12;
-    --c-evidence: #849DFF;       --c-evidence-hover: #9BB0FF;
-    --c-evidence-active: #B2C2FF;--c-evidence-tint: #1A2242;
-    --c-evidence-line: #33437D;
-    --c-unknown-base: #DFA64B;   --c-unknown-tint: #332714;
-    --c-unknown-line: #57421E;
-    --c-danger: #F07373;         --c-danger-tint: #3A1C1E;
-    --c-danger-line: #612E32;
-    --c-ok: #5BC48E;             --c-ok-tint: #132F21;
-    --ribbon-known: #6B86FF;
-    --shadow-pop: 0 2px 8px rgba(0,0,0,.55), 0 16px 40px rgba(0,0,0,.55);
-    --shadow-card: 0 1px 2px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.04);
-    --shadow-dock: 0 -4px 24px rgba(0,0,0,.45);
+    --c-paper: #1A1B1F;          --c-surface: #23242A;
+    --c-surface-raised: #2C2E36; --c-sunken: #121317;
+    --c-line: #31333D;           --c-line-strong-base: #494D5C;
+    --c-ink: #F2F3F5;            --c-ink-muted: #B5BAC1;
+    --c-ink-faint-base: #818799; --c-ink-inverse: #111216;
+    --c-evidence: #8593FF;       --c-evidence-hover: #9AA6FF;
+    --c-evidence-active: #B2BBFF;--c-evidence-tint: #282B42;
+    --c-evidence-line: #495085;
+    --c-unknown-base: #E2AA4D;   --c-unknown-tint: #332919;
+    --c-unknown-line: #5C4724;
+    --c-danger: #F27474;         --c-danger-tint: #3A1F23;
+    --c-danger-line: #643238;
+    --c-ok: #4BC785;             --c-ok-tint: #1A3125;
+    --ribbon-known: #7888FF;
+    --shadow-pop: 0 4px 14px rgba(0,0,0,.45), 0 18px 44px rgba(0,0,0,.52);
+    --shadow-card: 0 1px 2px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.03);
+    --shadow-dock: 0 -4px 24px rgba(0,0,0,.42);
   }
 }
 
@@ -7947,6 +7947,257 @@ body {
     padding: 0 6px;
     font-size: var(--fs-11);
     gap: 4px;
+  }
+}
+
+/* ==========================================================================
+   12. Discord Ash + Zoom Workplace 4-Tab Spatial Redesign (v3)
+   원칙: 사람은 원(Circle), 공간·카드는 스쿼클(Squircle), 한 화면에 주인공 1개.
+   ========================================================================== */
+
+/* 데스크톱 좌측 서버 레일 — Discord 차분한 sunken 레일 + 스쿼클 활성 타일 */
+.rail {
+  background: var(--c-sunken);
+  border-right: 1px solid var(--c-line);
+}
+.rail__brand {
+  border-radius: 14px;
+  background: var(--c-evidence-tint);
+  color: var(--c-evidence);
+  border: 1px solid var(--c-evidence-line);
+  margin: 0 auto 6px;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  font-weight: var(--fw-bold);
+}
+.rail__item {
+  border-radius: 14px;
+  width: calc(100% - 12px);
+  margin: 2px auto;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.rail__item[aria-current='page'] {
+  background: var(--c-evidence-tint);
+  color: var(--c-evidence);
+  font-weight: var(--fw-bold);
+}
+.rail__item:not([aria-disabled='true']):hover {
+  background: var(--c-surface-raised);
+  color: var(--c-ink);
+}
+.rail__item[aria-current='page']:not([aria-disabled='true']):hover {
+  background: var(--c-evidence-tint);
+  color: var(--c-evidence);
+}
+
+/* 자동 컨텍스트 세그먼트 서브바 (보드|일정, 기여도|보고서|설정|알림) */
+.tf-subnav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 20px;
+  background: var(--c-paper);
+  border-bottom: 1px solid var(--c-line);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+.tf-subnav::-webkit-scrollbar {
+  display: none;
+}
+.tf-subnav__item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--c-ink-muted);
+  font-size: var(--fs-13);
+  font-weight: var(--fw-medium);
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.tf-subnav__item:hover {
+  background: var(--c-surface);
+  color: var(--c-ink);
+}
+.tf-subnav__item[aria-current='page'] {
+  background: var(--c-surface-raised);
+  color: var(--c-ink);
+  border-color: var(--c-line-strong);
+  font-weight: var(--fw-semibold);
+  box-shadow: var(--shadow-card);
+}
+
+/* Discord 팀 라운지 히어로 카드 */
+.tf-lounge-hero {
+  background: linear-gradient(155deg, var(--c-surface) 0%, var(--c-surface-raised) 100%);
+  border: 1px solid var(--c-line);
+  border-radius: 16px;
+  box-shadow: var(--shadow-card);
+}
+.tf-lounge-hero__lead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.tf-lounge-live-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--c-ok);
+  box-shadow: 0 0 0 4px var(--c-ok-tint);
+  flex-shrink: 0;
+}
+.tf-lounge-channels {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 10px;
+  margin-top: 2px;
+  border-top: 1px solid var(--c-line);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tf-lounge-channels::-webkit-scrollbar {
+  display: none;
+}
+.tf-lounge-channels__label {
+  font-size: var(--fs-11);
+  font-weight: var(--fw-semibold);
+  color: var(--c-ink-faint);
+  letter-spacing: 0.04em;
+  margin-right: 2px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.tf-lounge-ch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 11px;
+  border-radius: 10px;
+  background: var(--c-sunken);
+  border: 1px solid var(--c-line);
+  color: var(--c-ink-muted);
+  font-size: var(--fs-12);
+  font-weight: var(--fw-medium);
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.tf-lounge-ch-pill:hover {
+  background: var(--c-surface-raised);
+  color: var(--c-ink);
+  border-color: var(--c-line-strong);
+}
+.tf-lounge-ch-pill--voice {
+  background: var(--c-ok-tint);
+  color: var(--c-ok);
+  border-color: var(--c-line);
+}
+
+/* 데스크톱에서는 프로젝트 요약 우측 사이드바 상시 펼침, 모바일에서만 1줄 접힘 */
+.tf-health-mobile-toggle {
+  display: none;
+}
+
+/* Discord 시네마 화상·음성 스테이지 다크 폴리싱 */
+.tf-stage-spotlight {
+  background: var(--c-sunken);
+  border-radius: 14px;
+}
+.tf-stage-tile {
+  border-radius: 14px;
+  background: var(--c-surface);
+}
+.tf-call-dock {
+  background: var(--c-surface-raised);
+  border-radius: 16px;
+}
+
+/* 차분한 스쿼클 카드 & 칸반 보조 칩 톤 다운 */
+.kcard,
+.crow,
+.mrow,
+.cand {
+  border-radius: 14px;
+}
+.kcard__avatar,
+.dc-avatar {
+  border-radius: 50%;
+}
+
+@media (max-width: 63.97rem) {
+  .rail {
+    background: color-mix(in srgb, var(--c-sunken) 94%, transparent);
+    border-right: 0;
+    border-top: 1px solid var(--c-line);
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: center;
+    padding: 6px 10px max(6px, env(safe-area-inset-bottom));
+    gap: 6px;
+  }
+  .rail__brand,
+  .rail__spacer,
+  .rail__desktop-only,
+  .prail {
+    display: none;
+  }
+  .rail__item {
+    margin: 0;
+    min-height: 46px;
+    padding: 5px 4px;
+    border-radius: 12px;
+    font-size: var(--fs-11);
+    gap: 3px;
+    width: 100%;
+    justify-content: center;
+  }
+  .tf-subnav {
+    padding: 6px 14px;
+    gap: 6px;
+  }
+  .tf-subnav__item {
+    min-height: 32px;
+    padding: 0 12px;
+    font-size: var(--fs-12);
+  }
+}
+
+@media (max-width: 54rem) {
+  .tf-health-mobile-toggle {
+    display: inline-flex;
+    margin-left: auto;
+    min-height: 30px;
+    padding: 0 10px;
+    font-size: var(--fs-12);
+  }
+  .tf-health-pane:not(.is-mobile-open) .tf-health-body {
+    display: none;
+  }
+  .tf-health-pane > .pane__head {
+    padding: 10px 14px;
+  }
+}
+
+@media (forced-colors: active) {
+  .tf-subnav__item[aria-current='page'],
+  .tf-lounge-ch-pill--voice {
+    border: 2px solid Highlight;
+    font-weight: var(--fw-bold);
   }
 }
 

@@ -32,11 +32,9 @@ import { CallStageModal } from './components/CallStageModal.tsx';
 
 try {
   const savedTheme = window.localStorage.getItem('tf_theme');
-  if (savedTheme === 'dark' || savedTheme === 'light') {
-    document.documentElement.dataset.theme = savedTheme;
-  }
+  document.documentElement.dataset.theme = savedTheme === 'light' ? 'light' : 'dark';
 } catch {
-  // ignore storage access issues
+  document.documentElement.dataset.theme = 'dark';
 }
 
 /**

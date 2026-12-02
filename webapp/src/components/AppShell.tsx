@@ -33,11 +33,13 @@ function IconKanban() {
     </svg>
   );
 }
-function IconContrib() {
+function IconTeam() {
   return (
     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" aria-hidden="true">
-      <path d="M4 5 V15 M16 5 V15" strokeLinecap="round" />
-      <path d="M6.5 10 H13.5" strokeLinecap="round" />
+      <circle cx="7.5" cy="7" r="2.6" />
+      <path d="M3 16c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4" strokeLinecap="round" />
+      <circle cx="13.5" cy="7.5" r="2" />
+      <path d="M13 12.2c2.1.3 3.7 1.6 3.7 3.8" strokeLinecap="round" />
     </svg>
   );
 }
@@ -46,15 +48,6 @@ function IconLogout() {
     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" aria-hidden="true">
       <path d="M12.5 6.5V4.5H3.5v11h9v-2" strokeLinejoin="round" />
       <path d="M8.5 10h8M14 7.5 16.5 10 14 12.5" strokeLinejoin="round" strokeLinecap="round" />
-    </svg>
-  );
-}
-function IconSettings() {
-  return (
-    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" aria-hidden="true">
-      <path d="M4 6.5 H16 M4 13.5 H16" strokeLinecap="round" />
-      <circle cx="8" cy="6.5" r="1.8" fill="var(--c-surface)" />
-      <circle cx="12.5" cy="13.5" r="1.8" fill="var(--c-surface)" />
     </svg>
   );
 }
@@ -165,6 +158,15 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
     : [];
 
   const noProject = pid === undefined;
+  const isBoardGroup = pathname.includes('/kanban') || pathname.includes('/calendar');
+  const isTeamGroup =
+    pathname.includes('/contributions') ||
+    pathname.includes('/reports') ||
+    pathname.includes('/settings') ||
+    pathname.includes('/notifications') ||
+    pathname.includes('/activity') ||
+    pathname.includes('/search');
+
   const items = [
     {
       label: '홈',
@@ -174,7 +176,7 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
     },
     {
       label: '채팅',
-      screen: 'chat',
+      screen: 'chat' as const,
       active: pathname.includes('/chat'),
       icon: (
         <svg
@@ -194,20 +196,14 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
     {
       label: '칸반',
       screen: 'kanban' as const,
-      active: pathname.includes('/kanban'),
+      active: isBoardGroup,
       icon: <IconKanban />,
     },
     {
-      label: '기여도',
+      label: '팀',
       screen: 'contributions' as const,
-      active: pathname.includes('/contributions'),
-      icon: <IconContrib />,
-    },
-    {
-      label: '설정',
-      screen: 'project' as const,
-      active: pathname.includes('/settings'),
-      icon: <IconSettings />,
+      active: isTeamGroup,
+      icon: <IconTeam />,
     },
   ].map((item) => ({
     ...item,
@@ -219,6 +215,27 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
           : appRailHref(item.screen as never, pid),
     blocked: noProject && item.screen !== 'home',
   }));
+
+  const subNavItems =
+    pid === undefined
+      ? []
+      : isBoardGroup
+        ? [
+            { label: '보드', to: appRailHref('kanban', pid), active: pathname.includes('/kanban') },
+            { label: '일정', to: appSecondaryHref('calendar', pid), active: pathname.includes('/calendar') },
+          ]
+        : isTeamGroup
+          ? [
+              { label: '기여도', to: appRailHref('contributions', pid), active: pathname.includes('/contributions') },
+              { label: '보고서', to: appSecondaryHref('reports', pid), active: pathname.includes('/reports') },
+              { label: '설정', to: appRailHref('project', pid), active: pathname.includes('/settings') },
+              {
+                label: unreadCount > 0 ? `알림 (${badgeText(unreadCount)})` : '알림',
+                to: appSecondaryHref('notifications', pid),
+                active: pathname.includes('/notifications'),
+              },
+            ]
+          : [];
 
   useEffect(() => {
     document.title = pageTitle(docTitle ?? title);
@@ -296,12 +313,12 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
         )}
         <div className="rail__spacer" />
 
-        {/* 빠른 메뉴 런처 (채팅·일정·보고서·알림·검색 통합) */}
+        {/* 데스크톱 레일 하단 보조 메뉴 (모바일은 4탭 엄지존 유지) */}
         <button
           type="button"
-          className="rail__item"
+          className="rail__item rail__desktop-only"
           onClick={openCommandPalette}
-          title={`모든 메뉴 및 빠른 실행 (${isMac ? '⌘K' : 'Ctrl+K'})${unreadCount > 0 ? ` · 미확인 알림 ${unreadCount}건` : ''}`}
+          title={`빠른 실행 및 검색 (${isMac ? '⌘K' : 'Ctrl+K'})${unreadCount > 0 ? ` · 미확인 알림 ${unreadCount}건` : ''}`}
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
             <rect x="3" y="3" width="7" height="7" rx="1.5" />
@@ -309,10 +326,10 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
             <rect x="14" y="14" width="7" height="7" rx="1.5" />
             <rect x="3" y="14" width="7" height="7" rx="1.5" />
           </svg>
-          더보기
+          검색
         </button>
 
-        <button type="button" className="rail__item rail__logout" disabled={busy} onClick={() => void doLogout()}>
+        <button type="button" className="rail__item rail__logout rail__desktop-only" disabled={busy} onClick={() => void doLogout()}>
           <IconLogout />
           로그아웃
         </button>
@@ -455,6 +472,20 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
           {actions !== undefined && <span className="appbar__divider" aria-hidden="true" />}
           {actions}
         </header>
+        {subNavItems.length > 0 && (
+          <nav className="tf-subnav" aria-label="세부 메뉴">
+            {subNavItems.map((sub) => (
+              <Link
+                key={sub.to}
+                to={sub.to}
+                className="tf-subnav__item"
+                aria-current={sub.active ? 'page' : undefined}
+              >
+                {sub.label}
+              </Link>
+            ))}
+          </nav>
+        )}
         {children}
       </main>
 

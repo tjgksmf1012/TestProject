@@ -26,6 +26,11 @@ export default function Chat() {
     <AppShell
       projectId={pid}
       title={activeChannel ? `채팅 · ${channelTitle(activeChannel)}` : '채팅'}
+      meta={
+        <span className="meta-chips">
+          <span className="meta-chip">실시간 팀 채널</span>
+        </span>
+      }
       actions={
         <div className="tf-row-actions">
           <button
