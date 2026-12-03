@@ -271,18 +271,53 @@ def _verify_cron_bearer(authorization: str | None, settings: Settings) -> None:
         )
 
 
+def _run_alembic_upgrade_head(settings: Settings) -> str:
+    """Neon/Postgres 등 원격 DB에 최신 Alembic 스키마를 안전하게 적용한다."""
+    import os
+
+    from alembic import command as alembic_command
+    from alembic.config import Config as AlembicConfig
+
+    repo_root = Path(__file__).resolve().parents[3]
+    ini_path = repo_root / "alembic.ini"
+    cfg = AlembicConfig(str(ini_path))
+    cfg.set_main_option("script_location", str(repo_root / "backend" / "migrations"))
+    target_url = (
+        os.environ.get("DATABASE_URL_UNPOOLED")
+        or os.environ.get("POSTGRES_URL_NON_POOLING")
+        or settings.resolved_database_url()
+    )
+    prev_db_url = os.environ.get("DATABASE_URL")
+    os.environ["DATABASE_URL"] = target_url
+    try:
+        alembic_command.upgrade(cfg, "head")
+    finally:
+        if prev_db_url is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = prev_db_url
+    return "alembic upgrade head 완료"
+
+
 @app.get("/api/internal/cron/maintenance")
 @app.post("/api/internal/cron/maintenance")
 async def run_cron_maintenance(
     settings: AppSettings,
     authorization: Annotated[str | None, Header()] = None,
+    migrate: bool = False,
 ) -> dict[str, Any]:
     """Vercel Cron / 외부 스케줄러용 보존기간 삭제·만료 알림 유지보수 실행 갈래."""
     _verify_cron_bearer(authorization, settings)
     from teamflow.jobs import local_maintenance
 
+    migrated: str | None = None
+    if migrate:
+        migrated = await run_in_threadpool(_run_alembic_upgrade_head, settings)
     summary = await run_in_threadpool(local_maintenance.run_once)
-    return {"ok": True, "summary": summary}
+    payload: dict[str, Any] = {"ok": True, "summary": summary}
+    if migrated is not None:
+        payload["migrated"] = migrated
+    return payload
 
 
 # ══════════════════════════════════════════════════════════════

@@ -1,37 +1,40 @@
 # Vercel 서버리스 번들 크기(500 MB Python 상한) 최적화 및 민감/로컬 파일 제외
-.git/
-.github/
-.venv/
-venv/
-**/node_modules/
+# ⚠️ 반드시 선행 `/` 로 루트 앵커링 — `audio/`·`storage/` 처럼 적으면
+#    `backend/teamflow/audio/`·`backend/teamflow/storage/` 패키지가 삭제됩니다!
+/.git/
+/.github/
+/.venv/
+/venv/
+/frontend/node_modules/
+/webapp/node_modules/
 **/__pycache__/
 *.pyc
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
+/.pytest_cache/
+/.ruff_cache/
+/.mypy_cache/
 
-# 로컬 DB · 오디오 · 문서 · 테스트 · 소스(빌드 산출물 webapp/dist 및 frontend/public 만 포함)
-*.db
-*.sqlite
-*.sqlite3
-.env
-.env.*
-audio/
-audio_storage/
-chat_attachments/
-storage/
-pgdata/
-redisdata/
-backend/tests/
-docs/
-scripts/
-docker/
-frontend/src/
-frontend/screens/
-webapp/src/
-*.docx
-*.bat
-*.ps1
-*.log
-tmp/
-logs/
+# 로컬 DB · 오디오 · 문서 · 테스트 · 프런트 소스(빌드 산출물 webapp/dist · frontend/public 만 포함)
+/*.db
+/*.sqlite
+/*.sqlite3
+/.env
+/.env.*
+/audio/
+/audio_storage/
+/chat_attachments/
+/storage/
+/pgdata/
+/redisdata/
+/backend/tests/
+/docs/
+/scripts/
+/docker/
+/frontend/src/
+/frontend/screens/
+/webapp/src/
+/*.docx
+/*.bat
+/*.ps1
+/*.log
+/tmp/
+/logs/

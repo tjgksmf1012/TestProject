@@ -4,7 +4,7 @@
   "functions": {
     "api/index.py": {
       "maxDuration": 300,
-      "includeFiles": "{backend/teamflow/**,webapp/dist/**,frontend/public/**}",
+      "includeFiles": "{backend/teamflow/**,backend/migrations/**,alembic.ini,webapp/dist/**,frontend/public/**}",
       "excludeFiles": "{backend/tests/**,docs/**,scripts/**,frontend/src/**,frontend/screens/**,webapp/src/**}"
     }
   },
@@ -26,20 +26,6 @@
           "value": "no-cache"
         }
       ]
-    }
-  ],
-  "rewrites": [
-    {
-      "source": "/api/(.*)",
-      "destination": "/api/index.py"
-    },
-    {
-      "source": "/health",
-      "destination": "/api/index.py"
-    },
-    {
-      "source": "/(.*)",
-      "destination": "/api/index.py"
     }
   ],
   "crons": [
