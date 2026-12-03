@@ -1,8 +1,11 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "fluid": true,
   "functions": {
     "api/index.py": {
-      "maxDuration": 300
+      "maxDuration": 300,
+      "includeFiles": "{backend/teamflow/**,webapp/dist/**,frontend/public/**}",
+      "excludeFiles": "{backend/tests/**,docs/**,scripts/**,frontend/src/**,frontend/screens/**,webapp/src/**}"
     }
   },
   "headers": [
