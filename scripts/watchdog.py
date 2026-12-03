@@ -140,6 +140,7 @@ def main() -> None:
     parser.add_argument("--no-tunnel", action="store_true", help="로컬 서버와 워커만 실행")
     parser.add_argument("--managed-windows", action="store_true", help="Windows 운영 예약 작업 모드")
     parser.add_argument("--force", action="store_true", help="기존 TeamFlow 프로세스가 포트를 점유 중인 경우 강제 종료 후 시작")
+    parser.add_argument("--with-github", action="store_true", help="GitHub 연동 워커 강제 활성화")
     args = parser.parse_args()
     if args.managed_windows:
         if not (ROOT / "demo.db").is_file():
@@ -227,15 +228,20 @@ def main() -> None:
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
 
+    github_enabled = args.with_github or bool(
+        env.get("GITHUB_APP_ID") or env.get("GITHUB_WEBHOOK_SECRET")
+    )
+
     # 1. 초기 가동
     backend_proc = start_backend()
     time.sleep(2)
     tunnel_proc = None if args.no_tunnel else start_tunnel()
     maintenance_proc = start_maintenance()
     worker_proc = start_worker()
-    github_proc = subprocess.Popen(
-        [str(VENV_PYTHON), "-m", "teamflow.jobs.local_github"], cwd=ROOT, env=env,
-    )
+    if github_enabled:
+        github_proc = subprocess.Popen(
+            [str(VENV_PYTHON), "-m", "teamflow.jobs.local_github"], cwd=ROOT, env=env,
+        )
 
     last_health_check = time.time()
 
@@ -269,7 +275,7 @@ def main() -> None:
                 log("WARN", "회의 처리 워커를 다시 시작합니다")
                 worker_proc = start_worker()
 
-            if github_proc is None or github_proc.poll() is not None:
+            if github_enabled and (github_proc is None or github_proc.poll() is not None):
                 log("WARN", "GitHub 수집 워커를 다시 시작합니다")
                 github_proc = subprocess.Popen(
                     [str(VENV_PYTHON), "-m", "teamflow.jobs.local_github"], cwd=ROOT, env=env,

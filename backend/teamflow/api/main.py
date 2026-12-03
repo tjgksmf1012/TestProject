@@ -5,6 +5,7 @@ docs/03-시스템-아키텍처.md §1 — Spring Boot 없이 FastAPI 단일 백�
 
 from __future__ import annotations
 
+import hmac
 import logging
 import re
 import time
@@ -119,7 +120,28 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             "이 서버로 열면 모든 화면이 404 입니다",
             FRONTEND_EXPECTED_AT,
         )
-    yield
+    pubsub_bus = None
+    if settings.redis_pubsub_enabled:
+        from teamflow.storage.pubsub import RedisPubSubBus
+
+        pubsub_bus = RedisPubSubBus(settings.redis_url)
+        try:
+            await chat_hub.hub.attach_bus(pubsub_bus)
+            await call_rooms.rooms.attach_bus(pubsub_bus)
+            logger.info("멀티 인스턴스 Redis Pub/Sub 중계를 활성화했습니다")
+        except Exception as exc:
+            logger.warning("Redis Pub/Sub 연결 실패 — 단일 프로세스 모드로 계속합니다: %s", exc)
+            await chat_hub.hub.detach_bus()
+            await call_rooms.rooms.detach_bus()
+            await pubsub_bus.close()
+            pubsub_bus = None
+    try:
+        yield
+    finally:
+        if pubsub_bus is not None:
+            await chat_hub.hub.detach_bus()
+            await call_rooms.rooms.detach_bus()
+            await pubsub_bus.close()
 
 
 app = FastAPI(
@@ -226,6 +248,41 @@ AppSettings = Annotated[Settings, Depends(get_settings)]
 def health(settings: AppSettings) -> dict[str, Any]:
     # safe_dump 를 쓴다 — 시크릿이 헬스체크로 새는 사고가 흔하다
     return {"status": "ok", **safe_dump(settings)}
+
+
+def _verify_cron_bearer(authorization: str | None, settings: Settings) -> None:
+    prefix = "Bearer "
+    if not authorization or not authorization.startswith(prefix):
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "유효한 Cron 인증 토큰이 필요합니다",
+        )
+    expected = (settings.cron_secret or "").strip()
+    if not expected:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "CRON_SECRET 환경변수가 설정되지 않았습니다",
+        )
+    provided = authorization[len(prefix) :].strip()
+    if not hmac.compare_digest(provided, expected):
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "유효한 Cron 인증 토큰이 필요합니다",
+        )
+
+
+@app.get("/api/internal/cron/maintenance")
+@app.post("/api/internal/cron/maintenance")
+async def run_cron_maintenance(
+    settings: AppSettings,
+    authorization: Annotated[str | None, Header()] = None,
+) -> dict[str, Any]:
+    """Vercel Cron / 외부 스케줄러용 보존기간 삭제·만료 알림 유지보수 실행 갈래."""
+    _verify_cron_bearer(authorization, settings)
+    from teamflow.jobs import local_maintenance
+
+    summary = await run_in_threadpool(local_maintenance.run_once)
+    return {"ok": True, "summary": summary}
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1820,7 +1877,7 @@ def get_call_ice_servers(
     로그인과 해당 프로젝트 구성원 권한이 필요합니다.
     """
     _load_meeting_for(session, meeting_id, user)
-    return {"ice_servers": get_settings().parse_ice_servers()}
+    return {"ice_servers": get_settings().parse_ice_servers(user_id=user.id)}
 
 
 class MeetingIn(BaseModel):

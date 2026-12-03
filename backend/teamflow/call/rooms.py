@@ -24,6 +24,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import Any
+from uuid import uuid4
 
 from teamflow.call.signaling import (
     Decision,
@@ -35,6 +38,7 @@ from teamflow.call.signaling import (
     leave,
     plan_relay,
 )
+from teamflow.storage.pubsub import PubSubBus
 
 logger = logging.getLogger(__name__)
 
@@ -43,17 +47,94 @@ logger = logging.getLogger(__name__)
 Send = Callable[[dict], Awaitable[None]]
 
 
+def _peer_to_dict(peer: Peer) -> dict[str, Any]:
+    return {
+        "user_id": peer.user_id,
+        "name": peer.name,
+        "connection_id": peer.connection_id,
+        "joined_at": peer.joined_at.isoformat(),
+        "headphones": peer.headphones,
+    }
+
+
+def _peer_from_dict(raw: dict[str, Any]) -> Peer:
+    joined_raw = raw.get("joined_at")
+    joined_at = (
+        datetime.fromisoformat(joined_raw)
+        if isinstance(joined_raw, str)
+        else datetime.now(UTC)
+    )
+    return Peer(
+        user_id=int(raw["user_id"]),
+        name=str(raw["name"]),
+        connection_id=str(raw["connection_id"]),
+        joined_at=joined_at,
+        headphones=bool(raw.get("headphones", True)),
+    )
+
+
 class CallRooms:
     """회의별 통화 방.
 
     한 프로세스 안에서 여러 코루틴이 동시에 건드리므로 락을 씁니다.
     락 없이 dict 를 고치면 방 하나가 통째로 사라지는 경합이 납니다.
+    멀티 인스턴스 배포에서 `attach_bus(bus)` 를 호출하면 Redis Pub/Sub 을 통해
+    다른 인스턴스에 붙은 참가자 명단과 WebRTC 시그널(offer/answer/ice)을 동기화합니다.
     """
 
     def __init__(self) -> None:
         self._states: dict[int, RoomState] = {}
         self._senders: dict[str, Send] = {}
         self._lock = asyncio.Lock()
+        self._instance_id = uuid4().hex
+        self._bus: PubSubBus | None = None
+
+    async def attach_bus(self, bus: PubSubBus) -> None:
+        self._bus = bus
+        await bus.subscribe("teamflow:call:*", self._on_bus_message)
+
+    async def detach_bus(self) -> None:
+        self._bus = None
+
+    async def _on_bus_message(self, _channel: str, message: dict[str, Any]) -> None:
+        if message.get("origin") == self._instance_id:
+            return
+        kind = message.get("kind")
+        meeting_id = message.get("meeting_id")
+        if not isinstance(meeting_id, int):
+            return
+
+        if kind == "peer_join" and isinstance(message.get("peer"), dict):
+            peer = _peer_from_dict(message["peer"])
+            async with self._lock:
+                state = self.state(meeting_id)
+                stale = state.find(peer.user_id)
+                self._states[meeting_id] = join(state, peer)
+                if stale is not None and stale.connection_id != peer.connection_id:
+                    self._senders.pop(stale.connection_id, None)
+            await self.announce(meeting_id)
+            return
+
+        if kind == "peer_part" and isinstance(message.get("connection_id"), str):
+            connection_id = message["connection_id"]
+            async with self._lock:
+                state = self.state(meeting_id)
+                self._states[meeting_id] = leave(state, connection_id)
+                if not self._states[meeting_id].peers:
+                    self._states.pop(meeting_id, None)
+            await self.announce(meeting_id)
+            return
+
+        if kind == "relay" and isinstance(message.get("to_connection"), str):
+            send = self._senders.get(message["to_connection"])
+            payload = message.get("payload")
+            if send is not None and isinstance(payload, dict):
+                try:
+                    await send(payload)
+                except Exception:
+                    logger.debug(
+                        "원격 중계 전송 실패 connection=%s", message["to_connection"]
+                    )
 
     def state(self, meeting_id: int) -> RoomState:
         return self._states.get(meeting_id) or RoomState(meeting_id=meeting_id)
@@ -75,6 +156,16 @@ class CallRooms:
             self._senders[peer.connection_id] = send
             if stale is not None:
                 self._senders.pop(stale.connection_id, None)
+        if self._bus is not None:
+            await self._bus.publish(
+                f"teamflow:call:{meeting_id}",
+                {
+                    "origin": self._instance_id,
+                    "kind": "peer_join",
+                    "meeting_id": meeting_id,
+                    "peer": _peer_to_dict(peer),
+                },
+            )
         return decision
 
     async def part(self, meeting_id: int, connection_id: str) -> None:
@@ -86,6 +177,16 @@ class CallRooms:
             # 빈 방이 쌓입니다.
             if not self._states[meeting_id].peers:
                 self._states.pop(meeting_id, None)
+        if self._bus is not None:
+            await self._bus.publish(
+                f"teamflow:call:{meeting_id}",
+                {
+                    "origin": self._instance_id,
+                    "kind": "peer_part",
+                    "meeting_id": meeting_id,
+                    "connection_id": connection_id,
+                },
+            )
 
     async def relay(self, meeting_id: int, sender: Peer, message: dict) -> Decision:
         """한 사람에게 중계한다.
@@ -100,6 +201,18 @@ class CallRooms:
 
         send = self._senders.get(plan.to_connection)
         if send is None:
+            if self._bus is not None:
+                await self._bus.publish(
+                    f"teamflow:call:{meeting_id}",
+                    {
+                        "origin": self._instance_id,
+                        "kind": "relay",
+                        "meeting_id": meeting_id,
+                        "to_connection": plan.to_connection,
+                        "payload": plan.payload or {},
+                    },
+                )
+                return Decision(True)
             # 계획을 세운 사이에 상대가 끊어졌습니다. 보낸 쪽에는 방에
             # 없다고만 답합니다 — 여기서도 존재 여부를 흘리지 않습니다.
             return Decision(False, "not_in_room", "받을 사람이 통화에 없습니다")

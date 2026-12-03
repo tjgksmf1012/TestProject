@@ -355,6 +355,16 @@ def build_transcriber(settings: Settings, *, capture_mode: str = "multitrack"):
         )
         return ScriptedTranscriber(single_mode=(capture_mode == "single"))
 
+    if settings.asr_backend in ("openai_api", "groq"):
+        from teamflow.pipeline.stt_api import OpenAICompatibleTranscriber
+
+        return OpenAICompatibleTranscriber(
+            base_url=settings.resolved_asr_api_base_url(),
+            api_key=settings.asr_api_key or "",
+            model=settings.asr_model,
+            timeout=settings.asr_api_timeout_sec,
+        )
+
     if settings.asr_backend in ("qwen3", "real"):
         try:
             from teamflow.pipeline.asr import Qwen3Transcriber

@@ -108,6 +108,6 @@ Thumbs.db
 *.swp
 
 # ── Docker 볼륨 ───────────────────────────────────────────
-pgdata/
-redisdata/
-storage/
+/pgdata/
+/redisdata/
+/storage/

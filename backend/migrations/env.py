@@ -17,7 +17,7 @@ from sqlalchemy import engine_from_config, pool
 # backend/ 를 import 경로에 넣는다
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from teamflow.config import get_settings
+from teamflow.config import get_settings, normalize_database_url
 from teamflow.db.models import Base
 
 config = context.config
@@ -37,10 +37,10 @@ if config.config_file_name is not None:
     # 있었다.
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-# 우선순위: 환경 변수 > 애플리케이션 설정 기본값
+# 우선순위: 환경 변수 > 애플리케이션 설정 기본값 (Neon postgres:// URL 자동 정규화)
 config.set_main_option(
     "sqlalchemy.url",
-    os.environ.get("DATABASE_URL") or get_settings().database_url,
+    normalize_database_url(os.environ.get("DATABASE_URL") or get_settings().database_url),
 )
 
 target_metadata = Base.metadata

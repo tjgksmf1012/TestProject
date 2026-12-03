@@ -60,6 +60,14 @@ SERVER_ONLY_OR_ASSEMBLED: dict[str, str] = {
         "`../lib/github/health.ts` 라는 **import 경로 안**에 걸린 것이었습니다"
         "(결함 379)"
     ),
+    "GET /api/internal/cron/maintenance": (
+        "Vercel Cron 스케줄러가 CRON_SECRET Bearer 인증으로 보존기간 삭제·알림 점검을 "
+        "호출하는 내부 갈래입니다 — 화면이 부르지 않습니다"
+    ),
+    "POST /api/internal/cron/maintenance": (
+        "운영 스크립트·외부 크론이 CRON_SECRET Bearer 인증으로 유지보수를 실행하는 "
+        "내부 갈래입니다 — 화면이 부르지 않습니다"
+    ),
     "PUT /api/meetings/{meeting_id}/tracks/{track_id}/chunks/{seq}": (
         "`browser-adapter.ts` 가 `${trackUrl}/chunks/${seq}` 로 이어 붙입니다"
     ),

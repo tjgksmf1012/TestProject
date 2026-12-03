@@ -101,6 +101,48 @@ export function CallStageModal({
   );
 }
 
+interface RemotePeerState {
+  userId: number;
+  name: string;
+  state: string;
+  hasCamera: boolean;
+  hasScreen: boolean;
+  handRaised: boolean;
+}
+
+interface CallBridgeApi {
+  setLocalCameraStream: (stream: MediaStream | null) => void;
+  setLocalScreenStream: (stream: MediaStream | null) => void;
+  setHandRaised: (raised: boolean) => void;
+  getRemoteCameraStream: (userId: number) => MediaStream | null;
+  getRemoteScreenStream: (userId: number) => MediaStream | null;
+}
+
+function StreamVideo({
+  stream,
+  muted = true,
+  className,
+  version,
+}: {
+  stream: MediaStream | null;
+  muted?: boolean;
+  className?: string;
+  version?: number;
+}) {
+  const ref = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.srcObject !== stream) {
+      el.srcObject = stream;
+    }
+    if (stream) {
+      void el.play().catch(() => undefined);
+    }
+  }, [stream, version]);
+  return <video ref={ref} autoPlay playsInline muted={muted} className={className} />;
+}
+
 function consentBadge(recording: boolean | null): { text: string; tone: string } {
   if (recording === true) return { text: '녹음 동의', tone: 'dc-badge dc-badge--ok' };
   if (recording === false) return { text: '거부됨', tone: 'dc-badge dc-badge--live' };
@@ -138,11 +180,15 @@ function MeetingRoom({
     micMuted: boolean;
     summary: string;
     peerCount: number;
+    streamVersion: number;
+    remotePeers: RemotePeerState[];
   }>({
     micReady: false,
     micMuted: false,
     summary: '통화 연결을 준비하는 중입니다…',
     peerCount: 0,
+    streamVersion: 0,
+    remotePeers: [],
   });
   const [audioPrefs, setAudioPrefs] = useState<AudioPrefs>(() => readAudioPrefs());
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
@@ -151,14 +197,24 @@ function MeetingRoom({
 
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const callFrameRef = useRef<HTMLIFrameElement | null>(null);
-  const camVideoRef = useRef<HTMLVideoElement | null>(null);
-  const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const camStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const micTestStreamRef = useRef<MediaStream | null>(null);
   const micTestCtxRef = useRef<AudioContext | null>(null);
   const micTestRafRef = useRef(0);
   const micTestGenRef = useRef(0);
+
+  const getCallBridge = useCallback((): CallBridgeApi | null => {
+    try {
+      const win = callFrameRef.current?.contentWindow as
+        | (Window & { __tfCallBridge?: CallBridgeApi })
+        | null
+        | undefined;
+      return win?.__tfCallBridge ?? null;
+    } catch {
+      return null;
+    }
+  }, []);
 
   const stopMicTest = useCallback(() => {
     micTestGenRef.current += 1;
@@ -172,6 +228,9 @@ function MeetingRoom({
   }, []);
 
   const stopAllMedia = useCallback(() => {
+    const bridge = getCallBridge();
+    bridge?.setLocalCameraStream(null);
+    bridge?.setLocalScreenStream(null);
     camStreamRef.current?.getTracks().forEach((t) => t.stop());
     camStreamRef.current = null;
     screenStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -179,14 +238,20 @@ function MeetingRoom({
     setCamOn(false);
     setScreenOn(false);
     stopMicTest();
-  }, [stopMicTest]);
+  }, [getCallBridge, stopMicTest]);
 
-  const sendCallCmd = useCallback((action: 'toggle-mic' | 'retry-mic' | 'reload-mic') => {
-    callFrameRef.current?.contentWindow?.postMessage(
-      { type: 'teamflow-call-cmd', action },
-      window.location.origin,
-    );
-  }, []);
+  const sendCallCmd = useCallback(
+    (
+      action: 'toggle-mic' | 'retry-mic' | 'reload-mic' | 'set-hand',
+      value?: boolean,
+    ) => {
+      callFrameRef.current?.contentWindow?.postMessage(
+        { type: 'teamflow-call-cmd', action, ...(value !== undefined ? { value } : {}) },
+        window.location.origin,
+      );
+    },
+    [],
+  );
 
   const refreshMics = useCallback(async () => {
     if (!navigator.mediaDevices?.enumerateDevices) return;
@@ -275,6 +340,7 @@ function MeetingRoom({
   const toggleCamera = async () => {
     setMediaNote(null);
     if (camOn) {
+      getCallBridge()?.setLocalCameraStream(null);
       camStreamRef.current?.getTracks().forEach((t) => t.stop());
       camStreamRef.current = null;
       setCamOn(false);
@@ -291,9 +357,13 @@ function MeetingRoom({
       });
       camStreamRef.current = stream;
       stream.getVideoTracks()[0]?.addEventListener('ended', () => {
-        camStreamRef.current = null;
-        setCamOn(false);
+        if (camStreamRef.current === stream) {
+          getCallBridge()?.setLocalCameraStream(null);
+          camStreamRef.current = null;
+          setCamOn(false);
+        }
       });
+      getCallBridge()?.setLocalCameraStream(stream);
       setCamOn(true);
     } catch {
       setCamOn(false);
@@ -304,6 +374,7 @@ function MeetingRoom({
   const toggleScreenShare = async () => {
     setMediaNote(null);
     if (screenOn) {
+      getCallBridge()?.setLocalScreenStream(null);
       screenStreamRef.current?.getTracks().forEach((t) => t.stop());
       screenStreamRef.current = null;
       setScreenOn(false);
@@ -320,9 +391,13 @@ function MeetingRoom({
       });
       screenStreamRef.current = stream;
       stream.getVideoTracks()[0]?.addEventListener('ended', () => {
-        screenStreamRef.current = null;
-        setScreenOn(false);
+        if (screenStreamRef.current === stream) {
+          getCallBridge()?.setLocalScreenStream(null);
+          screenStreamRef.current = null;
+          setScreenOn(false);
+        }
       });
+      getCallBridge()?.setLocalScreenStream(stream);
       setScreenOn(true);
     } catch {
       setScreenOn(false);
@@ -330,17 +405,15 @@ function MeetingRoom({
     }
   };
 
-  useEffect(() => {
-    if (camVideoRef.current) {
-      camVideoRef.current.srcObject = camOn ? camStreamRef.current : null;
-    }
-  }, [camOn, screenOn, tab, started]);
-
-  useEffect(() => {
-    if (screenVideoRef.current) {
-      screenVideoRef.current.srcObject = screenOn ? screenStreamRef.current : null;
-    }
-  }, [screenOn, tab, started]);
+  const toggleHand = () => {
+    setHandRaised((prev) => {
+      const next = !prev;
+      const bridge = getCallBridge();
+      if (bridge) bridge.setHandRaised(next);
+      else sendCallCmd('set-hand', next);
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!audioPanelOpen) {
@@ -392,15 +465,23 @@ function MeetingRoom({
         micMuted?: boolean;
         summary?: string;
         peerCount?: number;
+        streamVersion?: number;
+        remotePeers?: RemotePeerState[];
       } | null;
       if (!data) return;
       if (data.type === 'teamflow-call-state') {
-        setCallState({
+        setCallState((prev) => ({
           micReady: Boolean(data.micReady),
           micMuted: Boolean(data.micMuted),
-          summary: typeof data.summary === 'string' && data.summary ? data.summary : '통화 연결 확인 중…',
+          summary:
+            typeof data.summary === 'string' && data.summary
+              ? data.summary
+              : '통화 연결 확인 중…',
           peerCount: typeof data.peerCount === 'number' ? data.peerCount : 0,
-        });
+          streamVersion:
+            typeof data.streamVersion === 'number' ? data.streamVersion : prev.streamVersion,
+          remotePeers: Array.isArray(data.remotePeers) ? data.remotePeers : prev.remotePeers,
+        }));
         return;
       }
       if (data.type !== 'teamflow-call-action') return;
@@ -946,158 +1027,222 @@ function MeetingRoom({
                         )}
 
                         <div className="tf-stage-viewport">
-                          <div className="dc-spotlight tf-stage-spotlight">
-                            <div className="dc-spotlight__hdr">
-                              <div className="dc-badge-group">
-                                <span className={`dc-badge ${screenOn ? 'dc-badge--live' : 'dc-badge--ok'}`}>
-                                  {screenOn ? '화면 공유 중' : isOfflineSingle ? '대면 녹음 무대' : '화상·음성 무대'}
-                                </span>
-                                <span className="dc-badge">{callState.summary}</span>
-                              </div>
-                              {screenOn && (
-                                <button
-                                  type="button"
-                                  className="dc-btn dc-btn--danger"
-                                  onClick={() => void toggleScreenShare()}
-                                >
-                                  공유 중지
-                                </button>
-                              )}
-                            </div>
-
-                            {screenOn ? (
-                              <div className="tf-screen-box">
-                                <video
-                                  ref={screenVideoRef}
-                                  autoPlay
-                                  playsInline
-                                  muted
-                                  className="dc-video-el tf-video-screen"
-                                />
-                              </div>
-                            ) : (
-                              <div className="tf-stage-grid">
-                                <div
-                                  className={`dc-cam-tile tf-stage-tile${callState.micReady && !callState.micMuted ? ' dc-cam-tile--speaking' : ''}`}
-                                >
-                                  {camOn ? (
-                                    <video
-                                      ref={camVideoRef}
-                                      autoPlay
-                                      playsInline
-                                      muted
-                                      className="dc-video-el tf-video-cam"
-                                    />
-                                  ) : (
-                                    <div className="tf-stage-avatar-wrap">
-                                      <div className="dc-avatar dc-avatar--lg">
-                                        {(userName || '나').slice(0, 1)}
-                                      </div>
-                                      <span className="t12 muted">
-                                        {trackBadge.recording
-                                          ? `녹음 중 · ${elapsedClock}`
-                                          : !callState.micReady
-                                            ? '마이크 권한 대기'
-                                            : callState.micMuted
-                                              ? '음소거됨'
-                                              : '음성 참여 중'}
+                          {(() => {
+                            const bridge = getCallBridge();
+                            const remoteScreenPeer = !screenOn
+                              ? callState.remotePeers.find(
+                                  (p) => p.hasScreen && bridge?.getRemoteScreenStream(p.userId),
+                                )
+                              : undefined;
+                            const activeScreenStream = screenOn
+                              ? screenStreamRef.current
+                              : remoteScreenPeer
+                                ? (bridge?.getRemoteScreenStream(remoteScreenPeer.userId) ?? null)
+                                : null;
+                            const hasAnyScreen = Boolean(activeScreenStream);
+                            const screenLabel = screenOn
+                              ? '화면 공유 중 (실시간 전송)'
+                              : remoteScreenPeer
+                                ? `${remoteScreenPeer.name} 님의 화면 공유 중`
+                                : isOfflineSingle
+                                  ? '대면 녹음 무대'
+                                  : '화상·음성 무대';
+                            return (
+                              <>
+                                <div className="dc-spotlight tf-stage-spotlight">
+                                  <div className="dc-spotlight__hdr">
+                                    <div className="dc-badge-group">
+                                      <span
+                                        className={`dc-badge ${hasAnyScreen ? 'dc-badge--live' : 'dc-badge--ok'}`}
+                                      >
+                                        {screenLabel}
                                       </span>
+                                      <span className="dc-badge">{callState.summary}</span>
+                                    </div>
+                                    {screenOn && (
+                                      <button
+                                        type="button"
+                                        className="dc-btn dc-btn--danger"
+                                        onClick={() => void toggleScreenShare()}
+                                      >
+                                        공유 중지
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {hasAnyScreen ? (
+                                    <div className="tf-screen-box">
+                                      <StreamVideo
+                                        stream={activeScreenStream}
+                                        muted
+                                        version={callState.streamVersion}
+                                        className="dc-video-el tf-video-screen"
+                                      />
+                                    </div>
+                                  ) : (
+                                    <div className="tf-stage-grid">
+                                      <div
+                                        className={`dc-cam-tile tf-stage-tile${callState.micReady && !callState.micMuted ? ' dc-cam-tile--speaking' : ''}`}
+                                      >
+                                        {camOn && camStreamRef.current ? (
+                                          <StreamVideo
+                                            stream={camStreamRef.current}
+                                            muted
+                                            version={callState.streamVersion}
+                                            className="dc-video-el tf-video-cam"
+                                          />
+                                        ) : (
+                                          <div className="tf-stage-avatar-wrap">
+                                            <div className="dc-avatar dc-avatar--lg">
+                                              {(userName || '나').slice(0, 1)}
+                                            </div>
+                                            <span className="t12 muted">
+                                              {trackBadge.recording
+                                                ? `녹음 중 · ${elapsedClock}`
+                                                : !callState.micReady
+                                                  ? '마이크 권한 대기'
+                                                  : callState.micMuted
+                                                    ? '음소거됨'
+                                                    : '음성 참여 중'}
+                                            </span>
+                                          </div>
+                                        )}
+                                        <span className="dc-cam-tag">
+                                          {userName} (나)
+                                          {handRaised ? ' · 손 듦' : ''}
+                                          {!callState.micReady
+                                            ? ' · 마이크 꺼짐'
+                                            : callState.micMuted
+                                              ? ' · 음소거'
+                                              : ''}
+                                        </span>
+                                      </div>
+
+                                      {otherRoster.map((member) => {
+                                        const peerTrack = tracks.data?.tracks.find(
+                                          (row) => row.user_id === member.user_id,
+                                        );
+                                        const remoteInfo = callState.remotePeers.find(
+                                          (row) => row.userId === member.user_id,
+                                        );
+                                        const remoteCamStream = remoteInfo?.hasCamera
+                                          ? (bridge?.getRemoteCameraStream(member.user_id) ?? null)
+                                          : null;
+                                        const peerState =
+                                          peerTrack?.status === 'recording'
+                                            ? `녹음 중 · 청크 ${peerTrack.chunk_count}개`
+                                            : peerTrack?.status === 'completed'
+                                              ? '녹음 완료'
+                                              : remoteInfo?.state === 'connected'
+                                                ? '실시간 통화 중'
+                                                : member.recording === true
+                                                  ? '녹음 동의 · 참여 중'
+                                                  : '대기 중';
+                                        return (
+                                          <div
+                                            key={member.user_id}
+                                            className={`dc-cam-tile tf-stage-tile${peerTrack?.status === 'recording' || remoteInfo?.state === 'connected' ? ' dc-cam-tile--speaking' : ''}`}
+                                          >
+                                            {remoteCamStream ? (
+                                              <StreamVideo
+                                                stream={remoteCamStream}
+                                                muted
+                                                version={callState.streamVersion}
+                                                className="dc-video-el"
+                                              />
+                                            ) : (
+                                              <div className="tf-stage-avatar-wrap">
+                                                <div className="dc-avatar dc-avatar--lg">
+                                                  {(member.name || '?').slice(0, 1)}
+                                                </div>
+                                                <span className="t12 muted">{peerState}</span>
+                                              </div>
+                                            )}
+                                            <span className="dc-cam-tag">
+                                              {member.name}
+                                              {remoteInfo?.handRaised ? ' · 손 듦' : ''}
+                                            </span>
+                                          </div>
+                                        );
+                                      })}
+
+                                      {otherRoster.length === 0 && (
+                                        <div className="dc-cam-tile tf-stage-tile tf-stage-tile--empty">
+                                          <svg
+                                            width="26"
+                                            height="26"
+                                            viewBox="0 0 24 24"
+                                            fill="none"
+                                            stroke="currentColor"
+                                            strokeWidth="1.8"
+                                            aria-hidden="true"
+                                          >
+                                            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                                            <circle cx="9" cy="7" r="4" />
+                                            <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+                                            <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                                          </svg>
+                                          <span className="t12 muted">다른 팀원의 입장을 기다리는 중입니다</span>
+                                        </div>
+                                      )}
                                     </div>
                                   )}
-                                  <span className="dc-cam-tag">
-                                    {userName} (나)
-                                    {handRaised ? ' · 손 듦' : ''}
-                                    {!callState.micReady
-                                      ? ' · 마이크 꺼짐'
-                                      : callState.micMuted
-                                        ? ' · 음소거'
-                                        : ''}
-                                  </span>
                                 </div>
 
-                                {otherRoster.map((member) => {
-                                  const peerTrack = tracks.data?.tracks.find(
-                                    (row) => row.user_id === member.user_id,
-                                  );
-                                  const peerState =
-                                    peerTrack?.status === 'recording'
-                                      ? `녹음 중 · 청크 ${peerTrack.chunk_count}개`
-                                      : peerTrack?.status === 'completed'
-                                        ? '녹음 완료'
-                                        : member.recording === true
-                                          ? '녹음 동의 · 참여 중'
-                                          : '대기 중';
-                                  return (
+                                {hasAnyScreen && (
+                                  <div className="dc-cam-strip tf-cam-strip">
                                     <div
-                                      key={member.user_id}
-                                      className={`dc-cam-tile tf-stage-tile${peerTrack?.status === 'recording' ? ' dc-cam-tile--speaking' : ''}`}
+                                      className={`dc-cam-tile${callState.micReady && !callState.micMuted ? ' dc-cam-tile--speaking' : ''}`}
                                     >
-                                      <div className="tf-stage-avatar-wrap">
-                                        <div className="dc-avatar dc-avatar--lg">
-                                          {(member.name || '?').slice(0, 1)}
+                                      {camOn && camStreamRef.current ? (
+                                        <StreamVideo
+                                          stream={camStreamRef.current}
+                                          muted
+                                          version={callState.streamVersion}
+                                          className="dc-video-el tf-video-cam"
+                                        />
+                                      ) : (
+                                        <div className="dc-avatar dc-avatar--md">
+                                          {(userName || '나').slice(0, 1)}
                                         </div>
-                                        <span className="t12 muted">{peerState}</span>
-                                      </div>
-                                      <span className="dc-cam-tag">{member.name}</span>
+                                      )}
+                                      <span className="dc-cam-tag">
+                                        {userName} (나){handRaised ? ' · 손 듦' : ''}
+                                      </span>
                                     </div>
-                                  );
-                                })}
-
-                                {otherRoster.length === 0 && (
-                                  <div className="dc-cam-tile tf-stage-tile tf-stage-tile--empty">
-                                    <svg
-                                      width="26"
-                                      height="26"
-                                      viewBox="0 0 24 24"
-                                      fill="none"
-                                      stroke="currentColor"
-                                      strokeWidth="1.8"
-                                      aria-hidden="true"
-                                    >
-                                      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                                      <circle cx="9" cy="7" r="4" />
-                                      <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                                      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-                                    </svg>
-                                    <span className="t12 muted">다른 팀원의 입장을 기다리는 중입니다</span>
+                                    {otherRoster.map((member) => {
+                                      const remoteInfo = callState.remotePeers.find(
+                                        (row) => row.userId === member.user_id,
+                                      );
+                                      const remoteCamStream = remoteInfo?.hasCamera
+                                        ? (bridge?.getRemoteCameraStream(member.user_id) ?? null)
+                                        : null;
+                                      return (
+                                        <div key={member.user_id} className="dc-cam-tile">
+                                          {remoteCamStream ? (
+                                            <StreamVideo
+                                              stream={remoteCamStream}
+                                              muted
+                                              version={callState.streamVersion}
+                                              className="dc-video-el"
+                                            />
+                                          ) : (
+                                            <div className="dc-avatar dc-avatar--md">
+                                              {(member.name || '?').slice(0, 1)}
+                                            </div>
+                                          )}
+                                          <span className="dc-cam-tag">
+                                            {member.name}
+                                            {remoteInfo?.handRaised ? ' · 손 듦' : ''}
+                                          </span>
+                                        </div>
+                                      );
+                                    })}
                                   </div>
                                 )}
-                              </div>
-                            )}
-                          </div>
-
-                          {screenOn && (
-                            <div className="dc-cam-strip tf-cam-strip">
-                              <div
-                                className={`dc-cam-tile${callState.micReady && !callState.micMuted ? ' dc-cam-tile--speaking' : ''}`}
-                              >
-                                {camOn ? (
-                                  <video
-                                    ref={camVideoRef}
-                                    autoPlay
-                                    playsInline
-                                    muted
-                                    className="dc-video-el tf-video-cam"
-                                  />
-                                ) : (
-                                  <div className="dc-avatar dc-avatar--md">
-                                    {(userName || '나').slice(0, 1)}
-                                  </div>
-                                )}
-                                <span className="dc-cam-tag">
-                                  {userName} (나){handRaised ? ' · 손 듦' : ''}
-                                </span>
-                              </div>
-                              {otherRoster.map((member) => (
-                                <div key={member.user_id} className="dc-cam-tile">
-                                  <div className="dc-avatar dc-avatar--md">
-                                    {(member.name || '?').slice(0, 1)}
-                                  </div>
-                                  <span className="dc-cam-tag">{member.name}</span>
-                                </div>
-                              ))}
-                            </div>
-                          )}
+                              </>
+                            );
+                          })()}
                         </div>
 
                         {audioPanelOpen && (
@@ -1258,7 +1403,7 @@ function MeetingRoom({
                             type="button"
                             className={`dc-dock-btn ${handRaised ? 'dc-dock-btn--on' : ''}`}
                             aria-pressed={handRaised}
-                            onClick={() => setHandRaised((prev) => !prev)}
+                            onClick={toggleHand}
                           >
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                               <path d="M18 11V6a2 2 0 0 0-4 0v4" />
@@ -1300,7 +1445,7 @@ function MeetingRoom({
 
                         <div className={`tf-call-engine${engineExpanded ? ' is-expanded' : ''}`}>
                           <div className="tf-call-engine__bar">
-                            <span className="t12 muted">실시간 WebRTC 음성 연결</span>
+                            <span className="t12 muted">실시간 WebRTC 음성·화상 연결</span>
                             <button
                               type="button"
                               className="dc-btn dc-btn--ghost tf-call-engine__toggle"
@@ -1314,8 +1459,21 @@ function MeetingRoom({
                             ref={callFrameRef}
                             title="실제 음성 통화"
                             src={`/call.html?meeting=${meetingId}&embedded=1`}
-                            allow="microphone; autoplay"
+                            allow="microphone; camera; display-capture; autoplay"
                             className="tf-call-engine__frame"
+                            onLoad={() => {
+                              const bridge = getCallBridge();
+                              if (!bridge) return;
+                              if (camStreamRef.current) {
+                                bridge.setLocalCameraStream(camStreamRef.current);
+                              }
+                              if (screenStreamRef.current) {
+                                bridge.setLocalScreenStream(screenStreamRef.current);
+                              }
+                              if (handRaised) {
+                                bridge.setHandRaised(true);
+                              }
+                            }}
                           />
                         </div>
                       </div>

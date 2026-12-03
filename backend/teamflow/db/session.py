@@ -7,6 +7,7 @@ from contextlib import contextmanager
 
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from teamflow.config import get_settings
 
@@ -18,11 +19,14 @@ def get_engine() -> Engine:
     global _engine
     if _engine is None:
         settings = get_settings()
-        _engine = create_engine(
-            settings.database_url,
-            pool_pre_ping=True,  # 유휴 커넥션이 끊겨도 조용히 재연결
-            echo=settings.debug,
-        )
+        url = settings.resolved_database_url()
+        kwargs: dict[str, object] = {
+            "pool_pre_ping": True,  # 유휴 커넥션이 끊겨도 조용히 재연결
+            "echo": settings.debug,
+        }
+        if settings.uses_null_pool() and not url.startswith("sqlite"):
+            kwargs["poolclass"] = NullPool
+        _engine = create_engine(url, **kwargs)
     return _engine
 
 

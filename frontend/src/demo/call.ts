@@ -17,8 +17,10 @@ import {
   CALL_AUDIO_CONSTRAINTS,
   callWarnings,
   captureProblems,
+  classifyRemoteVideoKind,
   describeCall,
   describeMic,
+  isPolitePeer,
   micToggleLabel,
   micTogglePressed,
   micOpen,
@@ -26,6 +28,7 @@ import {
   describePeer,
   needsRecvOnlyAudio,
   planPeers,
+  type PeerMediaMeta,
   type PeerState,
   type PeerView,
   type Roster,
@@ -39,6 +42,7 @@ import { plainText } from '../lib/ui/plain.ts';
 import { bootApp } from './pwa.ts';
 
 const params = new URLSearchParams(location.search);
+const isEmbedded = params.get('embedded') === '1' && window.parent !== window;
 // ⚠️ 주소창의 `?api=` 를 그대로 쓰면 회의 음성이 어디로 가는지를 링크
 // 하나로 바꿀 수 있다. safeApiBase 가 로컬에서만 통과시킨다.
 const apiBase = safeApiBase(params.get('api'), location.origin);
@@ -69,26 +73,406 @@ let myTrack: TrackHealth | undefined;
 let micProblems: string[] = [];
 let socket: WebSocket | null = null;
 let localStream: MediaStream | null = null;
+let localCamStream: MediaStream | null = null;
+let localScreenStream: MediaStream | null = null;
+let handRaised = false;
+let streamVersion = 0;
 let meterCtx: AudioContext | null = null;
+
+/** user_id → 연결. 메시라 사람 수만큼 있다. */
+const peers = new Map<string, RTCPeerConnection>();
+const states = new Map<number, PeerState>();
+const makingOffer = new Map<number, boolean>();
+const ignoreOffer = new Map<number, boolean>();
+const negotiationReady = new Set<number>();
+const pendingIce = new Map<number, RTCIceCandidateInit[]>();
+const ctrlChannels = new Map<number, RTCDataChannel>();
+const camSenders = new Map<number, RTCRtpSender>();
+const screenSenders = new Map<number, RTCRtpSender>();
+const peerMediaMeta = new Map<number, PeerMediaMeta>();
+/** user_id → (track.id → MediaStream) */
+const remoteVideoTracks = new Map<number, Map<string, MediaStream>>();
+
+interface RemotePeerSnapshot {
+  userId: number;
+  name: string;
+  state: PeerState;
+  hasCamera: boolean;
+  hasScreen: boolean;
+  handRaised: boolean;
+}
+
+interface CallBridge {
+  setLocalCameraStream: (stream: MediaStream | null) => void;
+  setLocalScreenStream: (stream: MediaStream | null) => void;
+  setHandRaised: (raised: boolean) => void;
+  getLocalCameraStream: () => MediaStream | null;
+  getLocalScreenStream: () => MediaStream | null;
+  getRemoteCameraStream: (userId: number) => MediaStream | null;
+  getRemoteScreenStream: (userId: number) => MediaStream | null;
+}
+
+function activeVideoTrack(stream: MediaStream | null): MediaStreamTrack | null {
+  if (!stream) return null;
+  return stream.getVideoTracks().find((track) => track.readyState === 'live') ?? null;
+}
+
+function localMediaMeta(): PeerMediaMeta {
+  const camTrack = activeVideoTrack(localCamStream);
+  const screenTrack = activeVideoTrack(localScreenStream);
+  return {
+    cam: Boolean(camTrack),
+    screen: Boolean(screenTrack),
+    hand: handRaised,
+    camTrackId: camTrack?.id ?? null,
+    screenTrackId: screenTrack?.id ?? null,
+  };
+}
+
+function resolveRemoteStreams(userId: number): {
+  camera: MediaStream | null;
+  screen: MediaStream | null;
+} {
+  const trackMap = remoteVideoTracks.get(userId);
+  if (!trackMap || trackMap.size === 0) return { camera: null, screen: null };
+  const meta = peerMediaMeta.get(userId);
+  let camera: MediaStream | null = null;
+  let screen: MediaStream | null = null;
+  const activeEntries = [...trackMap.entries()].filter(([, stream]) => {
+    const track = stream.getVideoTracks()[0];
+    return Boolean(track && track.readyState === 'live' && !track.muted);
+  });
+  for (const [trackId, stream] of activeEntries) {
+    const kind = classifyRemoteVideoKind(trackId, meta, activeEntries.length);
+    if (kind === 'screen') {
+      if (!meta || meta.screen) screen = stream;
+    } else if (!meta || meta.cam || !meta.screen) {
+      camera = stream;
+    }
+  }
+  return { camera, screen };
+}
+
+function buildRemotePeerSnapshots(): RemotePeerSnapshot[] {
+  return roster
+    .filter((p) => p.user_id !== me)
+    .map((p) => {
+      const resolved = resolveRemoteStreams(p.user_id);
+      const meta = peerMediaMeta.get(p.user_id);
+      return {
+        userId: p.user_id,
+        name: p.name,
+        state: states.get(p.user_id) ?? 'new',
+        hasCamera: Boolean(resolved.camera),
+        hasScreen: Boolean(resolved.screen),
+        handRaised: Boolean(meta?.hand),
+      };
+    });
+}
 
 function notifyParentState(): void {
   if (!isEmbedded) return;
-  const peerCount = roster.filter((p) => p.user_id !== me).length;
+  const remotePeers = buildRemotePeerSnapshots();
   window.parent.postMessage(
     {
       type: 'teamflow-call-state',
       micReady,
       micMuted,
+      camOn: Boolean(activeVideoTrack(localCamStream)),
+      screenOn: Boolean(activeVideoTrack(localScreenStream)),
+      handRaised,
+      streamVersion,
       summary: $('summary').textContent ?? '',
-      peerCount,
+      peerCount: remotePeers.length,
+      remotePeers,
     },
     location.origin,
   );
 }
 
-/** user_id → 연결. 메시라 사람 수만큼 있다. */
-const peers = new Map<string, RTCPeerConnection>();
-const states = new Map<number, PeerState>();
+let renderedVideoVersion = -1;
+
+function renderVideoStage(): void {
+  const stage = document.getElementById('video-stage');
+  if (!stage) return;
+  if (renderedVideoVersion === streamVersion) return;
+  renderedVideoVersion = streamVersion;
+
+  const cards: Array<{
+    key: string;
+    label: string;
+    stream: MediaStream;
+    muted: boolean;
+    mirror: boolean;
+    isScreen: boolean;
+  }> = [];
+
+  const mine = roster.find((p) => p.user_id === me);
+  const myName = mine?.name ?? '나';
+  if (activeVideoTrack(localScreenStream) && localScreenStream) {
+    cards.push({
+      key: 'local-screen',
+      label: `${myName} (나) · 화면 공유`,
+      stream: localScreenStream,
+      muted: true,
+      mirror: false,
+      isScreen: true,
+    });
+  }
+  for (const peer of roster.filter((p) => p.user_id !== me)) {
+    const resolved = resolveRemoteStreams(peer.user_id);
+    if (resolved.screen) {
+      cards.push({
+        key: `remote-screen-${peer.user_id}`,
+        label: `${peer.name} · 화면 공유`,
+        stream: resolved.screen,
+        muted: true,
+        mirror: false,
+        isScreen: true,
+      });
+    }
+  }
+  if (activeVideoTrack(localCamStream) && localCamStream) {
+    cards.push({
+      key: 'local-cam',
+      label: `${myName} (나)`,
+      stream: localCamStream,
+      muted: true,
+      mirror: true,
+      isScreen: false,
+    });
+  }
+  for (const peer of roster.filter((p) => p.user_id !== me)) {
+    const resolved = resolveRemoteStreams(peer.user_id);
+    if (resolved.camera) {
+      cards.push({
+        key: `remote-cam-${peer.user_id}`,
+        label: peer.name,
+        stream: resolved.camera,
+        muted: true,
+        mirror: false,
+        isScreen: false,
+      });
+    }
+  }
+
+  stage.innerHTML = '';
+  stage.hidden = cards.length === 0;
+  for (const card of cards) {
+    const wrapper = document.createElement('div');
+    wrapper.className = `media-card${card.isScreen ? ' media-card--screen' : ''}${card.mirror ? ' media-card--mirror' : ''}`;
+    wrapper.dataset.mediaKey = card.key;
+    const video = document.createElement('video');
+    video.autoplay = true;
+    video.playsInline = true;
+    video.muted = card.muted;
+    video.srcObject = card.stream;
+    void video.play().catch(() => undefined);
+    const tag = document.createElement('span');
+    tag.className = 'media-card__tag';
+    tag.textContent = card.label;
+    wrapper.appendChild(video);
+    wrapper.appendChild(tag);
+    stage.appendChild(wrapper);
+  }
+}
+
+function paintStandaloneMediaButtons(): void {
+  const camBtn = document.getElementById('cam-toggle');
+  if (camBtn) {
+    const on = Boolean(activeVideoTrack(localCamStream));
+    camBtn.textContent = on ? '카메라 끄기' : '카메라 켜기';
+    camBtn.setAttribute('aria-pressed', String(on));
+  }
+  const screenBtn = document.getElementById('screen-toggle');
+  if (screenBtn) {
+    const on = Boolean(activeVideoTrack(localScreenStream));
+    screenBtn.textContent = on ? '공유 중지' : '화면 공유';
+    screenBtn.setAttribute('aria-pressed', String(on));
+  }
+}
+
+function bumpVideoState(): void {
+  streamVersion += 1;
+  paintStandaloneMediaButtons();
+  renderVideoStage();
+  notifyParentState();
+}
+
+function sendCtrlMetaTo(userId: number): void {
+  const channel = ctrlChannels.get(userId);
+  if (!channel || channel.readyState !== 'open') return;
+  try {
+    channel.send(JSON.stringify(localMediaMeta()));
+  } catch {
+    /* ignore closed channel races */
+  }
+}
+
+function broadcastCtrlMeta(): void {
+  for (const userId of ctrlChannels.keys()) {
+    sendCtrlMetaTo(userId);
+  }
+}
+
+function bindCtrlChannel(userId: number, channel: RTCDataChannel): void {
+  ctrlChannels.set(userId, channel);
+  channel.onopen = () => sendCtrlMetaTo(userId);
+  channel.onmessage = (event) => {
+    try {
+      const parsed = JSON.parse(String(event.data)) as Partial<PeerMediaMeta>;
+      peerMediaMeta.set(userId, {
+        cam: Boolean(parsed.cam),
+        screen: Boolean(parsed.screen),
+        hand: Boolean(parsed.hand),
+        camTrackId: typeof parsed.camTrackId === 'string' ? parsed.camTrackId : null,
+        screenTrackId: typeof parsed.screenTrackId === 'string' ? parsed.screenTrackId : null,
+      });
+      bumpVideoState();
+      render();
+    } catch {
+      /* ignore malformed metadata */
+    }
+  };
+  channel.onclose = () => {
+    if (ctrlChannels.get(userId) === channel) ctrlChannels.delete(userId);
+  };
+}
+
+async function negotiatePeer(userId: number, pc: RTCPeerConnection): Promise<void> {
+  if (makingOffer.get(userId)) return;
+  if (pc.signalingState === 'closed') return;
+  try {
+    makingOffer.set(userId, true);
+    const offer = await pc.createOffer();
+    if (pc.signalingState !== 'stable') return;
+    await pc.setLocalDescription(offer);
+    if (pc.localDescription) {
+      send({ kind: 'offer', to: userId, payload: JSON.stringify(pc.localDescription) });
+    }
+  } catch {
+    /* renegotiation glare will settle via remote offer */
+  } finally {
+    makingOffer.set(userId, false);
+  }
+}
+
+function syncKindOnPeer(
+  userId: number,
+  pc: RTCPeerConnection,
+  kind: 'cam' | 'screen',
+  stream: MediaStream | null,
+): void {
+  const senderMap = kind === 'cam' ? camSenders : screenSenders;
+  const existing = senderMap.get(userId);
+  const track = activeVideoTrack(stream);
+  if (track && stream) {
+    if (existing) {
+      void existing.replaceTrack(track).catch(() => undefined);
+    } else {
+      senderMap.set(userId, pc.addTrack(track, stream));
+    }
+  } else if (existing) {
+    try {
+      pc.removeTrack(existing);
+    } catch {
+      /* peer already closed */
+    }
+    senderMap.delete(userId);
+  }
+}
+
+function setLocalCameraStream(next: MediaStream | null): void {
+  if (localCamStream && localCamStream !== next) {
+    for (const track of localCamStream.getTracks()) track.stop();
+  }
+  localCamStream = next;
+  const track = activeVideoTrack(next);
+  if (track) {
+    track.addEventListener('ended', () => {
+      if (localCamStream === next) setLocalCameraStream(null);
+    });
+  }
+  broadcastCtrlMeta();
+  for (const [key, pc] of peers.entries()) {
+    const uid = Number(key);
+    syncKindOnPeer(uid, pc, 'cam', localCamStream);
+    if (negotiationReady.has(uid)) void negotiatePeer(uid, pc);
+  }
+  bumpVideoState();
+}
+
+function setLocalScreenStream(next: MediaStream | null): void {
+  if (localScreenStream && localScreenStream !== next) {
+    for (const track of localScreenStream.getTracks()) track.stop();
+  }
+  localScreenStream = next;
+  const track = activeVideoTrack(next);
+  if (track) {
+    track.addEventListener('ended', () => {
+      if (localScreenStream === next) setLocalScreenStream(null);
+    });
+  }
+  broadcastCtrlMeta();
+  for (const [key, pc] of peers.entries()) {
+    const uid = Number(key);
+    syncKindOnPeer(uid, pc, 'screen', localScreenStream);
+    if (negotiationReady.has(uid)) void negotiatePeer(uid, pc);
+  }
+  bumpVideoState();
+}
+
+function setLocalHandRaised(raised: boolean): void {
+  handRaised = raised;
+  broadcastCtrlMeta();
+  render();
+}
+
+async function toggleLocalCamera(): Promise<void> {
+  if (activeVideoTrack(localCamStream)) {
+    setLocalCameraStream(null);
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+      audio: false,
+    });
+    setLocalCameraStream(stream);
+  } catch {
+    say('카메라를 찾을 수 없거나 권한이 차단되어 있습니다.', true);
+  }
+}
+
+async function toggleLocalScreenShare(): Promise<void> {
+  if (activeVideoTrack(localScreenStream)) {
+    setLocalScreenStream(null);
+    return;
+  }
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    say('이 브라우저에서는 화면 공유를 지원하지 않습니다.', true);
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: false,
+    });
+    setLocalScreenStream(stream);
+  } catch {
+    say('화면 공유가 취소되었습니다.', false);
+  }
+}
+
+(window as unknown as { __tfCallBridge?: CallBridge }).__tfCallBridge = {
+  setLocalCameraStream,
+  setLocalScreenStream,
+  setHandRaised: setLocalHandRaised,
+  getLocalCameraStream: () => localCamStream,
+  getLocalScreenStream: () => localScreenStream,
+  getRemoteCameraStream: (userId: number) => resolveRemoteStreams(userId).camera,
+  getRemoteScreenStream: (userId: number) => resolveRemoteStreams(userId).screen,
+};
 
 // 공개 STUN 기본값 (docs/15 §3.2). 서버에서 ice_servers가 전달되면 그것으로 갱신된다.
 const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
@@ -123,6 +507,10 @@ function say(text: string, bad = false): void {
 // 그리기
 // ══════════════════════════════════════════════════════════════
 
+function peerHandBadge(userId: number): string {
+  return peerMediaMeta.get(userId)?.hand ? '<span class="badge">손 듦</span>' : '';
+}
+
 function render(): void {
   const views: PeerView[] = roster
     .filter((p) => p.user_id !== me)
@@ -141,14 +529,14 @@ function render(): void {
           return `<li><span class="face me" data-peer-face="${escapeHtml(String(me))}">${escapeHtml(mine.name.slice(0, 1))}</span>
            <span class="who"><span class="name">${escapeHtml(mine.name)} (나)</span>
            <span class="state ${capture.tone}">${escapeHtml(capture.label)}</span></span>
-           ${mine.headphones ? '' : '<span class="badge">헤드폰 없음</span>'}</li>`;
+           ${handRaised ? '<span class="badge">손 듦</span>' : ''}${mine.headphones ? '' : '<span class="badge">헤드폰 없음</span>'}</li>`;
         })()
       : '',
     ...views.map(
       (p) => `<li><span class="face" data-peer-face="${escapeHtml(String(p.user_id))}">${escapeHtml(p.name.slice(0, 1))}</span>
         <span class="who"><span class="name">${escapeHtml(p.name)}</span>
         <span class="state ${p.tone}">${escapeHtml(p.label)}</span></span>
-        ${p.headphones ? '' : '<span class="badge">헤드폰 없음</span>'}</li>`,
+        ${peerHandBadge(p.user_id)}${p.headphones ? '' : '<span class="badge">헤드폰 없음</span>'}</li>`,
     ),
   ];
   $('peers').innerHTML = rows.join('');
@@ -286,6 +674,9 @@ function connectionFor(userId: number, initiate: boolean): RTCPeerConnection {
   const pc = new RTCPeerConnection(rtcConfig);
   peers.set(String(userId), pc);
   states.set(userId, 'connecting');
+  makingOffer.set(userId, false);
+  ignoreOffer.set(userId, false);
+  pendingIce.set(userId, []);
 
   const localTracks = localStream?.getAudioTracks() ?? [];
   for (const track of localTracks) {
@@ -299,6 +690,24 @@ function connectionFor(userId: number, initiate: boolean): RTCPeerConnection {
     pc.addTransceiver('audio', { direction: 'recvonly' });
   }
 
+  // 이미 켜져 있는 카메라·화면 공유 트랙이 있으면 초기 연결에 바로 싣는다.
+  syncKindOnPeer(userId, pc, 'cam', localCamStream);
+  syncKindOnPeer(userId, pc, 'screen', localScreenStream);
+
+  // 피어 간 미디어 상태(카메라/화면공유 구분·손들기) 동기화 제어 채널
+  if (initiate) {
+    try {
+      bindCtrlChannel(userId, pc.createDataChannel('tf-ctrl'));
+    } catch {
+      /* ignore if data channel unavailable */
+    }
+  }
+  pc.ondatachannel = (event) => {
+    if (event.channel.label === 'tf-ctrl') {
+      bindCtrlChannel(userId, event.channel);
+    }
+  };
+
   pc.onicecandidate = (event) => {
     if (event.candidate) {
       send({ kind: 'ice', to: userId, payload: JSON.stringify(event.candidate) });
@@ -306,9 +715,37 @@ function connectionFor(userId: number, initiate: boolean): RTCPeerConnection {
   };
   pc.onconnectionstatechange = () => {
     states.set(userId, pc.connectionState as PeerState);
+    if (pc.connectionState === 'connected') {
+      negotiationReady.add(userId);
+    }
     render();
   };
+  pc.onnegotiationneeded = () => {
+    if (!negotiationReady.has(userId)) return;
+    void negotiatePeer(userId, pc);
+  };
   pc.ontrack = (event) => {
+    if (event.track.kind === 'video') {
+      const stream = event.streams[0] ?? new MediaStream([event.track]);
+      let map = remoteVideoTracks.get(userId);
+      if (!map) {
+        map = new Map<string, MediaStream>();
+        remoteVideoTracks.set(userId, map);
+      }
+      map.set(event.track.id, stream);
+      event.track.onended = () => {
+        remoteVideoTracks.get(userId)?.delete(event.track.id);
+        bumpVideoState();
+      };
+      event.track.onmute = () => {
+        bumpVideoState();
+      };
+      event.track.onunmute = () => {
+        bumpVideoState();
+      };
+      bumpVideoState();
+      return;
+    }
     // 소리는 화면에 안 보이는 <audio> 로 흘린다.
     const stream = event.streams[0] ?? new MediaStream([event.track]);
     const audio = new Audio();
@@ -320,12 +757,10 @@ function connectionFor(userId: number, initiate: boolean): RTCPeerConnection {
 
   if (initiate) {
     // ⚠️ 둘 다 offer 를 만들면 협상이 멈춘다(glare). `planPeers` 가
-    // user_id 로 한 쪽만 고른다.
-    void (async () => {
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      send({ kind: 'offer', to: userId, payload: JSON.stringify(offer) });
-    })();
+    // user_id 로 한 쪽만 고른다. 초기 협상 이후에는 Perfect Negotiation 으로 재협상한다.
+    void negotiatePeer(userId, pc).then(() => {
+      negotiationReady.add(userId);
+    });
   }
   return pc;
 }
@@ -345,11 +780,32 @@ function applyRoster(next: Roster): void {
       peers.get(String(action.user_id))?.close();
       peers.delete(String(action.user_id));
       states.delete(action.user_id);
+      makingOffer.delete(action.user_id);
+      ignoreOffer.delete(action.user_id);
+      negotiationReady.delete(action.user_id);
+      pendingIce.delete(action.user_id);
+      ctrlChannels.get(action.user_id)?.close();
+      ctrlChannels.delete(action.user_id);
+      camSenders.delete(action.user_id);
+      screenSenders.delete(action.user_id);
+      peerMediaMeta.delete(action.user_id);
+      remoteVideoTracks.delete(action.user_id);
       void peerMeters.get(action.user_id)?.close().catch(() => undefined);
       peerMeters.delete(action.user_id);
+      streamVersion += 1;
     }
   }
+  renderVideoStage();
   render();
+}
+
+async function flushPendingIce(userId: number, pc: RTCPeerConnection): Promise<void> {
+  const queued = pendingIce.get(userId);
+  if (!queued || queued.length === 0) return;
+  pendingIce.set(userId, []);
+  for (const candidate of queued) {
+    await pc.addIceCandidate(candidate).catch(() => undefined);
+  }
 }
 
 async function onSignal(body: Record<string, unknown>): Promise<void> {
@@ -358,13 +814,38 @@ async function onSignal(body: Record<string, unknown>): Promise<void> {
   const payload = JSON.parse(String(body.payload));
 
   if (body.kind === 'offer') {
-    await pc.setRemoteDescription(payload);
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
-    send({ kind: 'answer', to: from, payload: JSON.stringify(answer) });
+    const offerCollision =
+      Boolean(makingOffer.get(from)) || pc.signalingState !== 'stable';
+    const polite = isPolitePeer(me, from);
+    const ignore = !polite && offerCollision;
+    ignoreOffer.set(from, ignore);
+    if (ignore) return;
+    try {
+      if (offerCollision && pc.signalingState === 'have-local-offer') {
+        await pc.setLocalDescription({ type: 'rollback' });
+      }
+      await pc.setRemoteDescription(payload);
+      await flushPendingIce(from, pc);
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      negotiationReady.add(from);
+      send({ kind: 'answer', to: from, payload: JSON.stringify(pc.localDescription ?? answer) });
+    } catch {
+      /* renegotiation race handled by next stable offer */
+    }
   } else if (body.kind === 'answer') {
+    if (pc.signalingState !== 'have-local-offer') return;
     await pc.setRemoteDescription(payload);
+    await flushPendingIce(from, pc);
+    negotiationReady.add(from);
   } else if (body.kind === 'ice') {
+    if (ignoreOffer.get(from)) return;
+    if (!pc.remoteDescription) {
+      const queued = pendingIce.get(from) ?? [];
+      queued.push(payload as RTCIceCandidateInit);
+      pendingIce.set(from, queued);
+      return;
+    }
     await pc.addIceCandidate(payload).catch(() => undefined);
   }
 }
@@ -395,12 +876,10 @@ function openSocket(): void {
 // 버튼
 // ══════════════════════════════════════════════════════════════
 
-const isEmbedded = params.get('embedded') === '1' && window.parent !== window;
-
 if (isEmbedded) {
   window.addEventListener('message', (event: MessageEvent) => {
     if (event.origin !== location.origin) return;
-    const data = event.data as { type?: string; action?: string } | null;
+    const data = event.data as { type?: string; action?: string; value?: boolean } | null;
     if (!data || data.type !== 'teamflow-call-cmd') return;
     if (data.action === 'toggle-mic') {
       const track = localStream?.getAudioTracks()[0];
@@ -415,6 +894,22 @@ if (isEmbedded) {
     }
     if (data.action === 'retry-mic') {
       void openMic();
+      return;
+    }
+    if (data.action === 'toggle-cam') {
+      void toggleLocalCamera();
+      return;
+    }
+    if (data.action === 'toggle-screen') {
+      void toggleLocalScreenShare();
+      return;
+    }
+    if (data.action === 'toggle-hand') {
+      setLocalHandRaised(!handRaised);
+      return;
+    }
+    if (data.action === 'set-hand' && typeof data.value === 'boolean') {
+      setLocalHandRaised(data.value);
       return;
     }
     if (data.action === 'reload-mic') {
@@ -434,6 +929,9 @@ if (isEmbedded) {
     }
   });
 }
+
+document.getElementById('cam-toggle')?.addEventListener('click', () => void toggleLocalCamera());
+document.getElementById('screen-toggle')?.addEventListener('click', () => void toggleLocalScreenShare());
 
 $('record').addEventListener('click', () => {
   if (isEmbedded) {
@@ -457,7 +955,7 @@ $('mic-toggle').addEventListener('click', () => {
   paintMic();
 });
 
-$('leave').addEventListener('click', () => {
+function cleanupAllCallMedia(): void {
   socket?.close();
   for (const pc of peers.values()) pc.close();
   for (const ctx of peerMeters.values()) void ctx.close().catch(() => undefined);
@@ -465,6 +963,16 @@ $('leave').addEventListener('click', () => {
   void meterCtx?.close().catch(() => undefined);
   meterCtx = null;
   for (const track of localStream?.getAudioTracks() ?? []) track.stop();
+  for (const track of localCamStream?.getTracks() ?? []) track.stop();
+  localCamStream = null;
+  for (const track of localScreenStream?.getTracks() ?? []) track.stop();
+  localScreenStream = null;
+}
+
+window.addEventListener('pagehide', cleanupAllCallMedia);
+
+$('leave').addEventListener('click', () => {
+  cleanupAllCallMedia();
   if (isEmbedded) {
     window.parent.postMessage(
       { type: 'teamflow-call-action', action: 'leave', meetingId },

@@ -34,6 +34,7 @@ from uuid import uuid4
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from teamflow.config import get_settings
+from teamflow.storage.blob import VercelBlobStorage, get_vercel_blob_storage
 
 # 청크 하나의 상한. Opus 32kbps × 5초 ≈ 20KB 이므로 2MB 면 충분히 넉넉하다.
 # 상한이 없으면 디스크가 찰 때까지 아무나 밀어넣을 수 있다.
@@ -94,9 +95,23 @@ def _maybe_decrypt(raw: bytes) -> bytes:
 
 @dataclass(frozen=True, slots=True)
 class ChunkStore:
-    """청크 파일의 위치를 정하고 읽고 쓴다."""
+    """청크 파일의 위치를 정하고 읽고 쓴다.
+
+    기본값(`STORAGE_BACKEND=local`)은 로컬 디스크에 원자적으로 기록하고,
+    `STORAGE_BACKEND=vercel_blob` 또는 명시적 `blob` 주입 시 Vercel Blob Private
+    스토리지에 동일한 결정적 키로 저장·조회한다.
+    """
 
     root: Path
+    blob: VercelBlobStorage | None = None
+
+    def _active_blob(self) -> VercelBlobStorage | None:
+        return self.blob if self.blob is not None else get_vercel_blob_storage()
+
+    def chunk_blob_key(self, meeting_id: int, track_id: int, seq: int) -> str:
+        if seq < 0:
+            raise ValueError("seq 는 0 이상이어야 합니다")
+        return f"{self.storage_key(meeting_id, track_id)}/{int(seq):06d}.chunk"
 
     def track_dir(self, meeting_id: int, track_id: int) -> Path:
         # int 로 강제한다. 문자열이 들어오면 여기서 터지는 게 맞다.
@@ -147,25 +162,49 @@ class ChunkStore:
         if len(data) > MAX_CHUNK_BYTES:
             raise ValueError(f"청크가 너무 큽니다 ({len(data)} > {MAX_CHUNK_BYTES})")
 
+        encrypted = _maybe_encrypt(data)
         path = self.chunk_path(meeting_id, track_id, seq)
+        blob = self._active_blob()
+        if blob is not None:
+            blob.put_bytes(
+                self.chunk_blob_key(meeting_id, track_id, seq),
+                encrypted,
+                content_type="application/octet-stream",
+            )
+            return path
+
         path.parent.mkdir(parents=True, exist_ok=True)
 
         # 같은 프로세스의 동시 재시도도 서로 다른 임시 파일을 씁니다.
         tmp = path.with_suffix(f".part.{os.getpid()}.{uuid4().hex}")
         try:
-            tmp.write_bytes(_maybe_encrypt(data))
+            tmp.write_bytes(encrypted)
             _atomic_replace(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
         return path
 
     def stored_seqs(self, meeting_id: int, track_id: int) -> list[int]:
-        """디스크에 실제로 있는 seq 목록.
+        """실제 저장소(디스크 또는 Vercel Blob)에 있는 seq 목록.
 
-        DB 가 아니라 **파일시스템**을 본다. DB 커밋과 파일 쓰기 사이에서
+        DB 가 아니라 **실물 저장소**를 본다. DB 커밋과 파일 쓰기 사이에서
         죽으면 둘이 어긋나는데, 이때 없는 파일을 "가지고 있다"고 답하면
         클라이언트가 다시 올릴 기회를 잃는다. 재개 판단은 실물 기준이어야 한다.
         """
+        blob = self._active_blob()
+        if blob is not None:
+            prefix = f"{self.storage_key(meeting_id, track_id)}/"
+            seqs: list[int] = []
+            for item in blob.list_blobs(prefix):
+                name = item.pathname.rsplit("/", 1)[-1]
+                if not name.endswith(".chunk"):
+                    continue
+                try:
+                    seqs.append(int(name[: -len(".chunk")]))
+                except ValueError:
+                    continue
+            return sorted(seqs)
+
         directory = self.track_dir(meeting_id, track_id)
         if not directory.is_dir():
             return []
@@ -178,10 +217,22 @@ class ChunkStore:
         return sorted(seqs)
 
     def read(self, meeting_id: int, track_id: int, seq: int) -> bytes:
+        blob = self._active_blob()
+        if blob is not None:
+            raw = blob.get_bytes(self.chunk_blob_key(meeting_id, track_id, seq))
+            return _maybe_decrypt(raw)
         raw = self.chunk_path(meeting_id, track_id, seq).read_bytes()
         return _maybe_decrypt(raw)
 
     def total_bytes(self, meeting_id: int, track_id: int) -> int:
+        blob = self._active_blob()
+        if blob is not None:
+            prefix = f"{self.storage_key(meeting_id, track_id)}/"
+            return sum(
+                item.size
+                for item in blob.list_blobs(prefix)
+                if item.pathname.endswith(".chunk")
+            )
         directory = self.track_dir(meeting_id, track_id)
         if not directory.is_dir():
             return 0

@@ -10,8 +10,10 @@ import {
   CALL_AUDIO_CONSTRAINTS,
   callWarnings,
   captureProblems,
+  classifyRemoteVideoKind,
   describeCall,
   describeMic,
+  isPolitePeer,
   micToggleLabel,
   micTogglePressed,
   micOpen,
@@ -20,6 +22,7 @@ import {
   needsRecvOnlyAudio,
   planPeers,
   shouldInitiate,
+  type PeerMediaMeta,
   type PeerState,
   type PeerView,
   type Roster,
@@ -53,6 +56,41 @@ describe('shouldInitiate — glare 를 막는다', () => {
   it('작은 user_id 가 건다 — 양쪽이 같은 답을 봐야 한다', () => {
     strictEqual(shouldInitiate(1, 9), true);
     strictEqual(shouldInitiate(9, 1), false);
+  });
+
+  it('재협상 glare 시 정확히 한 쪽만 양보(polite)한다', () => {
+    strictEqual(isPolitePeer(1, 9), false);
+    strictEqual(isPolitePeer(9, 1), true);
+    strictEqual(isPolitePeer(3, 5) !== isPolitePeer(5, 3), true);
+  });
+});
+
+describe('classifyRemoteVideoKind — 원격 카메라·화면 공유 구분', () => {
+  it('트랙 ID 가 명시되면 정확히 일치하는 종류를 고른다', () => {
+    const meta: PeerMediaMeta = {
+      cam: true,
+      screen: true,
+      hand: false,
+      camTrackId: 'cam-1',
+      screenTrackId: 'scr-1',
+    };
+    strictEqual(classifyRemoteVideoKind('cam-1', meta, 2), 'camera');
+    strictEqual(classifyRemoteVideoKind('scr-1', meta, 2), 'screen');
+  });
+
+  it('화면 공유만 켠 상태면 트랙 ID가 달라도 screen 으로 분류한다', () => {
+    const meta: PeerMediaMeta = {
+      cam: false,
+      screen: true,
+      hand: false,
+      camTrackId: null,
+      screenTrackId: null,
+    };
+    strictEqual(classifyRemoteVideoKind('remote-xyz', meta, 1), 'screen');
+  });
+
+  it('메타데이터가 아직 도착 전이면 camera 기본값으로 즉시 렌더한다', () => {
+    strictEqual(classifyRemoteVideoKind('remote-xyz', undefined, 1), 'camera');
   });
 });
 

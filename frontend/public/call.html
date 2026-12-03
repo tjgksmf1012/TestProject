@@ -125,6 +125,7 @@
      여태 먹은 것처럼 보인 이유는 이 화면에 `.inner` 자체가 없어서
      `flex: 1` 이 아무 데도 안 걸렸기 때문입니다 — 고장 둘이 서로를
      가리고 있었습니다. */
+  .actionbar .inner { flex-wrap: wrap; }
   .actionbar .inner > button { flex: 0 0 auto; }
   #leave { min-height: 0; padding: var(--sp-2) var(--sp-4); border-color: transparent;
            background: transparent; color: var(--text-subtle); font-weight: 500; }
@@ -140,6 +141,21 @@
      지우면 실패가 조용히 회색으로 돌아갑니다 — 결함 61·98 에서 이미
      `.rolestatus.bad` 로 겪은 그 자리입니다. */
   #status.bad { color: var(--bad); }
+
+  /* 원격·로컬 화상·화면 공유 타일(단독 /call.html 및 임베드 공용) */
+  .media-stage { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+                 gap: var(--sp-3); margin-top: var(--sp-3); }
+  .media-card { position: relative; border-radius: var(--r-card); overflow: hidden;
+                background: var(--surface); border: 1px solid var(--line);
+                aspect-ratio: 16 / 9; }
+  .media-card--screen { grid-column: 1 / -1; aspect-ratio: 16 / 9; max-height: 56vh; }
+  .media-card video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .media-card--screen video { object-fit: contain; }
+  .media-card--mirror video { transform: scaleX(-1); }
+  .media-card__tag { position: absolute; left: var(--sp-2); bottom: var(--sp-2);
+                     padding: var(--sp-1) var(--sp-2); border-radius: var(--r-badge); font-size: var(--fs-label);
+                     background: color-mix(in srgb, var(--surface) 88%, transparent);
+                     color: var(--text); border: 1px solid var(--line); }
 </style>
 </head>
 <body class="has-actionbar sparail-page">
@@ -186,6 +202,7 @@
 
   <section class="panel">
     <h2>참가자</h2>
+    <div id="video-stage" class="media-stage" hidden aria-label="실시간 화상 및 화면 공유"></div>
     <ul id="peers" class="peers"></ul>
     <ul id="warnings" class="warnings"></ul>
   </section>
@@ -221,6 +238,8 @@
              눌림」으로 시작하면, `paintMic` 이 돌기 전까지 낭독기는 켜져
              있다고 읽습니다. 열리면 `paintMic` 이 드러냅니다. -->
       <button id="mic-toggle" type="button" aria-pressed="false" hidden>마이크 켜기</button>
+      <button id="cam-toggle" type="button" aria-pressed="false">카메라 켜기</button>
+      <button id="screen-toggle" type="button" aria-pressed="false">화면 공유</button>
       <button id="record" class="primary">녹음 화면으로</button>
       <button id="leave" type="button">통화 나가기</button>
     </div>

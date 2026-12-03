@@ -54,6 +54,37 @@ export function shouldInitiate(me: number, other: number): boolean {
   return me < other;
 }
 
+/**
+ * 재협상(카메라·화면 공유 토글) 도중 양쪽이 동시에 offer 를 보냈을 때(glare)
+ * 양보하는 쪽(polite peer). 초기 offer 를 거는 쪽(`shouldInitiate`)과 반대로
+ * 정해 일관성을 지킨다.
+ */
+export function isPolitePeer(me: number, other: number): boolean {
+  return !shouldInitiate(me, other);
+}
+
+/** 피어 간 제어 채널(`tf-ctrl`)로 주고받는 구조화 미디어 메타데이터. */
+export interface PeerMediaMeta {
+  cam: boolean;
+  screen: boolean;
+  hand: boolean;
+  camTrackId: string | null;
+  screenTrackId: string | null;
+}
+
+/** 수신한 원격 비디오 트랙이 카메라인지 화면 공유인지 판별한다. */
+export function classifyRemoteVideoKind(
+  trackId: string,
+  meta: PeerMediaMeta | undefined,
+  knownVideoTrackCount: number,
+): 'camera' | 'screen' {
+  if (meta?.screenTrackId && meta.screenTrackId === trackId) return 'screen';
+  if (meta?.camTrackId && meta.camTrackId === trackId) return 'camera';
+  if (meta?.screen && !meta.cam) return 'screen';
+  if (knownVideoTrackCount > 1 && meta?.screen) return 'screen';
+  return 'camera';
+}
+
 export type PeerAction =
   | { type: 'open'; user_id: number; name: string; initiate: boolean }
   | { type: 'close'; user_id: number };

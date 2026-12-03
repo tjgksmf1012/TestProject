@@ -228,6 +228,7 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
           ? [
               { label: '기여도', to: appRailHref('contributions', pid), active: pathname.includes('/contributions') },
               { label: '보고서', to: appSecondaryHref('reports', pid), active: pathname.includes('/reports') },
+              { label: '활동', to: appSecondaryHref('activity', pid), active: pathname.includes('/activity') },
               { label: '설정', to: appRailHref('project', pid), active: pathname.includes('/settings') },
               {
                 label: unreadCount > 0 ? `알림 (${badgeText(unreadCount)})` : '알림',

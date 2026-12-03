@@ -7559,8 +7559,18 @@ body {
     gap: 6px;
     flex-shrink: 0;
   }
-  .tf-toolbar .tf-search-pill,
   .tf-toolbar .tf-theme-pill {
+    display: none;
+  }
+  .tf-toolbar .tf-search-pill {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0 8px;
+    gap: 0;
+    justify-content: center;
+  }
+  .tf-toolbar .tf-search-pill__label,
+  .tf-toolbar .tf-search-pill kbd {
     display: none;
   }
   .tf-toolbar .tf-icon-pill > span:not(.tf-bell-badge):not(.visually-hidden),

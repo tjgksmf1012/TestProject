@@ -28,6 +28,9 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
+from uuid import uuid4
+
+from teamflow.storage.pubsub import PubSubBus
 
 logger = logging.getLogger(__name__)
 
@@ -40,11 +43,30 @@ class ChatHub:
     """채널별 구독자.
 
     한 프로세스 안에서 여러 코루틴이 동시에 건드리므로 락을 씁니다.
+    멀티 인스턴스 배포에서 `attach_bus(bus)` 를 호출하면 Redis Pub/Sub 으로
+    다른 인스턴스의 소켓에도 동일 채널 이벤트를 즉시 중계합니다.
     """
 
     def __init__(self) -> None:
         self._subs: dict[int, dict[str, Send]] = {}
         self._lock = asyncio.Lock()
+        self._instance_id = uuid4().hex
+        self._bus: PubSubBus | None = None
+
+    async def attach_bus(self, bus: PubSubBus) -> None:
+        self._bus = bus
+        await bus.subscribe("teamflow:chat:*", self._on_bus_message)
+
+    async def detach_bus(self) -> None:
+        self._bus = None
+
+    async def _on_bus_message(self, _channel: str, message: dict[str, Any]) -> None:
+        if message.get("origin") == self._instance_id:
+            return
+        channel_id = message.get("channel_id")
+        body = message.get("body")
+        if isinstance(channel_id, int) and isinstance(body, dict):
+            await self._deliver_local(channel_id, body)
 
     async def join(self, channel_id: int, connection_id: str, send: Send) -> None:
         """구독한다.
@@ -70,13 +92,7 @@ class ChatHub:
     def watcher_count(self, channel_id: int) -> int:
         return len(self._subs.get(channel_id, {}))
 
-    async def publish(self, channel_id: int, body: dict[str, Any]) -> None:
-        """이 채널을 보고 있는 **전원**에게 보낸다.
-
-        ⚠️ 보낸 사람에게도 보냅니다. 빼면 화면 둘을 띄운 사람의 한쪽만
-        갱신되고, 무엇보다 "내가 쓴 것이 서버에 닿았다" 는 확인이
-        사라집니다 — 화면이 자기가 그린 것을 서버가 받은 증거로 삼게 됩니다.
-        """
+    async def _deliver_local(self, channel_id: int, body: dict[str, Any]) -> None:
         async with self._lock:
             targets = list(self._subs.get(channel_id, {}).items())
 
@@ -104,6 +120,20 @@ class ChatHub:
                         room.pop(cid, None)
                     if not room:
                         self._subs.pop(channel_id, None)
+
+    async def publish(self, channel_id: int, body: dict[str, Any]) -> None:
+        """이 채널을 보고 있는 **전원**에게 보낸다.
+
+        ⚠️ 보낸 사람에게도 보냅니다. 빼면 화면 둘을 띄운 사람의 한쪽만
+        갱신되고, 무엇보다 "내가 쓴 것이 서버에 닿았다" 는 확인이
+        사라집니다 — 화면이 자기가 그린 것을 서버가 받은 증거로 삼게 됩니다.
+        """
+        await self._deliver_local(channel_id, body)
+        if self._bus is not None:
+            await self._bus.publish(
+                f"teamflow:chat:{channel_id}",
+                {"origin": self._instance_id, "channel_id": channel_id, "body": body},
+            )
 
 
 #: 앱 하나가 쓰는 보관소. 프로세스 메모리라는 한계는 모듈 주석에.

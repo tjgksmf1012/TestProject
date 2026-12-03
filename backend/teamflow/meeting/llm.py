@@ -288,6 +288,91 @@ class TransformersLLMClient:
         return MeetingAnalysis.model_validate_json(response_text)
 
 
+class OpenAICompatibleLLMClient:
+    """OpenAI 호환 클라우드 API / Vercel AI Gateway LLM 클라이언트.
+
+    `LLM_BACKEND=openai` 또는 `LLM_BACKEND=vercel_gateway` 에서 사용한다.
+    Bearer 토큰 헤더(`LLM_API_KEY` 또는 `AI_GATEWAY_API_KEY`)와
+    `response_format: json_schema` 구조화 출력을 지원하며, 공급자가 마크다운
+    코드펜스로 감싸 응답해도 안전하게 JSON 을 추출한다.
+    """
+
+    def __init__(
+        self,
+        base_url: str = "https://ai-gateway.vercel.sh/v1",
+        model: str = "openai/gpt-4o-mini",
+        *,
+        api_key: str,
+        timeout: float = 120.0,
+        max_tokens: int = 4096,
+        transport: object | None = None,
+    ) -> None:
+        cleaned_key = api_key.strip()
+        if not cleaned_key:
+            raise ValueError(
+                "클라우드 LLM(openai/vercel_gateway) 을 사용하려면 "
+                "LLM_API_KEY 또는 AI_GATEWAY_API_KEY 환경변수가 필요합니다"
+            )
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.api_key = cleaned_key
+        self.timeout = timeout
+        self.max_tokens = max_tokens
+        self._transport = transport
+
+    def analyze_meeting(
+        self,
+        transcript: str,
+        *,
+        prior_decisions: list[str] | None = None,
+        open_tasks: list[str] | None = None,
+    ) -> MeetingAnalysis:
+        import httpx
+
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": build_user_prompt(
+                        transcript, prior_decisions=prior_decisions, open_tasks=open_tasks
+                    ),
+                },
+            ],
+            "temperature": 0.1,
+            "max_tokens": self.max_tokens,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "meeting_analysis",
+                    "schema": json_schema(),
+                    "strict": True,
+                },
+            },
+        }
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        client_kwargs: dict[str, object] = {"timeout": self.timeout}
+        if self._transport is not None:
+            client_kwargs["transport"] = self._transport
+        with httpx.Client(**client_kwargs) as client:
+            response = client.post(
+                f"{self.base_url}/chat/completions",
+                json=payload,
+                headers=headers,
+            )
+        response.raise_for_status()
+        content = str(response.json()["choices"][0]["message"]["content"]).strip()
+        if "```json" in content:
+            content = content.split("```json", 1)[-1].split("```", 1)[0].strip()
+        elif "```" in content:
+            content = content.split("```", 1)[-1].split("```", 1)[0].strip()
+        return MeetingAnalysis.model_validate_json(content)
+
+
 def export_schema(path: str) -> None:
     """JSON Schema를 파일로 내보낸다.
 

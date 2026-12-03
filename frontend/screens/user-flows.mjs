@@ -91,8 +91,12 @@ async function assertDialogReadable(page, dialog, label) {
 
 export async function exerciseUserFlows(browser, base) {
   const contexts = [];
-  const context = async () => {
-    const ctx = await browser.newContext({ permissions: ['microphone'], viewport: { width: 1440, height: 900 } });
+  const context = async (extra = {}) => {
+    const ctx = await browser.newContext({
+      permissions: ['microphone', 'camera'],
+      viewport: { width: 1440, height: 900 },
+      ...extra,
+    });
     contexts.push(ctx);
     await ctx.addInitScript(() => {
       window.__testStreams = [];
@@ -160,6 +164,24 @@ export async function exerciseUserFlows(browser, base) {
     await peer.goto(`${base}/call.html?meeting=${meetingId}`);
     await call.getByText('1명과 통화 중입니다.', { exact: true }).waitFor({ timeout: 20000 });
     await peer.getByText('1명과 통화 중입니다.', { exact: true }).waitFor({ timeout: 20000 });
+
+    // WebRTC 2인 화상(카메라) 트랙 실제 전송 + 제어 채널(손들기) 동기화 검증
+    await page.getByRole('button', { name: '카메라 켜기', exact: true }).click();
+    await page.locator('.tf-stage-tile video').first().waitFor({ timeout: 10000 });
+    await page.getByRole('button', { name: '손들기', exact: true }).click();
+    await peer.waitForFunction(
+      () => {
+        const video = document.querySelector('#video-stage video');
+        const stream = video && video.srcObject;
+        const tracks = stream && typeof stream.getVideoTracks === 'function' ? stream.getVideoTracks() : [];
+        return tracks.some((t) => t.readyState === 'live');
+      },
+      { timeout: 15000 },
+    );
+    await peer.locator('#peers .badge', { hasText: '손 듦' }).first().waitFor({ timeout: 10000 });
+    await page.getByRole('button', { name: '카메라 끄기', exact: true }).click();
+    await page.getByRole('button', { name: '손내리기', exact: true }).click();
+    await peer.close();
 
     await page.getByRole('tab', { name: '녹음 시작·종료', exact: true }).click();
     await record.locator('#permission').click();
@@ -415,9 +437,36 @@ export async function exerciseUserFlows(browser, base) {
       await page.keyboard.type('jk');
       assert.match(await titleInput.inputValue(), /jk$/);
     }
+
+    // 모바일(390×844, 터치) 상단 검색 버튼 복구 · 팀 서브바(활동) · 넘침 0건 검증
+    const mobileCtx = await context({ viewport: { width: 390, height: 844 }, hasTouch: true });
+    await login(mobileCtx, 'minsu@example.com');
+    const mobile = await mobileCtx.newPage();
+    mobile.on('pageerror', (error) => errors.push(error.message));
+    await mobile.goto(`${base}/app/`);
+    const mobileSearchBtn = mobile.locator('.tf-toolbar .tf-search-pill');
+    await mobileSearchBtn.waitFor({ state: 'visible', timeout: 10000 });
+    const searchBox = await mobileSearchBtn.boundingBox();
+    assert(searchBox && searchBox.width >= 34 && searchBox.height >= 34, '모바일 검색 버튼 크기 확인');
+    const homeOverflow = await mobile.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
+    assert(homeOverflow <= 1, `모바일 홈 가로 넘침: ${homeOverflow}px`);
+    await mobileSearchBtn.click();
+    const mobilePalette = mobile.getByRole('dialog', { name: '빠른 명령 및 통합 검색' });
+    await mobilePalette.waitFor({ state: 'visible', timeout: 10000 });
+    await mobile.keyboard.press('Escape');
+    await mobilePalette.waitFor({ state: 'hidden' });
+    await mobile.goto(`${base}/app/project/1/contributions`);
+    const activitySubtab = mobile.locator('.tf-subnav a', { hasText: '활동' });
+    await activitySubtab.waitFor({ state: 'visible', timeout: 10000 });
+    await activitySubtab.click();
+    await mobile.waitForURL(/\/app\/project\/1\/activity/, { timeout: 10000 });
+    await mobile.close();
+
     assert.deepEqual(errors, []);
 
-    console.log('✅ 가입 격리·선택 동의·개별 동의·2인 통화·녹음/최소화·필터·마이크 해제·초점·Ctrl+K·테마·권한/연결/데모/?next=·SPA 채팅(WS/첨부/반응/음성)·캘린더·이메일초대·검토 입력 통과');
+    console.log('✅ 가입 격리·선택 동의·개별 동의·2인 통화(화상/손들기 P2P)·녹음/최소화·필터·마이크 해제·초점·Ctrl+K·테마·모바일 검색/서브바·권한/연결/데모/?next=·SPA 채팅(WS/첨부/반응/음성)·캘린더·이메일초대·검토 입력 통과');
   } finally {
     for (const ctx of contexts) await ctx.close();
   }
