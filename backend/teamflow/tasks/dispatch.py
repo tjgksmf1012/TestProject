@@ -35,6 +35,19 @@ def enqueue_meeting_processing(meeting_id: int) -> str | None:
     if get_settings().local_processing:
         # queued는 이미 커밋됐습니다. 별도 프로세스가 읽으므로 API 재시작에도 남습니다.
         return f"local-{meeting_id}"
+    if os.environ.get("VERCEL") == "1" and not (
+        "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST")
+    ):
+        # Vercel 서버리스/Fluid Compute 에는 상시 Celery 워커가 없으므로
+        # 같은 요청 수명(maxDuration 300s) 안에서 안전하게 직접 처리한다.
+        try:
+            from teamflow.tasks.meeting_tasks import process_meeting_sync
+
+            process_meeting_sync(meeting_id)
+            return f"vercel-inline-{meeting_id}"
+        except Exception:
+            logger.exception("회의 %s Vercel 인라인 처리 실패", meeting_id)
+            return None
     try:
         from teamflow.tasks.meeting_tasks import process_meeting_task
 

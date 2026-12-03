@@ -699,6 +699,17 @@ def auth_providers(settings: AppSettings) -> dict[str, bool]:
     return {"google": bool(settings.google_client_id and settings.google_client_secret)}
 
 
+def _google_redirect_uri(request: Request, settings: Settings) -> str:
+    """Vercel/Cloudflare HTTPS 프록시 뒤에서도 정확한 https 콜백 URI 를 산출한다."""
+    if settings.google_redirect_uri:
+        return settings.google_redirect_uri
+    uri = str(request.url_for("google_oauth_callback"))
+    forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    if forwarded_proto == "https" and uri.startswith("http://"):
+        uri = "https://" + uri[len("http://") :]
+    return uri
+
+
 @app.get("/api/auth/google/login")
 def google_oauth_login(request: Request, settings: AppSettings) -> Response:
     """검증할 state를 브라우저에 남기고 공식 인증 페이지로 이동합니다."""
@@ -712,8 +723,7 @@ def google_oauth_login(request: Request, settings: AppSettings) -> Response:
     state = secrets.token_urlsafe(32)
     params = {
         "client_id": settings.google_client_id,
-        "redirect_uri": settings.google_redirect_uri
-        or str(request.url_for("google_oauth_callback")),
+        "redirect_uri": _google_redirect_uri(request, settings),
         "response_type": "code",
         "scope": "openid email profile",
         "prompt": "select_account",
@@ -764,7 +774,7 @@ def google_oauth_callback(
         return failed("cancelled")
     if not settings.google_client_id or not settings.google_client_secret:
         return failed("no_credentials")
-    redirect_uri = settings.google_redirect_uri or str(request.url_for("google_oauth_callback"))
+    redirect_uri = _google_redirect_uri(request, settings)
     try:
         token_req = urllib.request.Request(
             "https://oauth2.googleapis.com/token",

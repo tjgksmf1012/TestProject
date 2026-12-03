@@ -329,16 +329,15 @@ class OpenAICompatibleLLMClient:
     ) -> MeetingAnalysis:
         import httpx
 
+        schema = json_schema()
+        user_content = build_user_prompt(
+            transcript, prior_decisions=prior_decisions, open_tasks=open_tasks
+        )
         payload = {
             "model": self.model,
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": build_user_prompt(
-                        transcript, prior_decisions=prior_decisions, open_tasks=open_tasks
-                    ),
-                },
+                {"role": "user", "content": user_content},
             ],
             "temperature": 0.1,
             "max_tokens": self.max_tokens,
@@ -346,7 +345,7 @@ class OpenAICompatibleLLMClient:
                 "type": "json_schema",
                 "json_schema": {
                     "name": "meeting_analysis",
-                    "schema": json_schema(),
+                    "schema": schema,
                     "strict": True,
                 },
             },
@@ -364,6 +363,31 @@ class OpenAICompatibleLLMClient:
                 json=payload,
                 headers=headers,
             )
+            if response.status_code == 400:
+                # Groq llama-3.3-70b-versatile 등 strict json_schema 미지원 모델 폴백
+                schema_str = json.dumps(schema, ensure_ascii=False)
+                fallback_payload = {
+                    "model": self.model,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": (
+                                f"{SYSTEM_PROMPT}\n\n"
+                                "반드시 아래 JSON Schema 에 맞는 유효한 JSON 객체만 출력하세요:\n"
+                                f"{schema_str}"
+                            ),
+                        },
+                        {"role": "user", "content": user_content},
+                    ],
+                    "temperature": 0.1,
+                    "max_tokens": self.max_tokens,
+                    "response_format": {"type": "json_object"},
+                }
+                response = client.post(
+                    f"{self.base_url}/chat/completions",
+                    json=fallback_payload,
+                    headers=headers,
+                )
         response.raise_for_status()
         content = str(response.json()["choices"][0]["message"]["content"]).strip()
         if "```json" in content:

@@ -434,3 +434,36 @@ def test_openai_compatible_llm_client_vercel_gateway_and_markdown_fallback():
     assert analysis.summary.startswith("배포 아키텍처")
     assert len(analysis.decisions) == 1
     assert captured[0]["response_format"]["type"] == "json_schema"
+
+
+def test_openai_compatible_llm_client_falls_back_to_json_object_for_groq():
+    modes: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        fmt = body["response_format"]["type"]
+        modes.append(fmt)
+        if fmt == "json_schema":
+            return httpx.Response(400, json={"error": {"message": "json_schema unsupported"}})
+        content = json.dumps(
+            {
+                "summary": "Groq llama-3.3 폴백 응답입니다.",
+                "decisions": [],
+                "tasks": [],
+                "unresolved_issues": [],
+                "next_agenda": [],
+            },
+            ensure_ascii=False,
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    client = OpenAICompatibleLLMClient(
+        base_url="https://api.groq.com/openai/v1",
+        model="llama-3.3-70b-versatile",
+        api_key="groq-llm-key",
+        transport=httpx.MockTransport(handler),
+    )
+    analysis = client.analyze_meeting("[1] 김민수: 내일까지 정리합시다.")
+    assert modes == ["json_schema", "json_object"]
+    assert "Groq" in analysis.summary
+
