@@ -102,35 +102,46 @@ def test_parse_ice_servers_static_turn_and_coturn_hmac():
 
 
 def _make_fake_blob_storage() -> tuple[VercelBlobStorage, dict[str, bytes], list[httpx.Request]]:
-    """인메모리 Vercel Blob 서버를 httpx.MockTransport 로 시뮬레이션한다."""
+    """인메모리 Vercel Blob v2 서버를 httpx.MockTransport 로 시뮬레이션한다."""
     store: dict[str, bytes] = {}
     requests_seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests_seen.append(request)
-        if request.headers.get("authorization") != "Bearer blob-test-token":
+        if request.headers.get("authorization") != "Bearer vercel_blob_rw_fakestore_secret":
             return httpx.Response(401, text="unauthorized")
 
-        path = request.url.path.lstrip("/")
-        if request.method == "PUT":
+        if request.method == "PUT" and request.url.host == "vercel.com":
+            assert request.url.path in ("/api/blob/", "/api/blob")
+            pathname = request.url.params.get("pathname", "")
+            assert pathname
             assert request.headers.get("x-vercel-blob-access") == "private"
-            assert request.headers.get("x-api-version") == "12"
+            assert request.headers.get("x-vercel-blob-store-id") == "fakestore"
+            assert request.headers.get("x-api-version") == "13"
             assert request.headers.get("x-add-random-suffix") == "0"
             assert request.headers.get("x-allow-overwrite") == "1"
-            store[path] = bytes(request.content)
-            blob_url = f"https://fake.private.blob.vercel-storage.com/{path}"
+            store[pathname] = bytes(request.content)
+            blob_url = f"https://fakestore.private.blob.vercel-storage.com/{pathname}"
             return httpx.Response(
                 200,
-                json={"pathname": path, "url": blob_url, "downloadUrl": blob_url},
+                json={
+                    "pathname": pathname,
+                    "url": blob_url,
+                    "downloadUrl": f"{blob_url}?download=1",
+                },
             )
 
-        if request.method == "GET" and request.url.host == "blob.vercel-storage.com":
+        if (
+            request.method == "GET"
+            and request.url.host == "vercel.com"
+            and request.url.path == "/api/blob"
+        ):
             prefix = request.url.params.get("prefix", "")
             blobs = [
                 {
                     "pathname": k,
-                    "url": f"https://fake.private.blob.vercel-storage.com/{k}",
-                    "downloadUrl": f"https://fake.private.blob.vercel-storage.com/{k}",
+                    "url": f"https://fakestore.private.blob.vercel-storage.com/{k}",
+                    "downloadUrl": f"https://fakestore.private.blob.vercel-storage.com/{k}?download=1",
                     "size": len(v),
                 }
                 for k, v in sorted(store.items())
@@ -138,22 +149,26 @@ def _make_fake_blob_storage() -> tuple[VercelBlobStorage, dict[str, bytes], list
             ]
             return httpx.Response(200, json={"blobs": blobs, "hasMore": False})
 
-        if request.method == "GET" and request.url.host == "fake.private.blob.vercel-storage.com":
+        if (
+            request.method == "GET"
+            and request.url.host == "fakestore.private.blob.vercel-storage.com"
+        ):
+            path = request.url.path.lstrip("/")
             if path not in store:
                 return httpx.Response(404, text="not found")
             return httpx.Response(200, content=store[path])
 
-        if request.method == "POST" and path == "delete":
+        if request.method == "POST" and request.url.path == "/api/blob/delete":
             body = json.loads(request.content.decode("utf-8"))
             for url in body.get("urls", []):
-                key = str(url).split("fake.private.blob.vercel-storage.com/", 1)[-1]
+                key = str(url).split("fakestore.private.blob.vercel-storage.com/", 1)[-1]
                 store.pop(key, None)
             return httpx.Response(200, json={"ok": True})
 
         return httpx.Response(404, text="unknown")
 
     storage = VercelBlobStorage(
-        token="blob-test-token",
+        token="vercel_blob_rw_fakestore_secret",
         transport=httpx.MockTransport(handler),
     )
     return storage, store, requests_seen

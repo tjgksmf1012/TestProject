@@ -89,7 +89,7 @@ class Settings(BaseSettings):
     # storage_backend: local | vercel_blob
     storage_backend: str = "local"
     blob_read_write_token: str | None = Field(default=None, repr=False)
-    blob_api_base_url: str = "https://blob.vercel-storage.com"
+    blob_api_base_url: str = "https://vercel.com/api/blob"
 
     # ── 오디오 저장 ───────────────────────────────────────
     # 개인정보보호법상 생체인식정보는 다른 개인정보와 분리 보관해야 한다.

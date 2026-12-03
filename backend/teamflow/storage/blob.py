@@ -19,7 +19,16 @@ import httpx
 
 from teamflow.config import Settings, get_settings
 
-BLOB_API_VERSION = "12"
+BLOB_API_VERSION = "13"
+DEFAULT_BLOB_API_URL = "https://vercel.com/api/blob"
+_LEGACY_BLOB_API_URL = "https://blob.vercel-storage.com"
+
+
+def _extract_store_id(token: str) -> str:
+    """`vercel_blob_rw_<storeId>_<secret>` 형식 토큰에서 storeId 를 추출한다."""
+    parts = token.split("_")
+    raw = parts[3] if len(parts) > 3 else ""
+    return raw[6:] if raw.startswith("store_") else raw
 
 
 class BlobStorageError(RuntimeError):
@@ -52,7 +61,7 @@ class VercelBlobStorage:
         self,
         *,
         token: str,
-        base_url: str = "https://blob.vercel-storage.com",
+        base_url: str = DEFAULT_BLOB_API_URL,
         timeout: float = 30.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
@@ -62,7 +71,11 @@ class VercelBlobStorage:
                 "STORAGE_BACKEND=vercel_blob 사용 시 BLOB_READ_WRITE_TOKEN 이 필요합니다"
             )
         self._token = cleaned
-        self._base_url = base_url.rstrip("/")
+        self._store_id = _extract_store_id(cleaned)
+        trimmed_url = base_url.rstrip("/")
+        if trimmed_url == _LEGACY_BLOB_API_URL:
+            trimmed_url = DEFAULT_BLOB_API_URL
+        self._base_url = trimmed_url
         self._timeout = timeout
         self._transport = transport
         self._shared_client = httpx.Client(timeout=self._timeout, transport=self._transport)
@@ -72,6 +85,8 @@ class VercelBlobStorage:
             "Authorization": f"Bearer {self._token}",
             "x-api-version": BLOB_API_VERSION,
         }
+        if self._store_id:
+            headers["x-vercel-blob-store-id"] = self._store_id
         if extra:
             headers.update(extra)
         return headers
@@ -85,8 +100,7 @@ class VercelBlobStorage:
         access: str = "private",
     ) -> BlobObject:
         safe_key = validate_relative_blob_key(pathname)
-        quoted = quote(safe_key, safe="/")
-        url = f"{self._base_url}/{quoted}"
+        url = f"{self._base_url}/"
         headers = self._headers(
             {
                 "x-add-random-suffix": "0",
@@ -97,7 +111,12 @@ class VercelBlobStorage:
             }
         )
         try:
-            response = self._shared_client.put(url, content=data, headers=headers)
+            response = self._shared_client.put(
+                url,
+                params={"pathname": safe_key},
+                content=data,
+                headers=headers,
+            )
         except httpx.HTTPError as exc:
             raise BlobStorageError(f"Vercel Blob 업로드 실패: {exc}") from exc
         if response.status_code >= 400:
@@ -150,13 +169,17 @@ class VercelBlobStorage:
 
     def get_bytes(self, pathname: str) -> bytes:
         safe_key = validate_relative_blob_key(pathname)
-        matches = [b for b in self.list_blobs(safe_key) if b.pathname == safe_key]
-        if not matches:
-            raise FileNotFoundError(safe_key)
-        target = matches[0]
+        if self._store_id:
+            quoted = quote(safe_key, safe="/")
+            target_url = f"https://{self._store_id}.private.blob.vercel-storage.com/{quoted}"
+        else:
+            matches = [b for b in self.list_blobs(safe_key) if b.pathname == safe_key]
+            if not matches:
+                raise FileNotFoundError(safe_key)
+            target_url = matches[0].url
         try:
             response = self._shared_client.get(
-                target.download_url,
+                target_url,
                 headers={"Authorization": f"Bearer {self._token}"},
                 follow_redirects=True,
             )
