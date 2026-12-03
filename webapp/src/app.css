@@ -3810,16 +3810,62 @@ a.chain__link:hover { border-color: var(--c-evidence); }
   border-radius: var(--r-lg);
   border: 1px solid var(--c-line);
   background: var(--c-surface);
-  padding: 8px 12px;
+  padding: 10px 14px;
 }
 .tf-trend-disc > summary {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
+  gap: 8px;
   cursor: pointer;
   font-size: var(--fs-12);
   font-weight: 600;
   color: var(--c-ink);
+}
+.tf-health-card--row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.tf-health-card--row .tf-health-card__title {
+  margin: 0;
+}
+.tf-quickstart-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 16px 18px;
+  margin-bottom: var(--sp-5);
+  border: 1px solid var(--c-evidence-line);
+  border-radius: var(--r-lg);
+  background: var(--c-sunken);
+}
+.tf-quickstart-card__lead {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.tf-quickstart-card__lead strong {
+  font-size: var(--fs-14);
+  color: var(--c-ink);
+}
+.tf-quickstart-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tf-mode-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tf-mode-inline .tf-mode-banner__badge {
+  margin-bottom: 0;
 }
 
 /* ==========================================================================
@@ -5060,7 +5106,11 @@ input[type="checkbox"] {
   max-height: calc(100dvh - 1.5rem);
 }
 .dc-call-shell--portal.dc-call-shell--compact {
-  width: min(920px, 94vw);
+  width: min(760px, 94vw);
+  height: auto;
+}
+.dc-call-shell--portal.dc-call-shell--prejoin {
+  width: min(480px, 94vw);
   height: auto;
 }
 .dc-call-shell--portal[hidden] {
@@ -5257,6 +5307,101 @@ input[type="checkbox"] {
   align-items: flex-start;
   padding: 6px 0;
 }
+.dc-consent-check--sub {
+  min-height: 32px;
+  padding-top: 2px;
+  border-top: 1px solid var(--c-line);
+}
+.dc-consent-box--compact {
+  margin-top: 0;
+  padding: 4px 12px;
+  border-radius: 10px;
+}
+.dc-prejoin-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.dc-prejoin-compact__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dc-prejoin-compact__meta .tf-mode-banner__badge {
+  margin-bottom: 0;
+}
+.dc-prejoin-compact__lobby {
+  margin-left: auto;
+  font-size: var(--fs-12);
+  color: var(--c-ink-muted);
+  text-decoration: none;
+}
+.dc-prejoin-compact__lobby:hover {
+  color: var(--c-ink);
+  text-decoration: underline;
+}
+.tf-roster-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tf-roster-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px 5px 6px;
+  border-radius: var(--r-full);
+  background: var(--c-sunken);
+  border: 1px solid var(--c-line);
+  font-size: var(--fs-12);
+  color: var(--c-ink);
+}
+.tf-roster-pill__name {
+  font-weight: 500;
+}
+.dc-avatar--xs {
+  width: 22px;
+  height: 22px;
+  font-size: var(--fs-11);
+}
+.tf-opt-details {
+  border-radius: 10px;
+  border: 1px solid var(--c-line);
+  background: var(--c-sunken);
+  padding: 8px 12px;
+}
+.tf-opt-details > summary {
+  cursor: pointer;
+  font-size: var(--fs-12);
+  color: var(--c-ink-muted);
+  font-weight: 500;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tf-opt-details > summary::-webkit-details-marker {
+  display: none;
+}
+.tf-opt-details > summary::before {
+  content: '▸';
+  font-size: var(--fs-11);
+  color: var(--c-ink-faint);
+}
+.tf-opt-details[open] > summary::before {
+  content: '▾';
+}
+.tf-opt-details__body {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--c-line);
+}
+.dc-prejoin-status {
+  margin: 0;
+  font-size: var(--fs-12);
+  color: var(--c-ink-muted);
+}
 .dc-consent-copy {
   display: grid;
   gap: 2px;
@@ -5341,7 +5486,9 @@ input[type="checkbox"] {
 
 @media (max-width: 54rem) {
   .dc-modal--portal,
-  .dc-call-shell--portal {
+  .dc-call-shell--portal,
+  .dc-call-shell--portal.dc-call-shell--compact,
+  .dc-call-shell--portal.dc-call-shell--prejoin {
     left: 0;
     top: 0;
     transform: none;

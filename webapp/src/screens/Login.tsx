@@ -167,7 +167,7 @@ export default function Login() {
             <span className="login__badge">TF</span>
             <h1 className="login__brand">TeamFlow</h1>
             <p className="login__subtitle">
-              말로 정한 일을 바로 팀 업무로 — 온라인은 화자 자동 기록, 대면 회의는 사람 1·2 자동 분류
+              회의에서 정한 일을 칸반과 기여 기록으로.
             </p>
           </div>
 
@@ -285,10 +285,9 @@ export default function Login() {
               </>
             )}
           </p>
-          <p className="t12 faint">비밀번호는 scrypt로 해싱해 저장합니다.</p>
           <div style={{ marginTop: '16px', paddingTop: '16px', borderTop: '1px solid var(--c-line)', textAlign: 'center' }}>
             <Link to="/demo" style={{ fontSize: 'var(--fs-12)', color: 'var(--c-evidence)', textDecoration: 'none', fontWeight: 500 }}>
-              음향 벡터 · 키워드 규칙 예시 체험관 둘러보기 →
+              기능 체험관 둘러보기 →
             </Link>
           </div>
         </form>

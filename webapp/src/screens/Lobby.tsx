@@ -699,16 +699,13 @@ export default function Lobby() {
             <h2 className="pane__title">녹음 동의</h2>
           </div>
           <div className="pane__body">
-            <div className="tf-mode-banner" style={{ marginBottom: 'var(--sp-4)' }}>
+            <div className="tf-mode-inline" style={{ marginBottom: 'var(--sp-3)' }}>
               <span className="tf-mode-banner__badge">{captureModeView.badge}</span>
-              <strong className="t13">{captureModeView.title}</strong>
-              <p className="t12 muted" style={{ margin: '4px 0 0' }}>
-                {captureModeView.speakerNote}
-              </p>
+              <span className="t12 muted">{captureModeView.title}</span>
             </div>
             <p className="t13" style={{ marginBottom: 'var(--sp-4)' }}>
               {isOfflineSingle
-                ? '현장 참석자 모두에게 녹음 사실을 알린 뒤 본인 동의를 눌러 대면 녹음을 시작하세요.'
+                ? '현장 참석자에게 녹음을 안내한 뒤 동의해 주세요.'
                 : (consent.data?.message ?? '')}
             </p>
             {EXTRA_CONSENTS.map((item, i) => (
@@ -793,12 +790,10 @@ export default function Lobby() {
               <Problem>동의를 남기지 못했습니다 — 잠시 뒤 다시 해 보세요.</Problem>
             )}
             <Disclosure summary="무엇에 동의하는 건가요">
-              <p>
-                녹음 동의는 이 회의의 음성을 기록·전사하는 것에 대한 동의입니다.
-                온라인 통화는 각자 기기 트랙으로 화자가 자동 확정되고, 오프라인
-                대면 회의는 개인 성문을 저장하지 않고 사람 1·사람 2…로만 분류합니다.
-                원본 음성 보관 여부는 따로 선택하며, 설정의 “내 녹음 데이터
-                지우기”로 언제든 삭제할 수 있습니다.
+              <p style={{ margin: '0 0 6px' }}>{captureModeView.speakerNote}</p>
+              <p style={{ margin: 0 }}>
+                녹음 동의는 이 회의의 음성을 기록·전사하는 동의이며, 원본 음성 보관 여부는
+                별도 선택입니다. 설정에서 언제든 삭제할 수 있습니다.
               </p>
             </Disclosure>
           </div>

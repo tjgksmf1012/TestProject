@@ -143,10 +143,29 @@ function StreamVideo({
   return <video ref={ref} autoPlay playsInline muted={muted} className={className} />;
 }
 
+const AUTO_CONSENT_KEY = 'teamflow.autoConsent.v1';
+
+function readAutoConsent(): boolean {
+  try {
+    return window.localStorage.getItem(AUTO_CONSENT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeAutoConsent(enabled: boolean): void {
+  try {
+    if (enabled) window.localStorage.setItem(AUTO_CONSENT_KEY, '1');
+    else window.localStorage.removeItem(AUTO_CONSENT_KEY);
+  } catch {
+    /* ignore storage quota failures */
+  }
+}
+
 function consentBadge(recording: boolean | null): { text: string; tone: string } {
-  if (recording === true) return { text: '녹음 동의', tone: 'dc-badge dc-badge--ok' };
-  if (recording === false) return { text: '거부됨', tone: 'dc-badge dc-badge--live' };
-  return { text: '미응답', tone: 'dc-badge' };
+  if (recording === true) return { text: '동의', tone: 'dc-badge dc-badge--ok' };
+  if (recording === false) return { text: '거부', tone: 'dc-badge dc-badge--live' };
+  return { text: '대기', tone: 'dc-badge' };
 }
 
 function MeetingRoom({
@@ -167,6 +186,9 @@ function MeetingRoom({
     state.initialMode ?? 'multitrack',
   );
   const [started, setStarted] = useState(false);
+  const [joining, setJoining] = useState(false);
+  const [autoConsent, setAutoConsent] = useState<boolean>(() => readAutoConsent());
+  const autoConsentedMeetingRef = useRef<number | null>(null);
   const [tab, setTab] = useState<'call' | 'record' | 'chat'>('call');
   const [problem, setProblem] = useState<string | null>(null);
   const [mediaNote, setMediaNote] = useState<string | null>(null);
@@ -448,6 +470,43 @@ function MeetingRoom({
   const title = meetingId === undefined ? '회의실 준비' : meetingLabel(chosen?.title, meetingId);
   const joinableMeetings = (meetings.data ?? []).filter((meeting) => meeting.status === 'pending');
   const canOpenStage = isOfflineSingle ? mine?.recording === true : Boolean(consent.data?.all_confirmed);
+  const canOneClickJoin =
+    !canOpenStage &&
+    mine !== undefined &&
+    mine.recording !== true &&
+    (isOfflineSingle || otherRoster.every((member) => member.recording === true));
+
+  const toggleAutoConsent = (enabled: boolean) => {
+    setAutoConsent(enabled);
+    writeAutoConsent(enabled);
+  };
+
+  useEffect(() => {
+    if (
+      !autoConsent ||
+      started ||
+      meetingId === undefined ||
+      mine === undefined ||
+      mine.recording !== null ||
+      mutations.consent.isPending ||
+      autoConsentedMeetingRef.current === meetingId
+    ) {
+      return;
+    }
+    autoConsentedMeetingRef.current = meetingId;
+    const shouldEnter = isOfflineSingle || otherRoster.every((member) => member.recording === true);
+    void (async () => {
+      try {
+        await mutations.consent.mutateAsync({ consent_type: 'recording', consented: true });
+        if (shouldEnter) {
+          if (isOfflineSingle) setTab('record');
+          setStarted(true);
+        }
+      } catch (error) {
+        setProblem(apiFailureText(error));
+      }
+    })();
+  }, [autoConsent, started, meetingId, mine, isOfflineSingle, otherRoster, mutations.consent]);
 
   useEffect(() => {
     if (!state.minimized) titleRef.current?.focus();
@@ -545,6 +604,21 @@ function MeetingRoom({
     }
   };
 
+  const oneClickJoin = async () => {
+    if (joining || mutations.consent.isPending) return;
+    setProblem(null);
+    setJoining(true);
+    try {
+      await mutations.consent.mutateAsync({ consent_type: 'recording', consented: true });
+      if (isOfflineSingle) setTab('record');
+      setStarted(true);
+    } catch (error) {
+      setProblem(apiFailureText(error));
+    } finally {
+      setJoining(false);
+    }
+  };
+
   const trackBadge =
     myTrack?.status === 'recording'
       ? { text: `녹음 중 · 청크 ${myTrack.chunk_count}개`, tone: 'dc-rec-pill', recording: true }
@@ -624,7 +698,7 @@ function MeetingRoom({
         <Dialog.Portal forceMount>
           <Dialog.Content
             forceMount
-            className={`dc-call-shell dc-call-shell--portal${started ? '' : ' dc-call-shell--compact'}`}
+            className={`dc-call-shell dc-call-shell--portal${started ? '' : meetingId !== undefined ? ' dc-call-shell--prejoin' : ' dc-call-shell--compact'}`}
             hidden={state.minimized}
             onInteractOutside={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => {
@@ -672,15 +746,18 @@ function MeetingRoom({
                     </button>
                   </>
                 )}
-                <button type="button" className="dc-btn dc-btn--danger" onClick={close}>
+                <button
+                  type="button"
+                  className={`dc-btn ${started && trackBadge.recording ? 'dc-btn--danger' : 'dc-btn--ghost'}`}
+                  onClick={close}
+                >
                   닫기
                 </button>
               </div>
             </header>
 
-            <Dialog.Description className="dc-call-desc">
-              음성 통화와 녹음은 별도입니다. 전원이 동의한 뒤 녹음 탭에서 시작하세요. 채팅은 프로젝트
-              대화이며 기여도에 자동으로 포함하지 않습니다.
+            <Dialog.Description className="visually-hidden">
+              음성 통화와 녹음은 별도입니다. 동의 확인 후 회의를 시작할 수 있습니다.
             </Dialog.Description>
 
             {problem && (
@@ -694,10 +771,7 @@ function MeetingRoom({
                 {meetingId === undefined ? (
                   <div className="dc-setup-grid">
                     <div className="dc-setup-card">
-                      <h2 className="dc-sec-title">새 회의 시작 또는 대기 중 회의 참가</h2>
-                      <p className="dc-r-sub dc-sub--lead">
-                        녹음 방식을 고른 뒤 동의를 확인해 회의를 시작합니다.
-                      </p>
+                      <h2 className="dc-sec-title">새 회의</h2>
                       <form
                         onSubmit={(e) => {
                           e.preventDefault();
@@ -709,13 +783,13 @@ function MeetingRoom({
                             [
                               {
                                 value: 'multitrack',
-                                title: '온라인 통화 (각자 기기)',
-                                desc: '각자 기기에서 녹음해 목소리 분석 없이 화자 자동 기록',
+                                title: '온라인 통화',
+                                desc: '각자 기기 · 화상·음성',
                               },
                               {
                                 value: 'single',
-                                title: '오프라인 대면 (기기 1대)',
-                                desc: '한 기기로 회의실 녹음 · 사람 1, 사람 2… 자동 분류',
+                                title: '오프라인 대면',
+                                desc: '기기 1대 · 화자 자동 분류',
                               },
                             ] as const
                           ).map((opt) => (
@@ -732,7 +806,7 @@ function MeetingRoom({
                             </button>
                           ))}
                         </div>
-                        <label htmlFor="call-meeting-title" className="dc-label">
+                        <label htmlFor="call-meeting-title" className="visually-hidden">
                           새 회의 이름 (선택)
                         </label>
                         <input
@@ -740,21 +814,21 @@ function MeetingRoom({
                           type="text"
                           className="dc-input dc-input--spaced"
                           value={draftTitle}
-                          placeholder="예: 스프린트 2 계획 (비우면 자동 이름)"
+                          placeholder="회의 이름 (선택 · 비우면 자동 지정)"
                           onChange={(event) => setDraftTitle(event.target.value)}
                         />
                         <button
                           type="submit"
-                          className="dc-btn dc-btn--green"
+                          className="dc-btn dc-btn--green dc-btn--full"
                           disabled={openMeeting.isPending}
                         >
-                          {openMeeting.isPending ? '회의를 여는 중…' : '새 회의 열기'}
+                          {openMeeting.isPending ? '여는 중…' : '새 회의 열기'}
                         </button>
                       </form>
 
                       {meetings.isPending && (
                         <p role="status" className="dc-r-sub dc-problem--spaced">
-                          회의를 불러오는 중입니다
+                          불러오는 중…
                         </p>
                       )}
                       {meetings.isError && (
@@ -766,7 +840,7 @@ function MeetingRoom({
                               className="dc-btn dc-btn--ghost"
                               onClick={() => void meetings.refetch()}
                             >
-                              다시 불러오기
+                              다시 시도
                             </button>
                           </Problem>
                         </div>
@@ -774,13 +848,13 @@ function MeetingRoom({
                     </div>
 
                     <div className="dc-setup-card">
-                      <div className="dc-label">준비 중 · 예정된 회의</div>
+                      <div className="dc-label">대기 중인 회의</div>
                       <ul className="meeting-room__list">
                         {joinableMeetings.map((meeting) => {
                           const scheduledTag =
                             meeting.started_at === null
                               ? `예정 · ${describeMeetingWhen(meeting)}`
-                              : '준비 중';
+                              : '대기 중';
                           return (
                             <li key={meeting.meeting_id}>
                               <button
@@ -801,123 +875,140 @@ function MeetingRoom({
                         })}
                       </ul>
                       {joinableMeetings.length === 0 && (
-                        <p className="dc-r-sub">현재 열려 있거나 예정된 회의가 없습니다. 왼쪽에서 새 회의를 여세요.</p>
+                        <p className="dc-r-sub">대기 중인 회의가 없습니다.</p>
                       )}
                     </div>
                   </div>
                 ) : (
-                  <div className="dc-prejoin-body">
-                    <div className="dc-setup-card">
-                      <div className="dc-sec-head-row">
-                        <h2 className="dc-sec-title dc-sec-title--flush">
-                          팀원 녹음 동의 현황
-                        </h2>
-                        <a
-                          href={`/app/meeting/${meetingId}/lobby`}
-                          className="dc-btn dc-btn--ghost dc-btn--link"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          회의 로비에서 동의 현황 보기
-                        </a>
+                  <div className="dc-prejoin-compact">
+                    <div className="dc-prejoin-compact__meta">
+                      <span className="tf-mode-banner__badge">{captureModeView.badge}</span>
+                      <span className="t12 muted">{captureModeView.title}</span>
+                      <a
+                        href={`/app/meeting/${meetingId}/lobby`}
+                        className="dc-prejoin-compact__lobby"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        로비 ↗
+                      </a>
+                    </div>
+
+                    {consent.isError && (
+                      <div className="dc-problem">
+                        <Problem>
+                          동의 현황을 불러오지 못했습니다.{' '}
+                          <button
+                            type="button"
+                            className="dc-btn dc-btn--ghost"
+                            onClick={() => void consent.refetch()}
+                          >
+                            다시 시도
+                          </button>
+                        </Problem>
                       </div>
+                    )}
+                    {consent.isPending && (
+                      <p role="status" className="dc-r-sub">
+                        참여자 확인 중…
+                      </p>
+                    )}
 
-                      {consent.isError && (
-                        <div className="dc-problem dc-status--spaced">
-                          <Problem>
-                            동의 현황을 불러오지 못했습니다.{' '}
-                            <button
-                              type="button"
-                              className="dc-btn dc-btn--ghost"
-                              onClick={() => void consent.refetch()}
-                            >
-                              다시 불러오기
-                            </button>
-                          </Problem>
-                        </div>
-                      )}
-                      {consent.isPending && (
-                        <p role="status" className="dc-r-sub dc-status--spaced">
-                          동의 현황을 확인하는 중입니다
-                        </p>
-                      )}
-
-                      <div className="dc-peer-list dc-peer-list--spaced">
+                    {(consent.data?.roster ?? []).length > 0 && (
+                      <div className="tf-roster-pills" aria-label="참여자 동의 현황">
                         {(consent.data?.roster ?? []).map((member) => {
                           const badge = consentBadge(member.recording);
                           return (
-                            <div key={member.user_id} className="dc-peer-item">
-                              <div className="dc-avatar dc-avatar--sm">
+                            <div key={member.user_id} className="tf-roster-pill">
+                              <span className="dc-avatar dc-avatar--xs" aria-hidden="true">
                                 {(member.name || '?').slice(0, 1)}
-                              </div>
-                              <div className="dc-peer-meta">
-                                <strong>
-                                  {member.name}
-                                  {member.user_id === userId ? ' (나)' : ''}
-                                </strong>
-                                <span>
-                                  {member.raw_audio_retention === true
-                                    ? '원본 음성 보관 허용'
-                                    : '원본 음성 보관 미선택/거부'}
-                                </span>
-                              </div>
+                              </span>
+                              <span className="tf-roster-pill__name">
+                                {member.name}
+                                {member.user_id === userId ? ' (나)' : ''}
+                              </span>
                               <span className={badge.tone}>{badge.text}</span>
                             </div>
                           );
                         })}
                       </div>
-                    </div>
+                    )}
 
-                    <div className="dc-prejoin-roster">
-                      <div>
-                        <h2 className="dc-sec-title">내 동의 확인</h2>
-                        <div className="tf-mode-banner" style={{ marginBottom: 'var(--sp-3)' }}>
-                          <span className="tf-mode-banner__badge">{captureModeView.badge}</span>
-                          <strong className="t13">{captureModeView.title}</strong>
-                          <p className="t12 muted" style={{ margin: '4px 0 0' }}>
-                            {captureModeView.speakerNote}
-                          </p>
-                        </div>
-                        {mine && (
-                          <fieldset className="meeting-room__consents dc-consent-box">
-                            <legend className="visually-hidden">내 동의</legend>
-                            <label className="dc-consent-check">
+                    {mine && (
+                      <fieldset className="meeting-room__consents dc-consent-box dc-consent-box--compact">
+                        <legend className="visually-hidden">내 동의</legend>
+                        <label className="dc-consent-check">
+                          <input
+                            type="checkbox"
+                            checked={mine.recording === true}
+                            disabled={mutations.consent.isPending || joining}
+                            onChange={(event) => void giveConsent('recording', event.target.checked)}
+                          />
+                          <span>회의 녹음과 전사에 동의합니다</span>
+                        </label>
+                        <label className="dc-consent-check dc-consent-check--sub">
+                          <input
+                            type="checkbox"
+                            checked={autoConsent}
+                            onChange={(event) => toggleAutoConsent(event.target.checked)}
+                          />
+                          <span className="t12 muted">다음 회의부터 자동 동의</span>
+                        </label>
+                      </fieldset>
+                    )}
+
+                    <details className="tf-opt-details">
+                      <summary>녹음 세부 옵션 · 방식 안내</summary>
+                      <div className="tf-opt-details__body">
+                        <p className="t12 muted" style={{ margin: '0 0 8px' }}>
+                          {captureModeView.speakerNote}
+                        </p>
+                        {mine &&
+                          EXTRA_CONSENTS.map((item) => (
+                            <label key={item.key} className="dc-consent-check dc-consent-check--extra">
                               <input
                                 type="checkbox"
-                                checked={mine.recording === true}
-                                disabled={mutations.consent.isPending}
-                                onChange={(event) => void giveConsent('recording', event.target.checked)}
+                                checked={mine.raw_audio_retention === true}
+                                disabled={mutations.consent.isPending || joining}
+                                onChange={(event) =>
+                                  void giveConsent('raw_audio_retention', event.target.checked)
+                                }
                               />
-                              <span>회의 녹음과 전사에 동의합니다</span>
+                              <span className="dc-consent-copy">
+                                <span>{item.label}</span>
+                                <span className="dc-r-sub">{item.hint}</span>
+                              </span>
                             </label>
-                            {EXTRA_CONSENTS.map((item) => (
-                              <label key={item.key} className="dc-consent-check dc-consent-check--extra">
-                                <input
-                                  type="checkbox"
-                                  checked={mine.raw_audio_retention === true}
-                                  disabled={mutations.consent.isPending}
-                                  onChange={(event) =>
-                                    void giveConsent('raw_audio_retention', event.target.checked)
-                                  }
-                                />
-                                <span className="dc-consent-copy">
-                                  <span>{item.label}</span>
-                                  <span className="dc-r-sub">{item.hint}</span>
-                                </span>
-                              </label>
-                            ))}
-                          </fieldset>
-                        )}
-                        <p id="room-consent-help" role="status" className="dc-r-sub dc-status--spaced">
-                          {isOfflineSingle
-                            ? mine?.recording === true
-                              ? '동의가 확인되었습니다. 바로 대면 녹음을 시작할 수 있습니다.'
-                              : '현장 참석자 모두에게 녹음 사실을 알린 뒤 동의에 체크해 주세요.'
-                            : (consent.data?.message ?? '본인의 동의만 변경할 수 있습니다')}
-                        </p>
+                          ))}
                       </div>
+                    </details>
 
-                      <div className="dc-prejoin-actions">
+                    <p id="room-consent-help" role="status" className="dc-prejoin-status">
+                      {canOpenStage
+                        ? '준비 완료 — 바로 입장할 수 있습니다.'
+                        : canOneClickJoin
+                          ? '아래 버튼으로 동의 후 바로 입장합니다.'
+                          : isOfflineSingle
+                            ? '현장 안내 후 동의해 주세요.'
+                            : (consent.data?.message ?? '팀원 동의를 기다리는 중입니다.')}
+                    </p>
+
+                    <div className="dc-prejoin-actions">
+                      {canOneClickJoin ? (
+                        <button
+                          type="button"
+                          className="dc-btn dc-btn--green dc-btn--full-lg"
+                          disabled={joining || mutations.consent.isPending}
+                          aria-describedby="room-consent-help"
+                          onClick={() => void oneClickJoin()}
+                        >
+                          {joining
+                            ? '입장 중…'
+                            : isOfflineSingle
+                              ? '동의하고 바로 녹음 열기'
+                              : '동의하고 바로 입장'}
+                        </button>
+                      ) : (
                         <button
                           type="button"
                           className="dc-btn dc-btn--green dc-btn--full-lg"
@@ -939,17 +1030,17 @@ function MeetingRoom({
                         >
                           {isOfflineSingle ? '대면 녹음 화면 열기' : '통화와 녹음 화면 열기'}
                         </button>
-                        <button
-                          type="button"
-                          className="dc-btn dc-btn--ghost dc-btn--full"
-                          onClick={() => {
-                            setProblem(null);
-                            setMeetingId(undefined);
-                          }}
-                        >
-                          다른 회의 선택하기
-                        </button>
-                      </div>
+                      )}
+                      <button
+                        type="button"
+                        className="dc-btn dc-btn--ghost dc-btn--full"
+                        onClick={() => {
+                          setProblem(null);
+                          setMeetingId(undefined);
+                        }}
+                      >
+                        다른 회의 선택
+                      </button>
                     </div>
                   </div>
                 )}

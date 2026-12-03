@@ -171,7 +171,11 @@ function ProjectHealthPane({
     >
       <div className="pane__head">
         <h2 className="pane__title">프로젝트 요약</h2>
-        <span className="pane__hint">{progressText(analytics.progress)}</span>
+        {analytics.progress.total > 0 && (
+          <span className="pane__hint num">
+            {analytics.progress.finished}/{analytics.progress.total}
+          </span>
+        )}
         <button
           type="button"
           className="btn btn--ghost btn--sm tf-health-mobile-toggle"
@@ -186,16 +190,20 @@ function ProjectHealthPane({
         <div className="tf-health-card">
           <div className="tf-health-card__hdr">
             <h3 className="tf-health-card__title">업무 진행률</h3>
-            <Why about="업무 진행률 집계 기준" lines={[PROGRESS_NOTE]} countsAs="안내" />
+            <Why
+              about="업무 진행률 집계 기준"
+              lines={[PROGRESS_NOTE, progressText(analytics.progress)]}
+              countsAs="안내"
+            />
           </div>
           <div
             className={
               analytics.progress.total > 0
                 ? 'tf-health-card__metric num'
-                : 'tf-health-card__metric'
+                : 'tf-health-card__metric t13 muted'
             }
           >
-            {progressText(analytics.progress)}
+            {analytics.progress.total > 0 ? progressText(analytics.progress) : '업무 없음'}
           </div>
           {late !== null && (
             <Link
@@ -241,18 +249,16 @@ function ProjectHealthPane({
               );
             })}
           </ul>
-          <p className="t11 muted" style={{ margin: '8px 0 0' }}>
-            {plainText(LOAD_NOTE)}
-          </p>
         </div>
 
         {/* 3. 감지된 신호 */}
         <div className="tf-health-card">
           <div className="tf-health-card__hdr">
             <h3 className="tf-health-card__title">감지된 신호</h3>
+            <Why about="신호 감지 안내" lines={[NOTHING_FOUND]} countsAs="안내" />
           </div>
           {views.length === 0 ? (
-            <p className="t12 muted">{NOTHING_FOUND}</p>
+            <p className="t12 muted" style={{ margin: 0 }}>특이 사항 없음</p>
           ) : (
             <ul className="tf-signal-list">
               {views.map((v) => (
@@ -285,7 +291,7 @@ function ProjectHealthPane({
 
         {/* 4. 회의 품질 추세 (기본 접힘 처리 — button 을 summary 안에 중첩하지 않습니다) */}
         <details className="disc tf-trend-disc">
-          <summary>회의 추세 분석 요약</summary>
+          <summary>회의 추세</summary>
           <div className="disc__body">
             <div className="tf-health-card__hdr" style={{ marginBottom: 'var(--sp-2)' }}>
               <span className="t12 muted">회의 품질 변화 기준</span>
@@ -307,15 +313,10 @@ function ProjectHealthPane({
           </div>
         </details>
 
-        <div className="tf-health-card tf-health-card--footer">
-          <div className="tf-health-card__hdr">
-            <h3 className="tf-health-card__title">제출용 보고서</h3>
-          </div>
-          <p className="t12 muted" style={{ margin: '0 0 8px' }}>
-            회의록·주간·최종 기여도 보고서를 생성하고 .md 또는 PDF로 저장합니다.
-          </p>
+        <div className="tf-health-card tf-health-card--row">
+          <h3 className="tf-health-card__title">보고서</h3>
           <Link className="btn btn--secondary btn--sm" to={`/project/${projectId}/reports`}>
-            보고서 열기 →
+            열기 →
           </Link>
         </div>
       </div>
@@ -570,8 +571,8 @@ export default function Home() {
                     className="tf-hero-mode"
                     onClick={() => triggerInstantCall(project.project_id, 'multitrack')}
                   >
-                    <span className="tf-hero-mode__badge">온라인 통화</span>
-                    <strong className="tf-hero-mode__title">각자 기기에서 통화</strong>
+                    <span className="tf-hero-mode__badge">온라인</span>
+                    <strong className="tf-hero-mode__title">화상 · 음성 통화</strong>
                     <span className="tf-hero-mode__sub">화자 자동 기록</span>
                   </button>
                   <button
@@ -579,9 +580,9 @@ export default function Home() {
                     className="tf-hero-mode tf-hero-mode--offline"
                     onClick={() => triggerInstantCall(project.project_id, 'single')}
                   >
-                    <span className="tf-hero-mode__badge">오프라인 대면</span>
-                    <strong className="tf-hero-mode__title">기기 1대로 녹음</strong>
-                    <span className="tf-hero-mode__sub">사람 1 · 2 자동 분류</span>
+                    <span className="tf-hero-mode__badge">대면</span>
+                    <strong className="tf-hero-mode__title">기기 1대 녹음</strong>
+                    <span className="tf-hero-mode__sub">화자 자동 분류</span>
                   </button>
                 </div>
                 <div className="tf-lounge-channels" aria-label="팀 채널 바로가기">
@@ -638,63 +639,15 @@ export default function Home() {
               </div>
             )}
             {project !== undefined && meetings.isSuccess && (meetings.data?.length ?? 0) === 0 && (
-              <div
-                className="card tf-onboarding-card"
-                style={{
-                  padding: '24px',
-                  marginBottom: '24px',
-                  border: '1px solid var(--c-evidence)',
-                  borderRadius: 'var(--r-lg)',
-                  background: 'var(--c-sunken)',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px', flexWrap: 'wrap', gap: '8px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <h2 style={{ fontSize: 'var(--fs-16)', fontWeight: 'var(--fw-bold)', margin: 0 }}>
-                      TeamFlow 시작 가이드
-                    </h2>
-                  </div>
-                  <span className="dc-badge dc-badge--ok">워크스페이스 준비됨</span>
+              <div className="card tf-quickstart-card">
+                <div className="tf-quickstart-card__lead">
+                  <strong>첫 회의를 시작해 보세요</strong>
+                  <span className="t12 muted">녹음 · AI 업무 정리 → 칸반 · 기여도 자동 연결</span>
                 </div>
-                <p className="t13 muted" style={{ margin: '0 0 16px 0', lineHeight: 1.6 }}>
-                  TeamFlow AI는 <strong>“회의에서 나온 말이 칸반과 기여도 기록까지 자동으로 이어지는 도구”</strong>입니다.
-                  새 워크스페이스에서 아래 3단계를 따라 첫 회의를 시작하고 기여도를 쌓아보세요.
-                </p>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px', marginBottom: '20px' }}>
-                  <div style={{ background: 'var(--c-surface)', padding: '14px', borderRadius: 'var(--r-md)', border: '1px solid var(--c-line)' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
-                      <span className="dc-badge dc-badge--ok num">1단계</span>
-                      <strong style={{ fontSize: '13px' }}>음성 회의와 개별 녹음</strong>
-                    </div>
-                    <p className="t12 muted" style={{ margin: 0, lineHeight: 1.5 }}>
-                      전원이 동의한 뒤 각자의 트랙을 녹음합니다. 발언자는 녹음한 팀원으로 구분하고 AI가 음성을 전사합니다.
-                    </p>
-                  </div>
-                  <div style={{ background: 'var(--c-surface)', padding: '14px', borderRadius: 'var(--r-md)', border: '1px solid var(--c-line)' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
-                      <span className="dc-badge dc-badge--warn num">2단계</span>
-                      <strong style={{ fontSize: '13px' }}>AI 후보 검토 & 승인</strong>
-                    </div>
-                    <p className="t12 muted" style={{ margin: 0, lineHeight: 1.5 }}>
-                      LLM이 도출한 의사결정과 할 일 후보를 원문 대화록과 대조하며 담당자와 마감일을 확정합니다.
-                    </p>
-                  </div>
-                  <div style={{ background: 'var(--c-surface)', padding: '14px', borderRadius: 'var(--r-md)', border: '1px solid var(--c-line)' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
-                      <span className="dc-badge dc-badge--info num">3단계</span>
-                      <strong style={{ fontSize: '13px' }}>칸반 보드 & 기여도 산출</strong>
-                    </div>
-                    <p className="t12 muted" style={{ margin: 0, lineHeight: 1.5 }}>
-                      승인된 업무가 칸반으로 넘어가고, 회의·업무·일정 근거를 바탕으로 기여도 구간과 제출용 보고서로 기록됩니다.
-                    </p>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <div className="tf-quickstart-card__actions">
                   <button
                     type="button"
-                    className="btn btn--primary"
+                    className="btn btn--primary btn--sm"
                     disabled={m.openMeeting.isPending}
                     onClick={() =>
                       m.openMeeting.mutate(undefined, {
@@ -704,12 +657,12 @@ export default function Home() {
                   >
                     첫 회의 시작하기
                   </button>
-                  <Link to={`/project/${project.project_id}/chat`} className="btn btn--secondary">
-                    프로젝트 채팅 열기 →
+                  <Link to={`/project/${project.project_id}/chat`} className="btn btn--secondary btn--sm">
+                    채팅
                   </Link>
                   {project.member_count <= 1 && (
-                    <Link to={`/project/${project.project_id}/settings/general`} className="btn btn--ghost">
-                      팀원 초대하기 →
+                    <Link to={`/project/${project.project_id}/settings/general`} className="btn btn--ghost btn--sm">
+                      팀원 초대
                     </Link>
                   )}
                 </div>

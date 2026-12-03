@@ -1,4 +1,4 @@
-import{Ht as e,Yt as t,br as n,ln as r,mr as i,sr as a,un as o,ur as s,vr as c,xn as l,yr as u}from"./index-BvZG8CyI.js";import{t as d}from"./AppShell-DV60MBOn.js";var f=n(u(),1),p=[{key:`sprint`,label:`예시: 스프린트 회의`,script:`이팀장: 다음 주 화요일 배포를 위해서 금요일까지 OAuth 로그인 API 구현을 마무리합시다.
+import{Ht as e,Yt as t,br as n,ln as r,mr as i,sr as a,un as o,ur as s,vr as c,xn as l,yr as u}from"./index-BdVsf_Hs.js";import{t as d}from"./AppShell-DmhZ0ObZ.js";var f=n(u(),1),p=[{key:`sprint`,label:`예시: 스프린트 회의`,script:`이팀장: 다음 주 화요일 배포를 위해서 금요일까지 OAuth 로그인 API 구현을 마무리합시다.
 김민수: 네, 금요일까지 OAuth 로그인 연동과 테스트 코드 작성을 맡을게요.
 박지원: 그럼 토요일까지 DB 마이그레이션 스크립트를 작성하고 검토하겠습니다.
 이팀장: 배포 방식은 무중단 배포로 확정하겠습니다.`},{key:`arch`,label:`예시: 아키텍처 논의`,script:`박지원: 동시 접속자 증가에 대비해 세션 캐시 레이어를 도입하기로 결정합시다.
