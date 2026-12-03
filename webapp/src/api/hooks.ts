@@ -819,7 +819,36 @@ export function useMarkNotificationsRead(projectId: number | undefined) {
   return useMutation({
     mutationFn: (payload: { notification_ids: number[]; all_unread: boolean }) =>
       api.post<{ marked: number }>(`/api/projects/${projectId}/notifications/read`, payload),
-    onSuccess: () => {
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: ['projects', projectId, 'notifications'] });
+    },
+    onSuccess: (res, variables) => {
+      if (variables.all_unread) {
+        queryClient.setQueryData(['projects', projectId, 'notifications', 'unread'], {
+          unread_count: 0,
+          unread: 0,
+        });
+        queryClient.setQueryData<Notice[]>(
+          ['projects', projectId, 'notifications', 'list'],
+          (old) => old?.map((n) => (n.notification_id !== null ? { ...n, read: true } : n)),
+        );
+      } else {
+        const ids = new Set(variables.notification_ids);
+        queryClient.setQueryData<{ unread_count: number; unread?: number }>(
+          ['projects', projectId, 'notifications', 'unread'],
+          (old) => {
+            const next = Math.max(0, (old?.unread_count ?? 0) - res.marked);
+            return { unread_count: next, unread: next };
+          },
+        );
+        queryClient.setQueryData<Notice[]>(
+          ['projects', projectId, 'notifications', 'list'],
+          (old) =>
+            old?.map((n) =>
+              n.notification_id !== null && ids.has(n.notification_id) ? { ...n, read: true } : n,
+            ),
+        );
+      }
       void queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'notifications'] });
     },
   });

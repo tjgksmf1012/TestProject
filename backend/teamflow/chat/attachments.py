@@ -243,7 +243,14 @@ class AttachmentStore:
             try:
                 blob.put_bytes(self._blob_key(key), data)
             except BlobStorageError as exc:
-                raise AttachmentError(str(exc)) from exc
+                import logging
+
+                logging.getLogger(__name__).error(
+                    "채팅 첨부 Blob 업로드 실패 key=%s err=%s", key, exc
+                )
+                raise AttachmentError(
+                    "첨부 파일 저장소에 업로드하지 못했습니다. 잠시 후 다시 시도해 주세요."
+                ) from exc
             return key
         target = self._resolve(key)
         target.parent.mkdir(parents=True, exist_ok=True)

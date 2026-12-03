@@ -19,7 +19,7 @@ import httpx
 
 from teamflow.config import Settings, get_settings
 
-BLOB_API_VERSION = "7"
+BLOB_API_VERSION = "12"
 
 
 class BlobStorageError(RuntimeError):
@@ -65,6 +65,7 @@ class VercelBlobStorage:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
         self._transport = transport
+        self._shared_client = httpx.Client(timeout=self._timeout, transport=self._transport)
 
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         headers = {
@@ -74,9 +75,6 @@ class VercelBlobStorage:
         if extra:
             headers.update(extra)
         return headers
-
-    def _client(self) -> httpx.Client:
-        return httpx.Client(timeout=self._timeout, transport=self._transport)
 
     def put_bytes(
         self,
@@ -92,14 +90,14 @@ class VercelBlobStorage:
         headers = self._headers(
             {
                 "x-add-random-suffix": "0",
+                "x-allow-overwrite": "1",
                 "x-content-type": content_type,
-                "x-blob-access": access,
+                "x-vercel-blob-access": access,
                 "Content-Type": content_type,
             }
         )
         try:
-            with self._client() as client:
-                response = client.put(url, content=data, headers=headers)
+            response = self._shared_client.put(url, content=data, headers=headers)
         except httpx.HTTPError as exc:
             raise BlobStorageError(f"Vercel Blob 업로드 실패: {exc}") from exc
         if response.status_code >= 400:
@@ -120,33 +118,32 @@ class VercelBlobStorage:
         items: list[BlobObject] = []
         cursor: str | None = None
         try:
-            with self._client() as client:
-                while True:
-                    params: dict[str, str | int] = {"prefix": query_prefix, "limit": 1000}
-                    if cursor:
-                        params["cursor"] = cursor
-                    response = client.get(
-                        self._base_url,
-                        params=params,
-                        headers=self._headers(),
+            while True:
+                params: dict[str, str | int] = {"prefix": query_prefix, "limit": 1000}
+                if cursor:
+                    params["cursor"] = cursor
+                response = self._shared_client.get(
+                    self._base_url,
+                    params=params,
+                    headers=self._headers(),
+                )
+                if response.status_code >= 400:
+                    raise BlobStorageError(
+                        f"Vercel Blob 목록 조회 오류 ({response.status_code})"
                     )
-                    if response.status_code >= 400:
-                        raise BlobStorageError(
-                            f"Vercel Blob 목록 조회 오류 ({response.status_code})"
+                payload = response.json()
+                for raw in payload.get("blobs", []):
+                    items.append(
+                        BlobObject(
+                            pathname=str(raw["pathname"]),
+                            url=str(raw["url"]),
+                            download_url=str(raw.get("downloadUrl") or raw["url"]),
+                            size=int(raw.get("size") or 0),
                         )
-                    payload = response.json()
-                    for raw in payload.get("blobs", []):
-                        items.append(
-                            BlobObject(
-                                pathname=str(raw["pathname"]),
-                                url=str(raw["url"]),
-                                download_url=str(raw.get("downloadUrl") or raw["url"]),
-                                size=int(raw.get("size") or 0),
-                            )
-                        )
-                    if not payload.get("hasMore") or not payload.get("cursor"):
-                        break
-                    cursor = str(payload["cursor"])
+                    )
+                if not payload.get("hasMore") or not payload.get("cursor"):
+                    break
+                cursor = str(payload["cursor"])
         except httpx.HTTPError as exc:
             raise BlobStorageError(f"Vercel Blob 목록 조회 실패: {exc}") from exc
         return items
@@ -158,12 +155,11 @@ class VercelBlobStorage:
             raise FileNotFoundError(safe_key)
         target = matches[0]
         try:
-            with self._client() as client:
-                response = client.get(
-                    target.download_url,
-                    headers={"Authorization": f"Bearer {self._token}"},
-                    follow_redirects=True,
-                )
+            response = self._shared_client.get(
+                target.download_url,
+                headers={"Authorization": f"Bearer {self._token}"},
+                follow_redirects=True,
+            )
         except httpx.HTTPError as exc:
             raise BlobStorageError(f"Vercel Blob 다운로드 실패: {exc}") from exc
         if response.status_code == 404:
@@ -176,12 +172,11 @@ class VercelBlobStorage:
         if not urls:
             return
         try:
-            with self._client() as client:
-                response = client.post(
-                    f"{self._base_url}/delete",
-                    json={"urls": urls},
-                    headers=self._headers({"Content-Type": "application/json"}),
-                )
+            response = self._shared_client.post(
+                f"{self._base_url}/delete",
+                json={"urls": urls},
+                headers=self._headers({"Content-Type": "application/json"}),
+            )
         except httpx.HTTPError as exc:
             raise BlobStorageError(f"Vercel Blob 삭제 실패: {exc}") from exc
         if response.status_code >= 400:
@@ -202,12 +197,18 @@ class VercelBlobStorage:
         return len(exact_or_child), sum(b.size for b in exact_or_child)
 
 
+_BLOB_CACHE: dict[tuple[str, str], VercelBlobStorage] = {}
+
+
 def get_vercel_blob_storage(settings: Settings | None = None) -> VercelBlobStorage | None:
     """설정이 `vercel_blob` 일 때만 클라이언트를 돌려준다. 기본 `local` 에서는 None."""
     active = settings or get_settings()
     if active.storage_backend != "vercel_blob":
         return None
-    return VercelBlobStorage(
-        token=active.blob_read_write_token or "",
-        base_url=active.blob_api_base_url,
-    )
+    key = ((active.blob_read_write_token or "").strip(), active.blob_api_base_url.rstrip("/"))
+    cached = _BLOB_CACHE.get(key)
+    if cached is not None:
+        return cached
+    created = VercelBlobStorage(token=key[0], base_url=key[1])
+    _BLOB_CACHE[key] = created
+    return created

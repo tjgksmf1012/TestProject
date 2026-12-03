@@ -58,8 +58,11 @@ def test_uses_null_pool_from_flag_or_vercel_env(monkeypatch):
     assert Settings(db_use_null_pool=False).uses_null_pool() is False
     assert Settings(db_use_null_pool=True).uses_null_pool() is True
 
+    # Fluid Compute(VERCEL=1)에서는 명시적 플래그 없이는 소규모 커넥션 풀을 유지해
+    # 매 요청마다 TLS+SCRAM 재핸드셰이크 지연을 피한다.
     monkeypatch.setenv("VERCEL", "1")
-    assert Settings(db_use_null_pool=False).uses_null_pool() is True
+    assert Settings(db_use_null_pool=False).uses_null_pool() is False
+    assert Settings(db_use_null_pool=True).uses_null_pool() is True
 
 
 def test_parse_ice_servers_static_turn_and_coturn_hmac():
@@ -110,8 +113,10 @@ def _make_fake_blob_storage() -> tuple[VercelBlobStorage, dict[str, bytes], list
 
         path = request.url.path.lstrip("/")
         if request.method == "PUT":
-            assert request.headers.get("x-blob-access") == "private"
+            assert request.headers.get("x-vercel-blob-access") == "private"
+            assert request.headers.get("x-api-version") == "12"
             assert request.headers.get("x-add-random-suffix") == "0"
+            assert request.headers.get("x-allow-overwrite") == "1"
             store[path] = bytes(request.content)
             blob_url = f"https://fake.private.blob.vercel-storage.com/{path}"
             return httpx.Response(
@@ -240,11 +245,10 @@ def test_chat_hub_and_call_rooms_multi_instance_pubsub_relay():
         assert recv_a == [{"kind": "message", "text": "멀티 인스턴스 전달"}]
         assert recv_b == [{"kind": "message", "text": "멀티 인스턴스 전달"}]
 
-        # 통화 룸 2개 인스턴스
+        # 통화 룸 2개 인스턴스 (B 는 A 입장 **이후에** 콜드스타트로 버스에 붙는 실전 시나리오)
         rooms_a = CallRooms()
         rooms_b = CallRooms()
         await rooms_a.attach_bus(bus)
-        await rooms_b.attach_bus(bus)
 
         call_a: list[dict] = []
         call_b: list[dict] = []
@@ -260,9 +264,11 @@ def test_chat_hub_and_call_rooms_multi_instance_pubsub_relay():
         peer_b = Peer(user_id=2, name="이하늘", connection_id="c-b", joined_at=now)
 
         assert (await rooms_a.try_join(peer_a, 77, call_send_a)).allowed is True
+        # 인스턴스 B 가 뒤늦게 콜드스타트하여 참가하더라도 peer_sync 로 A 를 즉시 인지한다
+        await rooms_b.attach_bus(bus)
         assert (await rooms_b.try_join(peer_b, 77, call_send_b)).allowed is True
 
-        # 양 인스턴스 모두 2명 로스터를 인지하고 offer 가 원격 인스턴스로 중계된다
+        # 양 인스턴스 모두 2명 로스터를 인지하고 offer/meta 가 양방향 원격 중계된다
         assert {p.user_id for p in rooms_a.state(77).peers} == {1, 2}
         assert {p.user_id for p in rooms_b.state(77).peers} == {1, 2}
 
@@ -270,6 +276,10 @@ def test_chat_hub_and_call_rooms_multi_instance_pubsub_relay():
             77, peer_a, {"kind": "offer", "to": 2, "payload": "v=0\r\ns=video\r\n"}
         )
         assert relay_res.allowed is True
+        answer_res = await rooms_b.relay(
+            77, peer_b, {"kind": "meta", "to": 1, "payload": '{"micMuted":true}'}
+        )
+        assert answer_res.allowed is True
         offers = [m for m in call_b if m.get("kind") == "offer"]
         assert len(offers) == 1
         assert offers[0]["from"] == 1

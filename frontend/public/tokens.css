@@ -351,7 +351,7 @@
    화면 코드가 모드마다 달라지고, 그러면 한쪽에서만 깨집니다. */
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --ink-900: #e9ebf2;
     --ink-700: #a8aec2;
     --ink-500: #98a0b5;
@@ -376,7 +376,7 @@
     --red-700:   #e06a6a;
   }
 
-  :root {
+  :root:not([data-theme="light"]) {
     --raised: #21242e;      /* 밝은 모드의 #fff 자리 */
     --primary-fg: #121319;  /* primary 6.31:1 ✅ */
     /* 다크의 레인 채움은 v2 지정값 — 흰 글자보다 어둡게, 제목보다 조용하게.
@@ -384,6 +384,31 @@
        요소가 됩니다 (v2 F12). */
     --lane-known: #6f5ce8;
   }
+}
+
+:root[data-theme="dark"] {
+  --ink-900: #e9ebf2;
+  --ink-700: #a8aec2;
+  --ink-500: #98a0b5;
+  --ink-300: #646c86;
+  --ink-200: #2a2e3b;
+  --ink-100: #0b0c11;
+  --ink-050: #121319;
+  --ink-000: #191b23;
+
+  --indigo-700: #8f8bf2;
+  --indigo-100: #23234a;
+
+  --clay-600: #c08a52;
+  --clay-100: #2e241b;
+
+  --green-700: #5fbf8c;
+  --amber-800: #e5b45e;
+  --red-700:   #e06a6a;
+
+  --raised: #21242e;
+  --primary-fg: #121319;
+  --lane-known: #6f5ce8;
 }
 
 /*

@@ -47,18 +47,27 @@ async function parseFailure(res: Response): Promise<ApiError> {
   return new ApiError(res.status, fallback, null);
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
   const init: RequestInit = {
     method,
     credentials: 'same-origin',
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    signal,
   };
   if (body !== undefined) init.body = JSON.stringify(body);
 
   let res: Response;
   try {
     res = await fetch(path, init);
-  } catch {
+  } catch (err) {
+    if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw err;
+    }
     throw new ApiError(0, '서버에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도하세요.');
   }
   if (!res.ok) {
@@ -92,7 +101,7 @@ async function upload<T>(
 }
 
 export const api = {
-  get: <T>(path: string) => request<T>('GET', path),
+  get: <T>(path: string, signal?: AbortSignal) => request<T>('GET', path, undefined, signal),
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),
   put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),

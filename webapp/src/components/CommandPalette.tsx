@@ -14,7 +14,9 @@ import {
 } from '@lib/search/view.ts';
 import {
   useChatMessageSearch,
+  useMembers,
   useProjectSearch,
+  useTasks,
   useUnreadNotifications,
 } from '../api/hooks.ts';
 
@@ -76,12 +78,16 @@ export function CommandPalette({
 
   const searchQuery = useProjectSearch(projectId, debouncedQuery);
   const chatSearchQuery = useChatMessageSearch(projectId, debouncedQuery);
+  const tasksQuery = useTasks(open ? projectId : undefined);
+  const membersQuery = useMembers(open ? projectId : undefined);
   const hits = useMemo(
     () => (searchQuery.data ?? []).filter((h) => h.kind !== 'github'),
     [searchQuery.data],
   );
   const chatHits = useMemo(() => chatSearchQuery.data ?? [], [chatSearchQuery.data]);
-  const isSearching = searchQuery.isFetching || chatSearchQuery.isFetching;
+  const isDebouncePending =
+    projectId !== undefined && canSearch(query, null) && query.trim() !== debouncedQuery;
+  const isSearching = searchQuery.isFetching || chatSearchQuery.isFetching || isDebouncePending;
   const hasSearchError = searchQuery.isError || chatSearchQuery.isError;
 
   const commands = useMemo<PaletteItem[]>(() => {
@@ -217,9 +223,49 @@ export function CommandPalette({
     );
   }, [navigate, onClose, onOpenCall, onOpenSettings, projectId, query, unreadCount]);
 
+  const inlineTaskItems = useMemo<PaletteItem[]>(() => {
+    const needle = query.trim().toLowerCase();
+    if (projectId === undefined || needle === '') return [];
+    const memberNames = new Map(
+      (membersQuery.data ?? []).map((m) => [m.user_id, m.name.toLowerCase()]),
+    );
+    return (tasksQuery.data?.tasks ?? [])
+      .filter((t) => {
+        const marker = `task-${t.id}`;
+        const hashId = `#${t.id}`;
+        const assigneeMatch = t.assignee_ids.some((uid) =>
+          (memberNames.get(uid) ?? '').includes(needle),
+        );
+        return (
+          t.title.toLowerCase().includes(needle) ||
+          marker.includes(needle) ||
+          hashId === needle ||
+          assigneeMatch
+        );
+      })
+      .slice(0, 8)
+      .map((t) => ({
+        id: `inline-task-${t.id}`,
+        category: '업무',
+        label: t.title,
+        detail: `TASK-${t.id} · ${t.status === 'done' ? '완료' : t.status === 'in_progress' ? '진행 중' : t.status === 'review' ? '검토 중' : '할 일'}`,
+        hint: '보드로 이동',
+        run: () => {
+          suppressRestoreRef.current = true;
+          onClose();
+          navigate(`${appRailHref('kanban', projectId)}?task=${t.id}`);
+        },
+      }));
+  }, [membersQuery.data, navigate, onClose, projectId, query, tasksQuery.data]);
+
   const searchItems = useMemo<PaletteItem[]>(() => {
     if (projectId === undefined || !canSearch(debouncedQuery, null)) return [];
-    const base = hits.map((hit, index) => {
+    const inlineTaskIds = new Set(
+      inlineTaskItems.map((it) => Number(it.id.replace('inline-task-', ''))),
+    );
+    const base = hits
+      .filter((hit) => !(hit.kind === 'task' && hit.task_id !== null && inlineTaskIds.has(hit.task_id)))
+      .map((hit, index) => {
       const target = appHrefForHit(hit, projectId);
       const snippet = hit.body ? excerpt(hit.body, debouncedQuery, 68) : '';
       const detailParts = [hit.who, snippet, hit.status].filter(Boolean);
@@ -270,9 +316,14 @@ export function CommandPalette({
       },
     };
     return [...base, ...chatResults, openFullSearch];
-  }, [chatHits, debouncedQuery, hits, navigate, onClose, projectId]);
+  }, [chatHits, debouncedQuery, hits, inlineTaskItems, navigate, onClose, projectId]);
 
-  const items = useMemo(() => [...commands, ...searchItems], [commands, searchItems]);
+  const hasDirectMatches =
+    inlineTaskItems.length > 0 || hits.length > 0 || chatHits.length > 0;
+  const items = useMemo(
+    () => [...commands, ...inlineTaskItems, ...searchItems],
+    [commands, inlineTaskItems, searchItems],
+  );
   const truncatedKinds = useMemo(
     () =>
       groupByKind(hits)
@@ -415,8 +466,45 @@ export function CommandPalette({
               </div>
             )}
 
+            {inlineTaskItems.map((item, taskOffset) => {
+              const idx = commands.length + taskOffset;
+              return (
+                <button
+                  key={item.id}
+                  id={`cmdk-opt-${item.id}`}
+                  ref={(el) => {
+                    itemRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={idx === activeIndex}
+                  className={`dc-cmdk__item ${idx === activeIndex ? 'dc-cmdk__item--active' : ''}`}
+                  onMouseEnter={() => setActiveIndex(idx)}
+                  onClick={item.run}
+                >
+                  <div className="dc-cmdk__main">
+                    <span className="dc-badge dc-badge--ok">{item.category}</span>
+                    <div className="dc-cmdk__text">
+                      <span className="dc-cmdk__title">{item.label}</span>
+                      {item.detail && <span className="dc-cmdk__detail">{item.detail}</span>}
+                    </div>
+                  </div>
+                  {item.hint && <kbd className="dc-kbd">{item.hint}</kbd>}
+                </button>
+              );
+            })}
+
+            {canSearch(debouncedQuery, null) &&
+              !isSearching &&
+              !hasSearchError &&
+              commands.length === 0 &&
+              !hasDirectMatches && (
+                <div className="dc-cmdk__status">일치하는 업무·회의·채팅 결과가 없습니다.</div>
+              )}
+
             {searchItems.map((item, hitOffset) => {
-              const idx = commands.length + hitOffset;
+              const idx = commands.length + inlineTaskItems.length + hitOffset;
               return (
                 <button
                   key={item.id}

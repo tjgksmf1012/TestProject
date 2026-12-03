@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 
 import { authGate, describeActionFailure, describeLoadFailure,
   sessionIsOver,
+  shouldRetryQuery,
 } from './load.ts';
 
 describe('describeLoadFailure', () => {
@@ -200,5 +201,19 @@ describe('authGate — 못 물어본 것과 로그아웃을 가른다 (결함 28
     const 끊김 = authGate(false, undefined, true);
     const 로그아웃 = authGate(false, null, false);
     strictEqual(끊김 === 로그아웃, false);
+  });
+});
+
+describe('shouldRetryQuery', () => {
+  it('401·403·404 는 다시 묻지 않는다', () => {
+    strictEqual(shouldRetryQuery(401, 0), false);
+    strictEqual(shouldRetryQuery(403, 0), false);
+    strictEqual(shouldRetryQuery(404, 0), false);
+  });
+
+  it('일시적 오류(500·네트워크)는 한 번만 다시 묻는다', () => {
+    strictEqual(shouldRetryQuery(500, 0), true);
+    strictEqual(shouldRetryQuery(null, 0), true);
+    strictEqual(shouldRetryQuery(500, 1), false);
   });
 });

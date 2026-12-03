@@ -265,6 +265,15 @@ export function ChatWorkspace({
   const prevMessagesRef = useRef<readonly ChatMessage[]>([]);
   const pendingScrollRestoreRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const initialSelectedRef = useRef<number | null>(null);
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => loadAbortRef.current?.abort(), []);
+
+  const visibleMessageCount = useMemo(
+    () => messages.filter((m) => !m.deleted).length,
+    [messages],
+  );
 
   const reactionChoices = useMemo(() => reactionsQuery.data ?? [], [reactionsQuery.data]);
   const channelKinds = useMemo(
@@ -363,6 +372,8 @@ export function ChatWorkspace({
   }, [activeChannel, onActiveChannelChange]);
 
   const loadChannelMessages = useCallback(async (channelId: number | null, isText: boolean) => {
+    loadAbortRef.current?.abort();
+    const seq = ++loadSeqRef.current;
     setStreamWarning(null);
     setProblem(null);
     setReplyTarget(null);
@@ -373,20 +384,31 @@ export function ChatWorkspace({
     if (channelId === null || !isText) {
       setMessages([]);
       setHasOlder(false);
+      setLoadingOlder(false);
       setLoadingMessages(false);
       return;
     }
+    setMessages([]);
+    setHasOlder(false);
+    setLoadingOlder(false);
     setLoadingMessages(true);
+    const ctrl = new AbortController();
+    loadAbortRef.current = ctrl;
     try {
       const rows = await api.get<ChatMessage[]>(
         `/api/channels/${channelId}/messages?limit=${MESSAGE_PAGE}`,
+        ctrl.signal,
       );
+      if (seq !== loadSeqRef.current || ctrl.signal.aborted) return;
       setMessages(rows);
       setHasOlder(hasOlderMessages(rows.length));
     } catch (err) {
+      if (seq !== loadSeqRef.current || ctrl.signal.aborted) return;
       setProblem(describeActionFailure('대화 내역 불러오기', statusOf(err), detailOf(err)));
     } finally {
-      setLoadingMessages(false);
+      if (seq === loadSeqRef.current && !ctrl.signal.aborted) {
+        setLoadingMessages(false);
+      }
     }
   }, []);
 
@@ -473,6 +495,8 @@ export function ChatWorkspace({
     if (activeChannelId === null || loadingOlder) return;
     const cursor = olderCursor(messages);
     if (cursor === null) return;
+    const seqAtStart = loadSeqRef.current;
+    const signal = loadAbortRef.current?.signal;
     const box = streamBoxRef.current;
     const prevScrollHeight = box?.scrollHeight ?? 0;
     const prevScrollTop = box?.scrollTop ?? 0;
@@ -480,16 +504,21 @@ export function ChatWorkspace({
     try {
       const older = await api.get<ChatMessage[]>(
         `/api/channels/${activeChannelId}/messages?limit=${MESSAGE_PAGE}&before_id=${cursor}`,
+        signal,
       );
+      if (seqAtStart !== loadSeqRef.current || signal?.aborted) return;
       if (box !== null) {
         pendingScrollRestoreRef.current = { scrollHeight: prevScrollHeight, scrollTop: prevScrollTop };
       }
       setMessages((prev) => prependOlder(older, prev));
       setHasOlder(hasOlderMessages(older.length));
     } catch (err) {
+      if (seqAtStart !== loadSeqRef.current || signal?.aborted) return;
       setProblem(describeActionFailure('이전 대화 불러오기', statusOf(err), detailOf(err)));
     } finally {
-      setLoadingOlder(false);
+      if (seqAtStart === loadSeqRef.current && !signal?.aborted) {
+        setLoadingOlder(false);
+      }
     }
   };
 
@@ -599,8 +628,56 @@ export function ChatWorkspace({
 
   const handleSend = async () => {
     if (!canSendNow || activeChannel === null || sending) return;
-    setSending(true);
     setProblem(null);
+
+    if (pendingFile === null && me) {
+      const trimmed = draft.trim();
+      const prevReply = replyTarget;
+      const targetChannelId = activeChannel.id;
+      const tempId = -Date.now();
+      const optimistic: ChatMessage = {
+        id: tempId,
+        channel_id: targetChannelId,
+        author_id: me.user_id,
+        author_name: me.name,
+        body: trimmed,
+        reply_to_id: prevReply?.id ?? null,
+        created_at: new Date().toISOString(),
+        edited_at: null,
+        deleted: false,
+        mentions: members.filter((m) => trimmed.includes(`@${m.name}`)).map((m) => m.name),
+        reactions: [],
+        my_reaction: null,
+        attachments: [],
+      };
+      setDraft('');
+      setReplyTarget(null);
+      setShowMentionBar(false);
+      setMessages((prev) => [...prev, optimistic]);
+      composerRef.current?.focus();
+
+      try {
+        const created = await chatMutations.sendMessage.mutateAsync({
+          channelId: targetChannelId,
+          body: trimmed,
+          replyToId: prevReply?.id ?? null,
+        });
+        setMessages((prev) => {
+          const withoutTemp = prev.filter((m) => m.id !== tempId);
+          return withoutTemp.some((m) => m.id === created.id)
+            ? withoutTemp.map((m) => (m.id === created.id ? created : m))
+            : [...withoutTemp, created];
+        });
+      } catch (err) {
+        setMessages((prev) => prev.filter((m) => m.id !== tempId));
+        setDraft((cur) => (cur === '' ? trimmed : cur));
+        setReplyTarget((cur) => cur ?? prevReply);
+        setProblem(describeActionFailure('메시지 보내기', statusOf(err), detailOf(err)));
+      }
+      return;
+    }
+
+    setSending(true);
     let created: ChatMessage;
     try {
       if (pendingFile !== null) {
@@ -664,19 +741,73 @@ export function ChatWorkspace({
   const handleDeleteMessage = async (messageId: number) => {
     if (!window.confirm('이 메시지를 지울까요?')) return;
     setProblem(null);
+    const snapshot = messages.find((m) => m.id === messageId) ?? null;
+    if (editingId === messageId) {
+      setEditingId(null);
+      setEditDraft('');
+    }
+    if (promotingMsg?.id === messageId) setPromotingMsg(null);
+    if (replyTarget?.id === messageId) setReplyTarget(null);
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === messageId
+          ? { ...m, deleted: true, body: '', attachments: [], reactions: [], my_reaction: null }
+          : m,
+      ),
+    );
     try {
       const deleted = await chatMutations.deleteMessage.mutateAsync(messageId);
       setMessages((prev) =>
         prev.map((m) => (m.id === messageId ? { ...m, ...deleted, deleted: true, body: '', attachments: [] } : m)),
       );
     } catch (err) {
+      if (snapshot !== null) {
+        setMessages((prev) => prev.map((m) => (m.id === messageId ? snapshot : m)));
+      }
       setProblem(describeActionFailure('메시지 지우기', statusOf(err), detailOf(err)));
     }
   };
 
   const handleToggleReaction = async (message: ChatMessage, mark: string) => {
     setProblem(null);
+    setOpenReactionPickerFor(null);
+    const prevMessage = message;
     const nextMark = message.my_reaction === mark ? null : mark;
+    const optimisticReactions = (() => {
+      const counts = new Map(message.reactions.map((r) => [r.mark, { ...r }]));
+      if (message.my_reaction) {
+        const cur = counts.get(message.my_reaction);
+        if (cur) {
+          if (cur.count <= 1) counts.delete(message.my_reaction);
+          else counts.set(message.my_reaction, { ...cur, count: cur.count - 1 });
+        }
+      }
+      if (nextMark !== null) {
+        const cur = counts.get(nextMark);
+        const choice = reactionChoices.find((c) => c.mark === nextMark);
+        if (cur) {
+          counts.set(nextMark, { ...cur, count: cur.count + 1 });
+        } else {
+          counts.set(nextMark, {
+            mark: nextMark,
+            label: choice?.label ?? nextMark,
+            count: 1,
+          });
+        }
+      }
+      // 불변식 #1: 반응 수 순으로 정렬하지 않고 고정 선택지 순서(reactionChoices)를 유지한다.
+      const order = new Map(reactionChoices.map((c, idx) => [c.mark, idx]));
+      return [...counts.values()].sort(
+        (a, b) => (order.get(a.mark) ?? 999) - (order.get(b.mark) ?? 999),
+      );
+    })();
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === message.id
+          ? { ...m, reactions: optimisticReactions, my_reaction: nextMark }
+          : m,
+      ),
+    );
     try {
       const updated = await chatMutations.setReaction.mutateAsync({
         messageId: message.id,
@@ -684,10 +815,9 @@ export function ChatWorkspace({
       });
       setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
     } catch (err) {
+      setMessages((prev) => prev.map((m) => (m.id === prevMessage.id ? prevMessage : m)));
       setProblem(describeActionFailure('반응 남기기', statusOf(err), detailOf(err)));
-      return;
     }
-    setOpenReactionPickerFor(null);
   };
 
   const quickCreateChannel = async (name: string, kind = 'text') => {
@@ -1305,7 +1435,7 @@ export function ChatWorkspace({
                   <div>
                     <h2 className="tf-chat-main__title">{channelTitle(activeChannel)}</h2>
                     <span className="tf-chat-main__sub">
-                      메시지 {messages.length}건{hasOlder ? '+' : ''} · 각 메시지에서 바로 칸반 업무로 등록할 수 있습니다
+                      메시지 {visibleMessageCount}건{hasOlder ? '+' : ''} · 각 메시지에서 바로 칸반 업무로 등록할 수 있습니다
                     </span>
                   </div>
                 </header>
@@ -1587,7 +1717,7 @@ export function ChatWorkspace({
                                 </form>
                               )}
 
-                              {!msg.deleted && (
+                              {!msg.deleted && msg.id > 0 && (
                                 <footer className="tf-chat-msg__foot">
                                   <div className="tf-chat-reactions">
                                     {msg.reactions.map((r) => {

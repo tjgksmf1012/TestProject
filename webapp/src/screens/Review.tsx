@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { AppShell } from '../components/AppShell.tsx';
+import { describeMeetingStatus, meetingWhen } from '@lib/home/next.ts';
+import type { MeetingSummary } from '../api/types.ts';
 import {
   describeMissingSummary,
   reviewPhase,
@@ -188,8 +191,18 @@ function EvidenceChips({ ids, onOpen }: { ids: number[]; onOpen: (id: number) =>
 
 export default function Review() {
   const params = useParams();
+  const queryClient = useQueryClient();
   const meetingId = Number(params['meetingId']);
   const meeting = useMeeting(meetingId);
+  const cachedMeeting = useMemo(() => {
+    const entries = queryClient.getQueriesData<MeetingSummary[]>({ queryKey: ['projects'] });
+    for (const [key, list] of entries) {
+      if (!Array.isArray(list) || key[2] !== 'meetings') continue;
+      const found = list.find((m) => m.meeting_id === meetingId);
+      if (found) return { summary: found, projectId: typeof key[1] === 'number' ? key[1] : undefined };
+    }
+    return undefined;
+  }, [queryClient, meetingId]);
   const candidatesQuery = useCandidates(meetingId);
   const timeline = useTimeline(meetingId);
   const membersQuery = useMeetingMembers(meetingId);
@@ -509,8 +522,46 @@ export default function Review() {
 
   /* ⚠️ 예전에는 `?? '회의 검토'` 였습니다 (결함 285) — 로비는 같은
      회의를 「회의 준비」라고 불렀습니다. 이름은 `@lib` 한 벌. */
-  const title = meetingLabel(meeting.data?.title, meeting.data?.id ?? meetingId);
+  const title = meetingLabel(
+    meeting.data?.title ?? cachedMeeting?.summary.title,
+    meeting.data?.id ?? meetingId,
+  );
   const note = audioNote(timeline.data?.has_audio ?? false, rows);
+
+  if (cannotLoad === null && (meeting.isPending || candidatesQuery.isPending)) {
+    return (
+      <AppShell
+        title={
+          meeting.data?.title || cachedMeeting?.summary.title
+            ? title
+            : '회의 불러오는 중…'
+        }
+        projectId={meeting.data?.project_id ?? cachedMeeting?.projectId}
+      >
+        <div className="panes">
+          <section className="pane">
+            <div className="pane__body">
+              <div className="empty">회의 정보와 업무 후보를 불러오는 중입니다…</div>
+            </div>
+          </section>
+        </div>
+      </AppShell>
+    );
+  }
+
+  const reviewStatusChip = (() => {
+    const st = meeting.data?.status;
+    if (st === 'pending') {
+      return meeting.data && meetingWhen(meeting.data).planned ? '예정 · 녹음 전' : '녹음 전';
+    }
+    if (st === 'queued' || st === 'processing' || st === 'failed') {
+      return describeMeetingStatus(st);
+    }
+    if (st === 'needs_review' && lanes.all === 0) {
+      return '후보 없음';
+    }
+    return '검토 완료';
+  })();
 
   return (
     <AppShell
@@ -525,7 +576,7 @@ export default function Review() {
               검토 필요 <strong>{lanes.pending}</strong>
             </span>
             ) : (
-              <span className="meta-chip">검토 완료</span>
+              <span className="meta-chip">{reviewStatusChip}</span>
             )}
             {lanes.all > 0 && (
               <span className="meta-chip">
@@ -535,9 +586,24 @@ export default function Review() {
           </span>
         ) : undefined
       }
-      projectId={meeting.data?.project_id}
+      projectId={meeting.data?.project_id ?? cachedMeeting?.projectId}
       actions={
         <div className="appbar__actions">
+          {cannotLoad === null &&
+          !showsFinishReview(lanes) &&
+          phase.go !== null &&
+          (phase.go.screen !== 'kanban' || meeting.data !== undefined) ? (
+            <Link
+              className="btn btn--secondary btn--sm"
+              to={
+                phase.go.screen === 'kanban'
+                  ? `/project/${meeting.data!.project_id}/kanban`
+                  : `/meeting/${meetingId}/lobby`
+              }
+            >
+              {phase.go.label}
+            </Link>
+          ) : null}
           {cannotLoad !== null || !showsFinishReview(lanes) ? null : (
           <>
           {/* v2 F10 — 검토 끝내기 버튼은 모든 후보의 결정(등록 또는 거절)이
@@ -1240,21 +1306,22 @@ export default function Review() {
                 {phase.emptyNote}
                 {/* ⚠️ **간 곳을 알려 줍니다** (결함 232). 업무 셋이 칸반으로
                     갔는데 이 화면 어디에도 그 말이 없었습니다 — 실패 ③. */}
-                {phase.go !== null && meeting.data !== undefined && (
-                  <>
-                    {' '}
-                    <Link
-                      className="empty__go"
-                      to={
-                        phase.go.screen === 'kanban'
-                          ? `/project/${meeting.data.project_id}/kanban`
-                          : `/meeting/${meetingId}/lobby`
-                      }
-                    >
-                      {phase.go.label}
-                    </Link>
-                  </>
-                )}
+                {phase.go !== null &&
+                  (phase.go.screen !== 'kanban' || meeting.data !== undefined) && (
+                    <>
+                      {' '}
+                      <Link
+                        className="empty__go"
+                        to={
+                          phase.go.screen === 'kanban'
+                            ? `/project/${meeting.data!.project_id}/kanban`
+                            : `/meeting/${meetingId}/lobby`
+                        }
+                      >
+                        {phase.go.label}
+                      </Link>
+                    </>
+                  )}
               </div>
             )}
             {candidates.map((candidate) => {

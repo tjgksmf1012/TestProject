@@ -12,7 +12,6 @@ import base64
 import hashlib
 import hmac
 import json
-import os
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -84,7 +83,7 @@ class Settings(BaseSettings):
         return normalize_database_url(self.database_url)
 
     def uses_null_pool(self) -> bool:
-        return self.db_use_null_pool or os.getenv("VERCEL") == "1"
+        return self.db_use_null_pool
 
     # ── 스토리지 백엔드 (로컬 디스크 | Vercel Blob Private) ─
     # storage_backend: local | vercel_blob

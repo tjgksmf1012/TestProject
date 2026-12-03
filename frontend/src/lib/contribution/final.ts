@@ -251,10 +251,13 @@ export interface Restore {
  * "시스템 값과 다르니 이유를 적으라" 고 막습니다. 빈 칸은 원래
  * "시스템 값 그대로" 라는 뜻이고, 그 뜻이 맞습니다.
  */
-export function adjustmentsToRestore(finals: FinalRow[]): Map<number, Restore> {
+export function adjustmentsToRestore(
+  finals: FinalRow[],
+  unmeasured: ReadonlySet<number> = new Set(),
+): Map<number, Restore> {
   const out = new Map<number, Restore>();
   for (const f of finals) {
-    if (sameValue(f.final_value, f.system_value)) continue;
+    if (!unmeasured.has(f.user_id) && sameValue(f.final_value, f.system_value)) continue;
     out.set(f.user_id, { final_value: f.final_value, reason: f.reason ?? '' });
   }
   return out;
@@ -446,24 +449,15 @@ const percent = (value: number): string => `${value.toFixed(1)}%`;
  * **아무 화면도 보여주지 않았습니다.** 근거를 강제로 받아 놓고 감춰 두면
  * 받은 뜻이 없습니다 — 이의를 제기하려면 무엇에 대해서인지 알아야 합니다.
  */
-export function describeFinals(finals: FinalRow[], names: Map<number, string>): string {
+export function describeFinals(
+  finals: FinalRow[],
+  names: Map<number, string>,
+  unmeasured: ReadonlySet<number> = new Set(),
+): string {
   if (finals.length === 0) return '아직 아무도 확정하지 않았습니다.';
 
   const first = finals[0];
   if (first === undefined) return '아직 아무도 확정하지 않았습니다.';
-  /* ⚠️ **브라우저 달력이었습니다** (결함 334). `toLocaleString` 을 시간대
-     없이 부르면 보는 사람의 시간대로 찍힙니다 — 같은 순간을
-
-         서울   26. 9. 2. AM 1:30
-         뉴욕   26. 9. 1. PM 12:30
-
-     로 **날짜까지 갈라서** 보여 줍니다. 하필 이 값은 「누가 **언제**
-     확정했는가」 — 분쟁에서 제일 먼저 보는 줄입니다. 팀 달력 한 벌
-     (`Asia/Seoul`)로 그립니다 (결함 246).
-
-     ⚠️ 결함 287 이 `home/next.ts` 에서 같은 것을 고치고 「예전에는
-     `toLocaleString` 을 시간대 없이 불렀습니다」라고 적어 뒀는데, 그때
-     **이 자리와 레거시 기여도 화면은 안 봤습니다.** */
   const when = teamDateTime(first.confirmed_at) ?? first.confirmed_at;
 
   // ⚠️ `은(는)` 이 그대로 화면에 나오고 있었습니다 (결함 76).
@@ -473,7 +467,9 @@ export function describeFinals(finals: FinalRow[], names: Map<number, string>): 
       ? '확정했습니다(누가 눌렀는지는 기록에 없습니다)'
       : `${withJosa(who, '이가')} 확정했습니다`;
 
-  const adjusted = finals.filter((f) => !sameValue(f.final_value, f.system_value));
+  const adjusted = finals.filter(
+    (f) => unmeasured.has(f.user_id) || !sameValue(f.final_value, f.system_value),
+  );
   if (adjusted.length === 0) {
     // 그대로 두는 것도 **사람의 확정**입니다. 주어를 빼면 시스템이 정한
     // 것처럼 읽히고, 그게 `docs/05` §5 가 금지한 바로 그 그림입니다.
@@ -484,7 +480,8 @@ export function describeFinals(finals: FinalRow[], names: Map<number, string>): 
     const reason = f.reason?.trim() ?? '';
     const why = reason === '' ? '이유가 남아 있지 않습니다' : reason;
     const target = person(f.user_id, names);
-    return `${target} ${percent(f.final_value)}(시스템 ${percent(f.system_value)}, 이유: ${why})`;
+    const sysText = systemLabel(f.system_value, !unmeasured.has(f.user_id));
+    return `${target} ${percent(f.final_value)}(시스템 ${sysText}, 이유: ${why})`;
   });
   return `${when}에 ${did} — ${details.join(' · ')}`;
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -24,8 +25,16 @@ def get_engine() -> Engine:
             "pool_pre_ping": True,  # 유휴 커넥션이 끊겨도 조용히 재연결
             "echo": settings.debug,
         }
-        if settings.uses_null_pool() and not url.startswith("sqlite"):
-            kwargs["poolclass"] = NullPool
+        if not url.startswith("sqlite"):
+            if settings.uses_null_pool():
+                kwargs["poolclass"] = NullPool
+            elif os.getenv("VERCEL") == "1":
+                # Fluid Compute 웜 인스턴스에서 매 요청 TLS+SCRAM 재핸드셰이크를 피하면서
+                # 인스턴스당 커넥션 상한을 작게 유지한다 (Neon PgBouncer 호환).
+                kwargs["pool_size"] = 2
+                kwargs["max_overflow"] = 3
+                kwargs["pool_recycle"] = 120
+                kwargs["pool_timeout"] = 10
         _engine = create_engine(url, **kwargs)
     return _engine
 

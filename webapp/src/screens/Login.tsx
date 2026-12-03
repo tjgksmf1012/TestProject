@@ -121,6 +121,9 @@ export default function Login() {
 
   const switchMode = (nextMode: 'login' | 'signup') => {
     setMode(nextMode);
+    setName('');
+    setEmail('');
+    setPassword('');
     setError(null);
   };
 

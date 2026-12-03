@@ -212,7 +212,7 @@ function Card({
           </span>
         )}
         {(task.start_date != null || task.deadline !== null) && (
-          <span className="kcard__date num">
+          <span className={`kcard__date num${overdue ? ' is-overdue' : ''}`}>
             {task.start_date != null && task.deadline !== null
               ? `${task.start_date} ~ ${task.deadline}`
               : task.deadline ?? `시작 ${task.start_date}`}
@@ -331,18 +331,22 @@ function parseQuickFilter(raw: string | null): QuickFilter {
 export default function Kanban() {
   const params = useParams();
   const [searchParams] = useSearchParams();
-  const projectId = Number(params['projectId']);
+  const rawProjectId = Number(params['projectId']);
+  const validProjectId = Number.isInteger(rawProjectId) && rawProjectId > 0 ? rawProjectId : undefined;
+  const projectId = rawProjectId;
   const taskParam = Number(searchParams.get('task'));
   const focusedTaskId = Number.isInteger(taskParam) && taskParam > 0 ? taskParam : null;
   const assigneeParam = Number(searchParams.get('assignee'));
   const urlAssignee = Number.isInteger(assigneeParam) && assigneeParam > 0 ? assigneeParam : null;
-  const board = useTasks(projectId);
+  const board = useTasks(validProjectId);
   const { data: me } = useMe();
   const cannotLoad =
-    board.error == null
-      ? null
-      : describeLoadFailure('칸반', board.error instanceof ApiError ? board.error.status : null);
-  const membersQuery = useMembers(projectId);
+    validProjectId === undefined
+      ? describeLoadFailure('칸반', 404)
+      : board.error == null
+        ? null
+        : describeLoadFailure('칸반', board.error instanceof ApiError ? board.error.status : null);
+  const membersQuery = useMembers(validProjectId);
   const { createTask, patchTask, setAssignees, deleteTask } = useTaskMutations(projectId);
   const [overCol, setOverCol] = useState<string | null>(null);
   const [selectedAssignee, setSelectedAssignee] = useState<number | null>(urlAssignee);
@@ -531,10 +535,14 @@ export default function Kanban() {
     });
   }, [board.isSuccess, focusedTaskId, tasks]);
 
+  const createTitleRef = useRef<HTMLInputElement | null>(null);
+  const editTitleRef = useRef<HTMLInputElement | null>(null);
+
   const handleCreateTask = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim()) {
       setCreateTitleError('업무 제목을 입력해 주세요');
+      createTitleRef.current?.focus();
       return;
     }
     if (createDateProblem !== null) return;
@@ -570,6 +578,7 @@ export default function Kanban() {
     if (!editingTask) return;
     if (!editTitle.trim()) {
       setEditTitleError('업무 제목을 입력해 주세요');
+      editTitleRef.current?.focus();
       return;
     }
     if (editDateProblem !== null) return;
@@ -605,33 +614,35 @@ export default function Kanban() {
     <AppShell
       title="칸반"
       actions={
-        <div className="kboard-actions">
-          <div style={{ minWidth: '154px' }}>
-            <DiscordSelect
-              compact
-              ariaLabel="담당자별 필터"
-              value={selectedAssignee !== null ? String(selectedAssignee) : ''}
-              onChange={(val) => setSelectedAssignee(val ? Number(val) : null)}
-              options={[
-                { value: '', label: `전체 담당자 (${tasks.length})` },
-                ...people.map((p) => {
-                  const count = tasks.filter((t) => t.assignee_ids.includes(p.user_id)).length;
-                  return {
-                    value: String(p.user_id),
-                    label: `${p.name} (${count})`,
-                  };
-                }),
-              ]}
-            />
+        cannotLoad === null && board.isSuccess ? (
+          <div className="kboard-actions">
+            <div style={{ minWidth: '154px' }}>
+              <DiscordSelect
+                compact
+                ariaLabel="담당자별 필터"
+                value={selectedAssignee !== null ? String(selectedAssignee) : ''}
+                onChange={(val) => setSelectedAssignee(val ? Number(val) : null)}
+                options={[
+                  { value: '', label: `전체 담당자 (${tasks.length})` },
+                  ...people.map((p) => {
+                    const count = tasks.filter((t) => t.assignee_ids.includes(p.user_id)).length;
+                    return {
+                      value: String(p.user_id),
+                      label: `${p.name} (${count})`,
+                    };
+                  }),
+                ]}
+              />
+            </div>
+            <button
+              type="button"
+              className="btn btn--primary btn--sm"
+              onClick={() => openCreateModal('todo')}
+            >
+              + 새 업무
+            </button>
           </div>
-          <button
-            type="button"
-            className="btn btn--primary btn--sm"
-            onClick={() => openCreateModal('todo')}
-          >
-            + 새 업무
-          </button>
-        </div>
+        ) : undefined
       }
       meta={
         <span className="meta-chips">
@@ -664,7 +675,7 @@ export default function Kanban() {
           </button>
         </div>
       )}
-      {cannotLoad === null && tasks.length > 0 && (
+      {cannotLoad === null && board.isSuccess && tasks.length > 0 && (
         <div
           className={`kboard-filters kboard-filters--kanban${mobileFiltersOpen ? ' is-mobile-open' : ''}`}
           role="group"
@@ -768,6 +779,11 @@ export default function Kanban() {
         {cannotLoad !== null && (
           <div className="empty" style={{ alignSelf: 'flex-start', flex: 1 }}>
             {cannotLoad}
+          </div>
+        )}
+        {cannotLoad === null && board.isPending && (
+          <div className="empty" role="status" style={{ alignSelf: 'flex-start', flex: 1 }}>
+            업무 보드를 불러오는 중입니다…
           </div>
         )}
         {cannotLoad === null && board.isSuccess && tasks.length === 0 && (
@@ -902,6 +918,7 @@ export default function Kanban() {
               <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '13px' }}>
                 <span>제목 (필수)</span>
                 <input
+                  ref={createTitleRef}
                   type="text"
                   required
                   className="input"
@@ -1188,6 +1205,7 @@ export default function Kanban() {
               <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '13px' }}>
                 <span>제목</span>
                 <input
+                  ref={editTitleRef}
                   type="text"
                   required
                   className="input"

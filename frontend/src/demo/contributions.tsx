@@ -280,36 +280,42 @@ function Contributions() {
   // 누르면 같은 요청이 두 번 나갑니다 (결함 89).
   const [saving, setSaving] = useState(false);
 
-  const loadFinals = useCallback(async (people: Person[]): Promise<void> => {
-    const response = await get(`/api/projects/${projectId}/contributions/final`);
-    if (response === null || !response.ok) {
-      // 확정 조회가 실패해도 기여도 화면은 살아 있어야 합니다.
-      // ⚠️ 다만 **확정은 막습니다** — 저장된 조정을 모르는 채로 확정하면
-      // 남의 조정을 말없이 지웁니다 (결함 97).
-      setFinalState('');
-      setFinalsKnown(false);
-      return;
-    }
-    const body = (await response.json()) as { finals: FinalRow[] };
-    setFinalState(describeFinals(
-        body.finals,
-        // 결함 345 — 같은 이름 둘이면 「이하늘이 33% 로 확정」이 누구 말인지
-        // 알 수 없습니다. 이름표는 `@lib` 한 곳에서 붙입니다.
-        new Map(people.map((p) => [p.user_id, labelInList(p, people)])),
-      ));
-    // ⚠️ **판단은 `adjustmentsToRestore` 가 합니다.** 되돌릴 것이 없으면
-    // 비웁니다 — 남겨 두면 다시 그린 표에 지난 조정이 유령처럼 남습니다.
-    const saved = adjustmentsToRestore(body.finals);
-    setTyped(
-      new Map(
-        [...saved].map(([userId, row]) => [
-          userId,
-          { value: String(row.final_value), reason: row.reason ?? '' },
-        ]),
-      ),
-    );
-    setFinalsKnown(true);
-  }, []);
+  const loadFinals = useCallback(
+    async (people: Person[], unmeasuredIds: ReadonlySet<number> = new Set()): Promise<void> => {
+      const response = await get(`/api/projects/${projectId}/contributions/final`);
+      if (response === null || !response.ok) {
+        // 확정 조회가 실패해도 기여도 화면은 살아 있어야 합니다.
+        // ⚠️ 다만 **확정은 막습니다** — 저장된 조정을 모르는 채로 확정하면
+        // 남의 조정을 말없이 지웁니다 (결함 97).
+        setFinalState('');
+        setFinalsKnown(false);
+        return;
+      }
+      const body = (await response.json()) as { finals: FinalRow[] };
+      setFinalState(
+        describeFinals(
+          body.finals,
+          // 결함 345 — 같은 이름 둘이면 「이하늘이 33% 로 확정」이 누구 말인지
+          // 알 수 없습니다. 이름표는 `@lib` 한 곳에서 붙입니다.
+          new Map(people.map((p) => [p.user_id, labelInList(p, people)])),
+          unmeasuredIds,
+        ),
+      );
+      // ⚠️ **판단은 `adjustmentsToRestore` 가 합니다.** 되돌릴 것이 없으면
+      // 비웁니다 — 남겨 두면 다시 그린 표에 지난 조정이 유령처럼 남습니다.
+      const saved = adjustmentsToRestore(body.finals, unmeasuredIds);
+      setTyped(
+        new Map(
+          [...saved].map(([userId, row]) => [
+            userId,
+            { value: String(row.final_value), reason: row.reason ?? '' },
+          ]),
+        ),
+      );
+      setFinalsKnown(true);
+    },
+    [],
+  );
 
   const load = useCallback(async (): Promise<void> => {
     // ⭐ 명단은 **프로젝트** 단위입니다. 회의 단위로 받던 동안에는
@@ -340,8 +346,10 @@ function Contributions() {
       return;
     }
     const people = memberRes?.ok ? ((await memberRes.json()) as Person[]) : [];
-    setScreen({ k: 'ok', score: (await scoreRes.json()) as TeamScore, people });
-    await loadFinals(people);
+    const loadedScore = (await scoreRes.json()) as TeamScore;
+    setScreen({ k: 'ok', score: loadedScore, people });
+    const unmeasuredIds = new Set(loadedScore.members.filter(nothingMeasured).map((m) => m.user_id));
+    await loadFinals(people, unmeasuredIds);
   }, [loadFinals]);
 
   useEffect(() => {

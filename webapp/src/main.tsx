@@ -10,7 +10,7 @@ import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation } fr
 import { useMe } from './api/hooks.ts';
 import { ApiError } from './api/client.ts';
 import { pageTitle } from '@lib/shell/title.ts';
-import { authGate, describeLoadFailure, sessionIsOver } from '@lib/ui/load.ts';
+import { authGate, describeLoadFailure, sessionIsOver, shouldRetryQuery } from '@lib/ui/load.ts';
 import Login from './screens/Login.tsx';
 import Crashed from './screens/Crashed.tsx';
 const Home = lazy(() => import('./screens/Home.tsx'));
@@ -72,7 +72,8 @@ const queryClient = new QueryClient({
   mutationCache: new MutationCache({ onError: endSessionIfOver }),
   defaultOptions: {
     queries: {
-      retry: 1,
+      retry: (failureCount, error) =>
+        shouldRetryQuery(error instanceof ApiError ? error.status : null, failureCount),
       /**
        * ⭐ **창으로 돌아오면 다시 읽습니다.**
        *

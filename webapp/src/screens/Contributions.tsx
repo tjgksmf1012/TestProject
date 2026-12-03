@@ -159,12 +159,22 @@ export default function Contributions() {
     setRestored(false);
   }, [projectId]);
 
+  const systemValues = useMemo(
+    () => new Map(members.map((m) => [m.user_id, m.share])),
+    [members],
+  );
+
+  const unmeasured = useMemo(
+    () => new Set(members.filter(nothingMeasured).map((m) => m.user_id)),
+    [members],
+  );
+
   // 남이 조정해 둔 값을 빈칸으로 그리면 다음 확정에서 조용히 지워집니다 (결함 97).
   // 이미 확정한 값이 있으면 시스템 값으로 확정한 칸도 그대로 복원해 새로고침 후
   // "3칸 남음"으로 보이지 않게 합니다.
   useEffect(() => {
     if (restored || !finals.data || finals.data.finals.length === 0) return;
-    const restore = adjustmentsToRestore(finals.data.finals);
+    const restore = adjustmentsToRestore(finals.data.finals, unmeasured);
     const v: Record<number, string> = {};
     const r: Record<number, string> = {};
     for (const f of finals.data.finals) {
@@ -182,17 +192,7 @@ export default function Contributions() {
     setValues(v);
     setReasons(r);
     setRestored(true);
-  }, [restored, finals.data]);
-
-  const systemValues = useMemo(
-    () => new Map(members.map((m) => [m.user_id, m.share])),
-    [members],
-  );
-
-  const unmeasured = useMemo(
-    () => new Set(members.filter(nothingMeasured).map((m) => m.user_id)),
-    [members],
-  );
+  }, [restored, finals.data, unmeasured]);
 
   const drafts: Draft[] = members.map((m) => {
     const raw = values[m.user_id] ?? '';
@@ -509,7 +509,7 @@ export default function Contributions() {
                 남기고 전문은 `?` 로. */}
             {orderedFinals.length > 0 && (
               <p className="confirmbar__status status-ok" role="status">
-                <strong>확정 완료</strong> · {describeFinals(orderedFinals, peopleLabels)}
+                <strong>확정 완료</strong> · {describeFinals(orderedFinals, peopleLabels, unmeasured)}
               </p>
             )}
             <p className="confirmbar__notice">
@@ -519,7 +519,7 @@ export default function Contributions() {
                 lines={[
                   team.notice,
                   ...(orderedFinals.length > 0
-                    ? [describeFinals(orderedFinals, peopleLabels)]
+                    ? [describeFinals(orderedFinals, peopleLabels, unmeasured)]
                     : []),
                 ]}
               />
@@ -544,10 +544,13 @@ export default function Contributions() {
                         id={`final-${member.user_id}`}
                         className="input input--num"
                         inputMode="decimal"
+                        readOnly={confirmBlock === 'not-allowed'}
+                        aria-readonly={confirmBlock === 'not-allowed' || undefined}
                         placeholder={measured ? '값 입력' : '직접 입력'}
                         aria-label={`${name} 확정값 (%) — 시스템 ${system}`}
                         value={values[member.user_id] ?? ''}
                         onChange={(e) => {
+                          if (confirmBlock === 'not-allowed') return;
                           if (confirm.isSuccess || confirm.isError) confirm.reset();
                           setValues((prev) => ({ ...prev, [member.user_id]: e.target.value }));
                         }}
@@ -574,7 +577,7 @@ export default function Contributions() {
                   ) : (
                     unfilled > 0 && <span className="t12 faint num" style={{ fontSize: '11px' }}>({unfilled}명 미입력)</span>
                   )}
-                  {members.some((m) => !nothingMeasured(m)) && (
+                  {confirmBlock !== 'not-allowed' && members.some((m) => !nothingMeasured(m)) && (
                     <button
                       type="button"
                       className="btn btn--ghost btn--sm"
@@ -641,11 +644,14 @@ export default function Contributions() {
                       <input
                         id={`reason-${d.user_id}`}
                         className="input"
+                        readOnly={confirmBlock === 'not-allowed'}
+                        aria-readonly={confirmBlock === 'not-allowed' || undefined}
                         placeholder="시스템 값과 다르게 정한 이유"
                         value={reasons[d.user_id] ?? ''}
-                        onChange={(e) =>
-                          setReasons((prev) => ({ ...prev, [d.user_id]: e.target.value }))
-                        }
+                        onChange={(e) => {
+                          if (confirmBlock === 'not-allowed') return;
+                          setReasons((prev) => ({ ...prev, [d.user_id]: e.target.value }));
+                        }}
                       />
                     </label>
                   );

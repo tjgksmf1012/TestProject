@@ -258,25 +258,26 @@ def build(data: PeriodInput, report_type: ReportType) -> dict[str, Any]:
         holes.append("GitHub 연결 전 활동 — 아직 훑지 않아 보이지 않습니다")
     skipped_visible = [c for c in data.skipped_categories if c != "코드"]
     if skipped_visible:
-        # ⛔ **여기서 이유를 지어내고 있었습니다** (결함 311). 예전 문장은
-        #    「**가중치가 0이라** 계산에서 빠진 영역」이었는데, 이 목록을
-        #    만드는 자는 `scoring.py` 의
-        #        skipped = [c for c in Category if team_totals[c] <= 0]
-        #    입니다 — 재는 것은 **가중치가 아니라 팀의 활동량**입니다.
-        #    갓 만든 프로젝트에서 여섯 영역이 전부 여기 실렸고, 그중
-        #    코드(35%)·업무(30%)는 그 사람의 가장 큰 가중치였습니다.
-        #    **밖으로 나가는 문서**가 「네 코드는 0으로 쳤다」고 말한 셈입니다.
-        #
-        #    ⚠️ 불변식 ③ 과도 반대입니다 — 「측정 불가 ≠ 0점」인데 「가중치
-        #    0」은 **일부러 안 세기로 했다**는 뜻으로 읽힙니다. 화면은 같은
-        #    목록을 「이번 계산에서 빠졌습니다」라고만 적고 이유를 안 붙입니다
-        #    (`contribution/view.ts`). 두 자리가 **같은 사실**을 말해야 합니다.
-        holes.append(
-            "팀 전체에 기록된 활동이 없어 계산에서 빠진 영역: "
-            + ", ".join(skipped_visible)
-            + " — 아무도 안 했다는 뜻이 아니라 이 계산에 잡힌 것이 없다는 뜻입니다"
+        manual_task_areas = (
+            [c for c in skipped_visible if c in ("업무", "일정 준수")]
+            if data.tasks_done > 0
+            else []
         )
-    for p in data.people:
+        empty_areas = [c for c in skipped_visible if c not in manual_task_areas]
+        if empty_areas:
+            holes.append(
+                "팀 전체에 기록된 활동이 없어 계산에서 빠진 영역: "
+                + ", ".join(empty_areas)
+                + " — 아무도 안 했다는 뜻이 아니라 이 계산에 잡힌 것이 없다는 뜻입니다"
+            )
+        if manual_task_areas:
+            holes.append(
+                "자동 계산에 넣지 않은 영역: "
+                + ", ".join(manual_task_areas)
+                + f" — 완료한 업무 {data.tasks_done}건은 회의 후보 승인이 아닌 "
+                "직접 등록(또는 담당자 미지정) 업무라 자동 기여 계산에서는 뺐습니다"
+            )
+    for p in sorted(data.people, key=lambda person: (person.name, person.role)):
         for hole in p.gaps:
             holes.append(f"{p.name} — {hole}")
 

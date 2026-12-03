@@ -60,7 +60,9 @@ const EMPTY_TICKS = ['0분', '7', '13', '20', '27', '33', '40분'];
 
 export default function Lobby() {
   const params = useParams();
-  const meetingId = Number(params['meetingId']);
+  const rawMeetingId = Number(params['meetingId']);
+  const hasValidId = Number.isInteger(rawMeetingId) && rawMeetingId > 0;
+  const meetingId = hasValidId ? rawMeetingId : 0;
   const [pollStatus, setPollStatus] = useState<string | undefined>(undefined);
   const shouldPollLive =
     pollStatus === undefined ||
@@ -177,10 +179,12 @@ export default function Lobby() {
      회의」 와 구별이 안 됩니다. 설정·기여도는 결함 211 에서 고쳤고,
      여기가 빠져 있었습니다. */
   const loadError = meeting.error ?? consent.error;
-  const cannotLoad =
-    loadError == null
+  const cannotLoad = !hasValidId
+    ? describeLoadFailure('회의', 404)
+    : loadError == null
       ? null
       : describeLoadFailure('회의', loadError instanceof ApiError ? loadError.status : null);
+  const lobbyLoading = cannotLoad === null && (meeting.isPending || consent.isPending);
 
   // 위에서 이미 구했습니다 — 같은 판단을 두 번 부르지 않습니다.
   const phase = roomPhase;
@@ -241,13 +245,15 @@ export default function Lobby() {
            아무도 참가하지 않았습니다」 는 볼 권한이 없는 사람에게 거짓입니다. */
         cannotLoad !== null
           ? ''
-          : phase.canStart
-            ? room.message
-            : describeMeetingStatus(meeting.data?.status ?? '')
+          : lobbyLoading
+            ? '회의 정보를 불러오는 중…'
+            : phase.canStart
+              ? room.message
+              : describeMeetingStatus(meeting.data?.status ?? '')
       }
       actions={
         <div className="appbar__actions">
-          {cannotLoad !== null ? null : (
+          {cannotLoad !== null || lobbyLoading ? null : (
           <>
           {/* ⚠️ **막았으면 갈 곳을 줍니다.** 예전에는 `needs_review` 만
               보고 「업무 후보 검토」를 그렸고, 검토가 끝난 회의(`confirmed`)
@@ -339,7 +345,20 @@ export default function Lobby() {
         {cannotLoad !== null ? (
           <section className="pane">
             <div className="pane__body">
-              <div className="empty">{cannotLoad}</div>
+              <div className="empty">
+                <p style={{ margin: '0 0 var(--sp-4)' }}>{cannotLoad}</p>
+                <Link className="btn btn--secondary btn--sm" to="/">
+                  홈으로 돌아가기
+                </Link>
+              </div>
+            </div>
+          </section>
+        ) : lobbyLoading ? (
+          <section className="pane">
+            <div className="pane__body">
+              <div className="empty" role="status">
+                회의 정보를 불러오는 중입니다…
+              </div>
             </div>
           </section>
         ) : (

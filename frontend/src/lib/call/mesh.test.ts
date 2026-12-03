@@ -92,6 +92,22 @@ describe('classifyRemoteVideoKind — 원격 카메라·화면 공유 구분', (
   it('메타데이터가 아직 도착 전이면 camera 기본값으로 즉시 렌더한다', () => {
     strictEqual(classifyRemoteVideoKind('remote-xyz', undefined, 1), 'camera');
   });
+
+  it('SDP msid 로 보존되는 streamId 가 있으면 재협상 시에도 카메라·화면공유를 정확히 가른다', () => {
+    const meta: PeerMediaMeta = {
+      cam: true,
+      screen: true,
+      hand: false,
+      camTrackId: 'old-cam-track',
+      screenTrackId: 'old-scr-track',
+      camStreamId: 'stream-cam-a',
+      screenStreamId: 'stream-scr-b',
+      micMuted: true,
+      micReady: true,
+    };
+    strictEqual(classifyRemoteVideoKind('reneg-track-1', meta, 2, 'stream-cam-a'), 'camera');
+    strictEqual(classifyRemoteVideoKind('reneg-track-2', meta, 2, 'stream-scr-b'), 'screen');
+  });
 });
 
 describe('planPeers', () => {

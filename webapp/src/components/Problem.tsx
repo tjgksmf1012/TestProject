@@ -35,6 +35,7 @@ export function Problem({
   id,
   tone = 'failed',
   inline = false,
+  srOnly = false,
 }: {
   /** 없으면 껍데기만 남고 아무 말도 안 합니다 — 라이브 영역은 그대로 삽니다. */
   children?: ReactNode;
@@ -42,11 +43,13 @@ export function Problem({
   tone?: 'failed' | 'incomplete';
   /** 버튼과 같은 줄에 설 때. 바깥 여백을 지웁니다. */
   inline?: boolean;
+  /** 미수정 초기 상태처럼 시각적으로는 숨기되 aria-describedby 낭독기 설명만 유지할 때. */
+  srOnly?: boolean;
 }) {
   const empty = children === null || children === undefined || children === false;
   return (
     <p
-      className={`disabled-reason${inline ? ' disabled-reason--inline' : ''}${empty ? ' disabled-reason--empty' : ''}`}
+      className={`disabled-reason${inline ? ' disabled-reason--inline' : ''}${empty ? ' disabled-reason--empty' : ''}${srOnly && !empty ? ' visually-hidden' : ''}`}
       {...(id !== undefined ? { id } : {})}
       role={tone === 'failed' ? 'alert' : 'status'}
     >

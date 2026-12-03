@@ -534,11 +534,11 @@ export default function Home() {
       }
       actions={
         <div className="appbar__actions">
-          <button type="button" className="btn btn--ghost btn--sm" onClick={start('create')}>
+          <button type="button" className="btn btn--secondary btn--sm" onClick={start('create')}>
             + 새 프로젝트
           </button>
-          <button type="button" className="btn btn--ghost btn--sm" onClick={start('join')}>
-            초대 코드
+          <button type="button" className="btn btn--secondary btn--sm" onClick={start('join')}>
+            초대 코드로 참가
           </button>
         </div>
       }
@@ -617,6 +617,11 @@ export default function Home() {
               </div>
             )}
 
+            {projectsQuery.isPending && (
+              <div className="empty" role="status">
+                워크스페이스를 불러오는 중입니다…
+              </div>
+            )}
             {projectsQuery.isSuccess && project === undefined && (
               <div className="empty">
                 <p style={{ margin: 0 }}>{emptyProjectsMessage()}</p>
@@ -661,7 +666,7 @@ export default function Home() {
                     채팅
                   </Link>
                   {project.member_count <= 1 && (
-                    <Link to={`/project/${project.project_id}/settings/general`} className="btn btn--ghost btn--sm">
+                    <Link to={`/project/${project.project_id}/settings/general`} className="btn btn--secondary btn--sm">
                       팀원 초대
                     </Link>
                   )}

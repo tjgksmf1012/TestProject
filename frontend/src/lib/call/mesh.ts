@@ -63,25 +63,32 @@ export function isPolitePeer(me: number, other: number): boolean {
   return !shouldInitiate(me, other);
 }
 
-/** 피어 간 제어 채널(`tf-ctrl`)로 주고받는 구조화 미디어 메타데이터. */
+/** 피어 간 제어 채널(`tf-ctrl`) 및 시그널링 `meta` 로 주고받는 미디어 상태. */
 export interface PeerMediaMeta {
   cam: boolean;
   screen: boolean;
   hand: boolean;
   camTrackId: string | null;
   screenTrackId: string | null;
+  camStreamId?: string | null;
+  screenStreamId?: string | null;
+  micMuted?: boolean;
+  micReady?: boolean;
 }
 
 /** 수신한 원격 비디오 트랙이 카메라인지 화면 공유인지 판별한다. */
 export function classifyRemoteVideoKind(
   trackId: string,
   meta: PeerMediaMeta | undefined,
-  knownVideoTrackCount: number,
+  _knownVideoTrackCount: number,
+  streamId?: string | null,
 ): 'camera' | 'screen' {
+  if (meta?.screenStreamId && streamId && meta.screenStreamId === streamId) return 'screen';
+  if (meta?.camStreamId && streamId && meta.camStreamId === streamId) return 'camera';
   if (meta?.screenTrackId && meta.screenTrackId === trackId) return 'screen';
   if (meta?.camTrackId && meta.camTrackId === trackId) return 'camera';
   if (meta?.screen && !meta.cam) return 'screen';
-  if (knownVideoTrackCount > 1 && meta?.screen) return 'screen';
+  if (meta?.cam && !meta.screen) return 'camera';
   return 'camera';
 }
 

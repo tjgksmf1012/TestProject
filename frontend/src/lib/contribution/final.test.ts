@@ -200,6 +200,26 @@ describe('확정 상태 문구', () => {
     );
     strictEqual(text.includes('이유가 남아 있지 않습니다'), true);
   });
+
+  it('⭐ 측정 불가(unmeasured) 팀원을 확정했을 때 시스템 0.0% 로 적지 않는다 (QA-07 · 불변식 #3)', () => {
+    const unmeasured = new Set([2]);
+    const text = describeFinals(
+      [row({ user_id: 2, system_value: 0, final_value: 34, adjusted_by: 1, reason: '오프라인 설계 주도' })],
+      NAMES,
+      unmeasured,
+    );
+    strictEqual(text.includes('시스템 0.0%'), false);
+    strictEqual(text.includes('시스템 —'), true);
+    strictEqual(text.includes('오프라인 설계 주도'), true);
+
+    const zeroText = describeFinals(
+      [row({ user_id: 2, system_value: 0, final_value: 0, adjusted_by: 1, reason: '중도 합류 전 기간' })],
+      NAMES,
+      unmeasured,
+    );
+    strictEqual(zeroText.includes('시스템 값 그대로입니다'), false);
+    strictEqual(zeroText.includes('시스템 —'), true);
+  });
 });
 
 describe('저장된 조정을 입력칸에 되돌려 놓기 (결함 97)', () => {

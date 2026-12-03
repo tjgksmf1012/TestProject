@@ -1143,3 +1143,58 @@ def test_the_report_and_the_minutes_group_statuses_the_same_way():
         if by_report != by_minutes:
             disagree.append(f"{status.value}: 보고서={by_report} · 회의록={by_minutes}")
     assert not disagree, "두 builder 가 상태를 다르게 가릅니다:\n  " + "\n  ".join(disagree)
+
+
+def test_report_holes_are_sorted_by_name_and_distinguish_manual_tasks():
+    """QA-10 — 못 잰 것 사람별 항목도 이름순을 지키고, 직접 등록 완료 업무와 활동 0건을 가른다."""
+    from teamflow.reports import period as period_builder
+
+    content = period_builder.build(
+        period_builder.PeriodInput(
+            project_name="팀",
+            people=[
+                period_builder.Person(
+                    name="김가영",
+                    role="기획",
+                    measured=False,
+                    range_low=0.0,
+                    range_high=100.0,
+                    confidence=0.0,
+                    confidence_label="낮음",
+                    reasons=[],
+                    evidence_count=0,
+                    gaps=["아직 기록된 활동이 없습니다"],
+                    final_value=None,
+                    final_reason=None,
+                ),
+                period_builder.Person(
+                    name="강보람",
+                    role="개발",
+                    measured=False,
+                    range_low=0.0,
+                    range_high=100.0,
+                    confidence=0.0,
+                    confidence_label="낮음",
+                    reasons=[],
+                    evidence_count=0,
+                    gaps=["아직 기록된 활동이 없습니다"],
+                    final_value=None,
+                    final_reason=None,
+                ),
+            ],
+            tasks_done=1,
+            skipped_categories=["업무", "문서"],
+            period_start=datetime(2026, 8, 23, 15, tzinfo=UTC),
+            period_end=datetime(2026, 8, 30, 15, tzinfo=UTC),
+        ),
+        ReportType.FINAL,
+    )
+    holes = _holes(content)
+    person_holes = [h for h in holes if " — 아직 기록된 활동이 없습니다" in h]
+    assert person_holes == [
+        "강보람 — 아직 기록된 활동이 없습니다",
+        "김가영 — 아직 기록된 활동이 없습니다",
+    ]
+    assert any("팀 전체에 기록된 활동이 없어 계산에서 빠진 영역: 문서" in h for h in holes)
+    assert any("자동 계산에 넣지 않은 영역: 업무" in h for h in holes)
+

@@ -148,7 +148,12 @@ function RoleSection({ mine, save }: { mine: Member | undefined; save: ReturnTyp
         >
           저장
         </button>
-        <Problem id="role-problem" tone="incomplete" inline>
+        <Problem
+          id="role-problem"
+          tone="incomplete"
+          inline
+          srOnly={!dirty && roleBlocked === '바꾼 것이 없습니다'}
+        >
           {justSaved && roleBlocked === '바꾼 것이 없습니다' ? null : roleBlocked}
         </Problem>
         {justSaved && <span className="status-ok" role="status">저장됐습니다</span>}
@@ -223,7 +228,13 @@ function ProfileSection({ save }: { save: ReturnType<typeof useSettingsMutations
         {avatarValue !== null ? (
           <img className="member-row__avatar" style={{ width: 96, height: 96, flexBasis: 96 }} src={avatarValue} alt="내 프로필 사진" />
         ) : (
-          <div className="member-row__avatar" style={{ width: 96, height: 96, flexBasis: 96 }} aria-label="사진 없음" />
+          <div
+            className="member-row__avatar"
+            style={{ width: 96, height: 96, flexBasis: 96, fontSize: 'var(--fs-26)' }}
+            aria-label="사진 없음"
+          >
+            {(nameValue.trim()[0] ?? me?.name?.trim()[0] ?? '?').toUpperCase()}
+          </div>
         )}
         <div style={{ flex: 1 }}>
           <label className="field">
@@ -345,7 +356,12 @@ function ProfileSection({ save }: { save: ReturnType<typeof useSettingsMutations
         {/* ⚠️ `aria-describedby` 가 **없는 id 를 가리키면** 낭독기에는
             아무 말도 안 됩니다 — 사유가 없는 것보다 나쁩니다. 처음에
             이 자리를 안 만들어 놓고 가리켰습니다 (결함 234). */}
-        <Problem id="profile-problem" tone="incomplete" inline>
+        <Problem
+          id="profile-problem"
+          tone="incomplete"
+          inline
+          srOnly={!dirty && profileBlocked === '바꾼 것이 없습니다'}
+        >
           {saved && !dirty && profileBlocked === '바꾼 것이 없습니다' ? null : profileBlocked}
         </Problem>
         {dirty && profileBlocked === null && (
@@ -425,7 +441,9 @@ function MembersSection({
             {member.avatar !== null ? (
               <img className="member-row__avatar" src={member.avatar} alt="" />
             ) : (
-              <span className="member-row__avatar" aria-hidden="true" />
+              <span className="member-row__avatar" aria-hidden="true">
+                {(member.name.trim()[0] ?? '?').toUpperCase()}
+              </span>
             )}
             <div>
               <div className="member-row__name">
@@ -434,6 +452,9 @@ function MembersSection({
                 {memberLabel}
                 {/* 등급은 **글자**입니다. 색이나 길이로 줄 세우지 않습니다. */}
                 <span className="member-row__rank">{roleLabel(member.project_role)}</span>
+                {worthShowing(member.presence) && (
+                  <span className="presence">● {presenceLabel(member.presence)}</span>
+                )}
               </div>
               <div className="member-row__roles">{describeRoles(member.role_shares)}</div>
               {/* 이름표를 붙여도 두 줄이 똑같은 경우 (둘 다 GitHub 미연결).
@@ -443,9 +464,6 @@ function MembersSection({
               )}
               {member.bio !== null && member.bio !== '' && <div className="t12 muted">{member.bio}</div>}
             </div>
-            {worthShowing(member.presence) && (
-              <span className="presence">● {presenceLabel(member.presence)}</span>
-            )}
             {canGive.length > 0 && (
               <div className="member-row__act" style={{ minWidth: '132px' }}>
                 <span className="vh">{memberLabel} 등급</span>
@@ -609,6 +627,7 @@ function GeneralSection({
   const [copyLabel, setCopyLabel] = useState('코드 복사');
   const [copyNote, setCopyNote] = useState<string | null>(null);
   const [inviteEmail, setInviteEmail] = useState('');
+  const [emailTouched, setEmailTouched] = useState(false);
   const [inviteNote, setInviteNote] = useState<string | null>(null);
   const [inviteFailNote, setInviteFailNote] = useState<string | null>(null);
   const emailInvitePerm = manageBlockedBecause(myRole, '이메일 초대 보내기');
@@ -626,10 +645,13 @@ function GeneralSection({
         <input
           className="input"
           id="title-input"
+          readOnly={renameBlocked !== null}
+          aria-readonly={renameBlocked !== null || undefined}
           aria-invalid={problem !== null && value !== null}
           aria-describedby="title-problem"
           value={input}
           onChange={(e) => {
+            if (renameBlocked !== null) return;
             setSaved(false);
             setValue(e.target.value);
           }}
@@ -638,59 +660,87 @@ function GeneralSection({
       <div className="two-col" style={{ marginTop: 'var(--sp-4)', gap: 'var(--sp-4)' }}>
         <div className="field">
           <span className="field__label">프로젝트 시작일</span>
-          <DatePicker
-            id="project-start-date"
-            ariaLabel="프로젝트 시작일"
-            value={startInput || null}
-            onChange={(v) => {
-              setSaved(false);
-              setStartVal(v ?? '');
-            }}
-          />
+          {renameBlocked !== null ? (
+            <input
+              className="input"
+              id="project-start-date"
+              readOnly
+              aria-readonly="true"
+              aria-label="프로젝트 시작일"
+              value={startInput || '미정'}
+            />
+          ) : (
+            <DatePicker
+              id="project-start-date"
+              ariaLabel="프로젝트 시작일"
+              value={startInput || null}
+              onChange={(v) => {
+                setSaved(false);
+                setStartVal(v ?? '');
+              }}
+            />
+          )}
         </div>
         <div className="field">
           <span className="field__label">프로젝트 마감일 (달력·일정 진단에 반영)</span>
-          <DatePicker
-            id="project-deadline-date"
-            ariaLabel="프로젝트 마감일"
-            value={deadlineInput || null}
-            onChange={(v) => {
-              setSaved(false);
-              setDeadlineVal(v ?? '');
-            }}
-          />
+          {renameBlocked !== null ? (
+            <input
+              className="input"
+              id="project-deadline-date"
+              readOnly
+              aria-readonly="true"
+              aria-label="프로젝트 마감일"
+              value={deadlineInput || '미정'}
+            />
+          ) : (
+            <DatePicker
+              id="project-deadline-date"
+              ariaLabel="프로젝트 마감일"
+              value={deadlineInput || null}
+              onChange={(v) => {
+                setSaved(false);
+                setDeadlineVal(v ?? '');
+              }}
+            />
+          )}
         </div>
       </div>
       <div className="field" style={{ marginTop: 'var(--sp-4)' }}>
         <span className="field__label">프로젝트 상태</span>
-        <div className="sec__row" style={{ gap: 'var(--sp-4)', alignItems: 'center' }}>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--sp-2)', cursor: 'pointer' }}>
-            <input
-              type="radio"
-              name="project-status"
-              value="active"
-              checked={statusInput === 'active'}
-              onChange={() => {
-                setSaved(false);
-                setStatusVal('active');
-              }}
-            />
-            <span>진행 중</span>
-          </label>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--sp-2)', cursor: 'pointer' }}>
-            <input
-              type="radio"
-              name="project-status"
-              value="finished"
-              checked={statusInput === 'finished'}
-              onChange={() => {
-                setSaved(false);
-                setStatusVal('finished');
-              }}
-            />
-            <span>종료됨</span>
-          </label>
-        </div>
+        {renameBlocked !== null ? (
+          <p className="t13 muted" style={{ margin: 0 }}>
+            {statusInput === 'finished' ? '종료됨' : '진행 중'}
+          </p>
+        ) : (
+          <div className="sec__row" style={{ gap: 'var(--sp-4)', alignItems: 'center' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--sp-2)', cursor: 'pointer' }}>
+              <input
+                type="radio"
+                name="project-status"
+                value="active"
+                checked={statusInput === 'active'}
+                onChange={() => {
+                  setSaved(false);
+                  setStatusVal('active');
+                }}
+              />
+              <span>진행 중</span>
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--sp-2)', cursor: 'pointer' }}>
+              <input
+                type="radio"
+                name="project-status"
+                value="finished"
+                checked={statusInput === 'finished'}
+                onChange={() => {
+                  setSaved(false);
+                  setStatusVal('finished');
+                }}
+              />
+              <span>종료됨</span>
+            </label>
+          </div>
+        )}
         {statusInput === 'finished' && (
           <p className="t12 muted" style={{ marginTop: 'var(--sp-2)' }}>
             종료됨으로 저장하면 달력 지연 표시가 중단되며, 남아 있는 임시 음성 자료가 정리됩니다.
@@ -741,7 +791,12 @@ function GeneralSection({
         >
           저장
         </button>
-        <Problem id="title-problem" tone="incomplete" inline>
+        <Problem
+          id="title-problem"
+          tone="incomplete"
+          inline
+          srOnly={!dirty && renameBlocked === null && titleBlocked === '바꾼 것이 없습니다'}
+        >
           {saved && !dirty && titleBlocked === '바꾼 것이 없습니다' ? null : titleBlocked}
         </Problem>
         {saved && !dirty && <span className="status-ok" role="status">저장됐습니다</span>}
@@ -800,16 +855,22 @@ function GeneralSection({
       </Disclosure>
       <div className="field" style={{ marginTop: 'var(--sp-5)' }}>
         <label className="field__label" htmlFor="invite-email-input">
-          이메일로 초대 보내기 (SMTP 설정 시)
+          이메일로 초대 보내기
         </label>
         <div className="sec__row">
           <input
             className="input"
             id="invite-email-input"
             type="email"
+            readOnly={emailInvitePerm !== null}
+            aria-readonly={emailInvitePerm !== null || undefined}
             placeholder="teammate@example.com"
             value={inviteEmail}
+            onBlur={() => {
+              if (inviteEmail !== '') setEmailTouched(true);
+            }}
             onChange={(e) => {
+              if (emailInvitePerm !== null) return;
               setInviteEmail(e.target.value);
               setInviteNote(null);
               setInviteFailNote(null);
@@ -823,6 +884,7 @@ function GeneralSection({
             onClick={() => {
               if (sendInvite.isPending) return;
               if (emailInviteBlocked !== null) {
+                setEmailTouched(true);
                 document.getElementById('invite-email-input')?.focus();
                 return;
               }
@@ -832,6 +894,7 @@ function GeneralSection({
                 onSuccess: (res) => {
                   if (res.sent) {
                     setInviteEmail('');
+                    setEmailTouched(false);
                     setInviteFailNote(null);
                     setInviteNote(res.message);
                   } else {
@@ -846,7 +909,11 @@ function GeneralSection({
           </button>
         </div>
       </div>
-      <Problem id="invite-email-blocked" tone="incomplete">
+      <Problem
+        id="invite-email-blocked"
+        tone="incomplete"
+        srOnly={!emailTouched && emailInvitePerm === null && inviteEmail === ''}
+      >
         {emailInviteBlocked}
       </Problem>
       {inviteNote !== null && <p className="status-ok" role="status">{inviteNote}</p>}

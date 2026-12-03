@@ -370,6 +370,7 @@ button.rail__item {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -791,9 +792,10 @@ button.rail__item {
    `aria-disabled` 로 옮겼습니다). 그래도 규칙을 남겨 두면 **다음에 하나
    생기는 순간** 2.91:1 이 됩니다. */
 .btn:disabled {
-  background: var(--c-evidence-tint);
-  color: var(--c-evidence);
-  border-color: var(--c-evidence-line);
+  background: var(--c-sunken);
+  color: var(--c-ink-faint);
+  border-color: var(--c-line);
+  box-shadow: none;
   cursor: not-allowed;
 }
 
@@ -838,6 +840,13 @@ button.rail__item {
   background: var(--c-surface);
 }
 .input--num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.input[readonly],
+.textarea[readonly] {
+  background: var(--c-sunken);
+  color: var(--c-ink-muted);
+  border-color: var(--c-line);
+  cursor: default;
+}
 
 /* ==========================================================================
    고르는 칸 — Radix Select / 날짜 달력 (수정 지시서 v2 F7·F8)
@@ -1567,12 +1576,25 @@ details.disc > .disc__body {
 }
 .member-row__avatar {
   width: 32px; height: 32px; border-radius: 50%;
-  object-fit: cover; background: var(--c-sunken);
+  object-fit: cover; background: var(--c-evidence-tint);
+  border: 1px solid var(--c-evidence-line);
+  color: var(--c-evidence);
+  font-size: var(--fs-13);
+  font-weight: var(--fw-bold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: 0 0 32px;
 }
-.member-row__name { font-weight: var(--fw-medium); }
+.member-row__name {
+  font-weight: var(--fw-medium);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
 .member-row__roles { font-family: var(--font-mono); font-size: var(--fs-12); color: var(--c-ink-muted); }
-.presence { font-size: var(--fs-12); color: var(--c-ok); margin-left: auto; }
+.presence { font-size: var(--fs-12); color: var(--c-ok); margin-left: var(--sp-1); flex-shrink: 0; }
 
 .status-ok { color: var(--c-ok); font-size: var(--fs-12); }
 
@@ -1640,6 +1662,15 @@ details.disc > .disc__body {
 .mrow__action { text-align: right; }
 .mrow__none { font-family: var(--font-mono); color: var(--c-ink-faint); }
 .mrow__action .btn { text-decoration: none; }
+.mrow__action .btn--ghost {
+  border-color: var(--c-line);
+  color: var(--c-ink);
+  background: var(--c-surface);
+}
+.mrow__action .btn--ghost:hover:not(:disabled):not([aria-disabled='true']) {
+  background: var(--c-sunken);
+  border-color: var(--c-line-strong);
+}
 
 /* ⚠️ **좁은 폭에서 이 줄이 통째로 무너졌습니다** (결함 213). 위 6칸은
    47.5rem(=760px)이 **고정**이라, 창을 반으로 줄이면 `minmax(0, 1fr)` 인
@@ -1794,6 +1825,8 @@ details.disc > .disc__body {
   border: 1px solid var(--c-line);
   border-radius: var(--r-sm);
   padding: 0 var(--sp-2);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 /* 마감이 지난 것은 색이 아니라 **낱말**로 말합니다 — 황토는 이 저장소에서
    "못 잼" 이라는 뜻이라, 지난 마감에 쓰면 색 어휘가 무너집니다. */
@@ -2273,9 +2306,10 @@ a.chain__link:hover { border-color: var(--c-evidence); }
    점선과 흙빛으로 그리는 것과 같은 문법입니다. 무엇이 모자란지는 옆의 조건
    칩(`●`/`○`)과 `disabled-reason` 이 이미 말합니다. */
 .btn--unmet {
-  background: var(--c-evidence-tint);
-  color: var(--c-evidence);
-  border-color: var(--c-evidence-line);
+  background: var(--c-sunken);
+  color: var(--c-ink-faint);
+  border-color: var(--c-line);
+  box-shadow: none;
 }
 /* ⛔ 여기 `.notice { display: flex; align-items: center; gap: … }` 가
    **모든** 안내 상자에 걸려 있었습니다 (결함 188).
@@ -4692,6 +4726,12 @@ input[type="checkbox"] {
   border: 1px solid var(--c-line);
   color: var(--c-ink-muted);
 }
+.kcard__date.is-overdue {
+  background: var(--c-unknown-tint);
+  border-color: var(--c-unknown-line);
+  color: var(--c-unknown);
+  font-weight: var(--fw-semibold);
+}
 
 .kcard__foot {
   display: flex;
@@ -5051,7 +5091,7 @@ input[type="checkbox"] {
 .settings-room__body { overflow: auto; display: grid; gap: 16px; }
 .settings-room form { display: grid; gap: 12px; }
 
-.demo-lab { overflow: auto; max-width: 68rem; margin-inline: auto; padding-bottom: var(--sp-8); }
+.demo-lab { overflow: visible; max-width: 68rem; margin-inline: auto; padding-bottom: var(--sp-8); }
 .demo-lab__section { display: grid; gap: 14px; padding: 20px; align-content: start; }
 .demo-lab form { display: grid; gap: 12px; }
 .demo-lab__hero { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
@@ -5066,7 +5106,10 @@ input[type="checkbox"] {
 .demo-lab__subhead { font-size: var(--fs-13); font-weight: 700; margin: 0 0 6px; }
 .demo-lab__list { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: var(--fs-13); }
 .demo-lab__arch { margin-top: 8px; }
-.demo-lab__cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 12px; margin-top: 12px; }
+.demo-lab__cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+@media (max-width: 38rem) {
+  .demo-lab__cards { grid-template-columns: 1fr; }
+}
 .demo-lab__card { padding: 16px; display: grid; gap: 6px; align-content: start; }
 .demo-lab__card h3 { margin: 0; font-size: var(--fs-14); font-weight: 700; }
 
@@ -5438,10 +5481,17 @@ input[type="checkbox"] {
   border-color: var(--c-line);
 }
 .dc-pip--room {
-  width: min(380px, calc(100vw - 24px));
+  width: min(390px, calc(100vw - 24px));
   z-index: 120;
 }
-.dc-pip__actions { display: flex; gap: 6px; }
+.dc-pip__body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.dc-pip__actions { display: flex; gap: 6px; flex-shrink: 0; }
 .dc-sec-title--flush { margin-bottom: 0; }
 .dc-sub--lead { margin-bottom: 14px; }
 .dc-problem--spaced,
@@ -5691,6 +5741,8 @@ input[type="checkbox"] {
   border: 1px solid var(--c-line);
   background: var(--c-sunken);
   color: var(--c-ink-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .tf-notice-kind.is-urgent {
   color: var(--c-unknown);
@@ -5920,13 +5972,17 @@ input[type="checkbox"] {
   grid-template-columns: minmax(13rem, 16rem) minmax(0, 1fr);
   gap: var(--sp-4);
   align-items: stretch;
-  min-height: calc(100vh - 9.5rem);
+  flex: 1 1 0;
+  min-height: 0;
 }
 
 @media (max-width: 52rem) {
   .tf-chat-layout {
-    grid-template-columns: 1fr;
-    min-height: auto;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    gap: var(--sp-2);
   }
 }
 
@@ -6114,7 +6170,8 @@ input[type="checkbox"] {
   border: 1px solid var(--c-line);
   border-radius: var(--r-md);
   background: var(--c-surface);
-  min-height: 28rem;
+  min-height: 0;
+  height: 100%;
   overflow: hidden;
 }
 
@@ -6142,13 +6199,14 @@ input[type="checkbox"] {
 }
 
 .tf-chat-stream {
-  flex: 1;
+  flex: 1 1 0;
+  min-height: 3.5rem;
   overflow-y: auto;
   padding: var(--sp-3) var(--sp-4);
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
-  max-height: calc(100vh - 18rem);
+  max-height: none;
 }
 
 .tf-chat-older-bar {
@@ -6349,6 +6407,7 @@ input[type="checkbox"] {
 }
 
 .tf-chat-composer {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
@@ -6429,6 +6488,19 @@ input[type="checkbox"] {
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
+}
+.tf-chat-wrap:not(.tf-chat-wrap--embedded) {
+  flex: 1 1 0;
+  min-height: 0;
+  padding: var(--sp-3) var(--sp-4);
+  overflow-y: auto;
+}
+.tf-chat-wrap > .problem {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--r-md);
+  background: var(--c-danger-tint);
+  border: 1px solid var(--c-danger-line);
 }
 
 .tf-chat-wrap--embedded {
@@ -6574,7 +6646,7 @@ input[type="checkbox"] {
 .tf-cal-side-pane {
   flex: 1 1 42%;
 }
-@media (max-width: 58rem) {
+@media (max-width: 74rem) {
   .tf-cal-panes {
     flex-direction: column;
   }
@@ -6640,7 +6712,7 @@ input[type="checkbox"] {
 }
 .tf-cal-cell__badge {
   font-size: var(--fs-11);
-  padding: 1px 6px;
+  padding: 1px 4px;
   border-radius: var(--r-sm);
   border: 1px solid var(--c-line);
   background: var(--c-sunken);
@@ -6651,9 +6723,9 @@ input[type="checkbox"] {
   white-space: nowrap;
 }
 .tf-cal-cell__badge.is-late {
-  border-color: var(--c-danger);
-  background: var(--c-danger-tint);
-  color: var(--c-danger);
+  border-color: var(--c-unknown-line);
+  background: var(--c-unknown-tint);
+  color: var(--c-unknown);
   font-weight: var(--fw-semibold);
 }
 .tf-cal-list {
@@ -6674,7 +6746,15 @@ input[type="checkbox"] {
   gap: 6px;
 }
 .tf-cal-item.is-late {
-  border-left: 3px solid var(--c-danger);
+  border-left: 3px solid var(--c-unknown);
+}
+.tf-cal-item.is-done {
+  background: var(--c-paper);
+}
+.tf-cal-item.is-done .tf-cal-item__link,
+.tf-cal-item.is-done .tf-cal-item__title {
+  color: var(--c-ink-muted);
+  text-decoration: line-through;
 }
 .tf-cal-item__meta {
   display: flex;
@@ -6687,9 +6767,9 @@ input[type="checkbox"] {
   font-weight: var(--fw-semibold);
   padding: 1px 6px;
   border-radius: var(--r-sm);
-  border: 1px solid var(--c-danger);
-  color: var(--c-danger);
-  background: var(--c-danger-tint);
+  border: 1px solid var(--c-unknown-line);
+  color: var(--c-unknown);
+  background: var(--c-unknown-tint);
 }
 .tf-cal-item__main {
   display: flex;
@@ -6877,8 +6957,16 @@ a.tf-search-hit__title:hover {
 
 .demo-lab__standalone {
   height: 100dvh;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--c-paper);
+}
+.demo-lab__standalone > .pane__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  width: 100%;
 }
 
 .tf-row-actions {
@@ -7419,9 +7507,13 @@ body {
 
 /* 8. 채팅 모바일 접이식 채널 드로어 (<= 52rem) */
 @media (max-width: 52rem) {
+  .tf-chat-wrap:not(.tf-chat-wrap--embedded) {
+    padding: var(--sp-2) var(--sp-3);
+  }
   .tf-chat-mobile-chbar {
     display: flex;
     width: 100%;
+    flex: 0 0 auto;
   }
   .tf-chat-layout:not(.is-channels-open) .tf-chat-sidebar {
     display: none;
@@ -7433,7 +7525,27 @@ body {
     animation: tfSheetUp var(--dur-fast) var(--ease);
   }
   .tf-chat-stream {
-    max-height: calc(100dvh - 15.5rem);
+    max-height: none;
+  }
+}
+
+@media (max-height: 34rem) {
+  .tf-chat-wrap:not(.tf-chat-wrap--embedded) {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+  .tf-chat-main__head {
+    padding: 6px 12px;
+  }
+  .tf-chat-composer {
+    padding: 6px 10px;
+    gap: 4px;
+  }
+  .tf-chat-composer__input {
+    min-height: 2.15rem;
+  }
+  .tf-chat-composer__hint {
+    display: none;
   }
 }
 
@@ -7569,8 +7681,8 @@ body {
 
   /* 9e. 채팅 빈 화면 여백 정리 */
   .tf-chat-main {
-    min-height: 0;
-    flex: 0 1 auto;
+    min-height: 11rem;
+    flex: 1 1 0;
   }
 }
 
@@ -7775,8 +7887,9 @@ body {
 .dc-call-shell .meeting-room__panel--stage {
   display: flex;
   flex-direction: column;
+  flex: 1 1 0;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
 }
 .dc-call-shell .meeting-room__panel--stage[hidden] {
   display: none;
@@ -7785,8 +7898,8 @@ body {
 .tf-stage-shell {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  flex: 1;
+  gap: 8px;
+  flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
 }
@@ -7813,21 +7926,25 @@ body {
 .tf-stage-viewport {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  flex: 1 0 auto;
+  gap: 8px;
+  flex: 1 1 0;
   min-height: 0;
+  overflow: hidden;
 }
 
 .tf-stage-spotlight {
-  flex: 1 0 auto;
-  min-height: 184px;
-  gap: 12px;
+  flex: 1 1 0;
+  min-height: 140px;
+  gap: 8px;
   justify-content: flex-start;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .tf-screen-box {
-  flex: 1;
-  min-height: 200px;
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -7838,31 +7955,69 @@ body {
 }
 
 .tf-video-screen {
-  max-height: 360px;
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
   object-fit: contain;
 }
 
-.tf-video-cam {
+.tf-video-cam,
+.tf-video-remote-cam {
   width: 100%;
   height: 100%;
-  max-height: 220px;
   object-fit: cover;
+  display: block;
+}
+.tf-video-cam {
   transform: scaleX(-1);
 }
 
+.tf-screen-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.tf-screen-switcher__btn {
+  min-height: 28px;
+  padding: 2px 10px;
+  font-size: var(--fs-11);
+}
+
+.tf-tile-mute-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: var(--r-full);
+  background: var(--c-unknown-tint);
+  border: 1px solid var(--c-unknown-line);
+  color: var(--c-unknown);
+  font-size: var(--fs-11);
+  font-weight: var(--fw-semibold);
+  pointer-events: none;
+}
+
 .tf-stage-grid {
-  flex: 1;
+  flex: 1 1 0;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 12px;
-  min-height: 152px;
+  min-height: 140px;
+  overflow-y: auto;
 }
 
 .tf-stage-tile {
-  min-height: 148px;
+  position: relative;
+  min-height: 140px;
   border-radius: var(--r-lg);
   border: 2px solid var(--c-line);
   background: var(--c-surface);
+  overflow: hidden;
 }
 
 .tf-stage-tile--empty {
@@ -7892,8 +8047,9 @@ body {
 }
 
 .tf-cam-strip {
-  height: 108px;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  flex: 0 0 auto;
+  height: 88px;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
 }
 
 .tf-audio-drawer {
@@ -8010,8 +8166,8 @@ body {
 
 .dc-call-shell .meeting-room__panel iframe.tf-call-engine__frame {
   width: 100%;
-  height: 64px;
-  min-height: 64px;
+  height: 44px;
+  min-height: 44px;
   border: 0;
   border-radius: 0;
   display: block;

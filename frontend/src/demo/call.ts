@@ -76,6 +76,7 @@ let localStream: MediaStream | null = null;
 let localCamStream: MediaStream | null = null;
 let localScreenStream: MediaStream | null = null;
 let handRaised = false;
+let localSpeaking = false;
 let streamVersion = 0;
 let meterCtx: AudioContext | null = null;
 
@@ -90,6 +91,7 @@ const ctrlChannels = new Map<number, RTCDataChannel>();
 const camSenders = new Map<number, RTCRtpSender>();
 const screenSenders = new Map<number, RTCRtpSender>();
 const peerMediaMeta = new Map<number, PeerMediaMeta>();
+const peerSpeaking = new Map<number, boolean>();
 /** user_id → (track.id → MediaStream) */
 const remoteVideoTracks = new Map<number, Map<string, MediaStream>>();
 
@@ -100,6 +102,9 @@ interface RemotePeerSnapshot {
   hasCamera: boolean;
   hasScreen: boolean;
   handRaised: boolean;
+  micMuted: boolean;
+  micReady: boolean;
+  speaking: boolean;
 }
 
 interface CallBridge {
@@ -126,7 +131,33 @@ function localMediaMeta(): PeerMediaMeta {
     hand: handRaised,
     camTrackId: camTrack?.id ?? null,
     screenTrackId: screenTrack?.id ?? null,
+    camStreamId: camTrack && localCamStream ? localCamStream.id : null,
+    screenStreamId: screenTrack && localScreenStream ? localScreenStream.id : null,
+    micMuted,
+    micReady,
   };
+}
+
+function applyIncomingPeerMeta(userId: number, raw: unknown): void {
+  if (!raw || typeof raw !== 'object') return;
+  const parsed = raw as Partial<PeerMediaMeta>;
+  const prev = peerMediaMeta.get(userId);
+  const nextMuted = typeof parsed.micMuted === 'boolean' ? parsed.micMuted : (prev?.micMuted ?? false);
+  const nextReady = typeof parsed.micReady === 'boolean' ? parsed.micReady : (prev?.micReady ?? true);
+  peerMediaMeta.set(userId, {
+    cam: Boolean(parsed.cam),
+    screen: Boolean(parsed.screen),
+    hand: Boolean(parsed.hand),
+    camTrackId: typeof parsed.camTrackId === 'string' ? parsed.camTrackId : null,
+    screenTrackId: typeof parsed.screenTrackId === 'string' ? parsed.screenTrackId : null,
+    camStreamId: typeof parsed.camStreamId === 'string' ? parsed.camStreamId : null,
+    screenStreamId: typeof parsed.screenStreamId === 'string' ? parsed.screenStreamId : null,
+    micMuted: nextMuted,
+    micReady: nextReady,
+  });
+  if (nextMuted || !nextReady) {
+    peerSpeaking.set(userId, false);
+  }
 }
 
 function resolveRemoteStreams(userId: number): {
@@ -138,16 +169,40 @@ function resolveRemoteStreams(userId: number): {
   const meta = peerMediaMeta.get(userId);
   let camera: MediaStream | null = null;
   let screen: MediaStream | null = null;
+  const unmatched: MediaStream[] = [];
   const activeEntries = [...trackMap.entries()].filter(([, stream]) => {
     const track = stream.getVideoTracks()[0];
     return Boolean(track && track.readyState === 'live' && !track.muted);
   });
   for (const [trackId, stream] of activeEntries) {
-    const kind = classifyRemoteVideoKind(trackId, meta, activeEntries.length);
-    if (kind === 'screen') {
+    const exactScreen =
+      (meta?.screenStreamId && meta.screenStreamId === stream.id) ||
+      (meta?.screenTrackId && meta.screenTrackId === trackId);
+    const exactCam =
+      (meta?.camStreamId && meta.camStreamId === stream.id) ||
+      (meta?.camTrackId && meta.camTrackId === trackId);
+    if (exactScreen) {
       if (!meta || meta.screen) screen = stream;
-    } else if (!meta || meta.cam || !meta.screen) {
+    } else if (exactCam) {
+      if (!meta || meta.cam) camera = stream;
+    } else {
+      unmatched.push(stream);
+    }
+  }
+  // ID 가 아직 매칭되지 않은 트랙이 남았더라도 카메라·화면공유가 서로 덮어쓰지 않게 배정한다 (QA-04).
+  for (const stream of unmatched) {
+    const fallbackKind = classifyRemoteVideoKind(
+      stream.getVideoTracks()[0]?.id ?? '',
+      meta,
+      activeEntries.length,
+      stream.id,
+    );
+    if (fallbackKind === 'screen' && !screen && (!meta || meta.screen)) {
+      screen = stream;
+    } else if (!camera && (!meta || meta.cam || !meta.screen)) {
       camera = stream;
+    } else if (!screen && meta?.screen) {
+      screen = stream;
     }
   }
   return { camera, screen };
@@ -159,6 +214,8 @@ function buildRemotePeerSnapshots(): RemotePeerSnapshot[] {
     .map((p) => {
       const resolved = resolveRemoteStreams(p.user_id);
       const meta = peerMediaMeta.get(p.user_id);
+      const peerMuted = Boolean(meta?.micMuted);
+      const peerReady = meta?.micReady !== false;
       return {
         userId: p.user_id,
         name: p.name,
@@ -166,6 +223,9 @@ function buildRemotePeerSnapshots(): RemotePeerSnapshot[] {
         hasCamera: Boolean(resolved.camera),
         hasScreen: Boolean(resolved.screen),
         handRaised: Boolean(meta?.hand),
+        micMuted: peerMuted,
+        micReady: peerReady,
+        speaking: !peerMuted && peerReady && Boolean(peerSpeaking.get(p.user_id)),
       };
     });
 }
@@ -178,6 +238,7 @@ function notifyParentState(): void {
       type: 'teamflow-call-state',
       micReady,
       micMuted,
+      localSpeaking: micReady && !micMuted && localSpeaking,
       camOn: Boolean(activeVideoTrack(localCamStream)),
       screenOn: Boolean(activeVideoTrack(localScreenStream)),
       handRaised,
@@ -300,17 +361,25 @@ function bumpVideoState(): void {
 }
 
 function sendCtrlMetaTo(userId: number): void {
+  const serialized = JSON.stringify(localMediaMeta());
   const channel = ctrlChannels.get(userId);
-  if (!channel || channel.readyState !== 'open') return;
-  try {
-    channel.send(JSON.stringify(localMediaMeta()));
-  } catch {
-    /* ignore closed channel races */
+  if (channel && channel.readyState === 'open') {
+    try {
+      channel.send(serialized);
+    } catch {
+      /* ignore closed channel races */
+    }
   }
+  // P2P 데이터채널 수립 전에도 음소거·손들기·카메라·화면공유 상태가 즉시 동기화되도록 WS 시그널도 함께 보낸다.
+  send({ kind: 'meta', to: userId, payload: serialized });
 }
 
 function broadcastCtrlMeta(): void {
-  for (const userId of ctrlChannels.keys()) {
+  const targets = new Set<number>([
+    ...ctrlChannels.keys(),
+    ...roster.filter((p) => p.user_id !== me).map((p) => p.user_id),
+  ]);
+  for (const userId of targets) {
     sendCtrlMetaTo(userId);
   }
 }
@@ -318,16 +387,12 @@ function broadcastCtrlMeta(): void {
 function bindCtrlChannel(userId: number, channel: RTCDataChannel): void {
   ctrlChannels.set(userId, channel);
   channel.onopen = () => sendCtrlMetaTo(userId);
+  if (channel.readyState === 'open') {
+    sendCtrlMetaTo(userId);
+  }
   channel.onmessage = (event) => {
     try {
-      const parsed = JSON.parse(String(event.data)) as Partial<PeerMediaMeta>;
-      peerMediaMeta.set(userId, {
-        cam: Boolean(parsed.cam),
-        screen: Boolean(parsed.screen),
-        hand: Boolean(parsed.hand),
-        camTrackId: typeof parsed.camTrackId === 'string' ? parsed.camTrackId : null,
-        screenTrackId: typeof parsed.screenTrackId === 'string' ? parsed.screenTrackId : null,
-      });
+      applyIncomingPeerMeta(userId, JSON.parse(String(event.data)));
       bumpVideoState();
       render();
     } catch {
@@ -507,8 +572,13 @@ function say(text: string, bad = false): void {
 // 그리기
 // ══════════════════════════════════════════════════════════════
 
-function peerHandBadge(userId: number): string {
-  return peerMediaMeta.get(userId)?.hand ? '<span class="badge">손 듦</span>' : '';
+function peerBadges(userId: number): string {
+  const meta = peerMediaMeta.get(userId);
+  const parts: string[] = [];
+  if (meta?.hand) parts.push('<span class="badge">손 듦</span>');
+  if (meta?.micReady === false) parts.push('<span class="badge">마이크 꺼짐</span>');
+  else if (meta?.micMuted) parts.push('<span class="badge">음소거</span>');
+  return parts.join('');
 }
 
 function render(): void {
@@ -529,14 +599,14 @@ function render(): void {
           return `<li><span class="face me" data-peer-face="${escapeHtml(String(me))}">${escapeHtml(mine.name.slice(0, 1))}</span>
            <span class="who"><span class="name">${escapeHtml(mine.name)} (나)</span>
            <span class="state ${capture.tone}">${escapeHtml(capture.label)}</span></span>
-           ${handRaised ? '<span class="badge">손 듦</span>' : ''}${mine.headphones ? '' : '<span class="badge">헤드폰 없음</span>'}</li>`;
+           ${handRaised ? '<span class="badge">손 듦</span>' : ''}${!micReady ? '<span class="badge">마이크 꺼짐</span>' : ''}${micReady && micMuted ? '<span class="badge">음소거</span>' : ''}${mine.headphones ? '' : '<span class="badge">헤드폰 없음</span>'}</li>`;
         })()
       : '',
     ...views.map(
       (p) => `<li><span class="face" data-peer-face="${escapeHtml(String(p.user_id))}">${escapeHtml(p.name.slice(0, 1))}</span>
         <span class="who"><span class="name">${escapeHtml(p.name)}</span>
         <span class="state ${p.tone}">${escapeHtml(p.label)}</span></span>
-        ${peerHandBadge(p.user_id)}${p.headphones ? '' : '<span class="badge">헤드폰 없음</span>'}</li>`,
+        ${peerBadges(p.user_id)}${p.headphones ? '' : '<span class="badge">헤드폰 없음</span>'}</li>`,
     ),
   ];
   $('peers').innerHTML = rows.join('');
@@ -610,6 +680,8 @@ function paintMic(): void {
   $('mic-toggle').hidden = !micOpen(state);
   // 안 열린 마이크에 **한 칸도 안 찬 레벨 막대**가 누워 있었습니다.
   ($('level').parentElement as HTMLElement).hidden = !micOpen(state);
+  if (state !== 'on') localSpeaking = false;
+  broadcastCtrlMeta();
   notifyParentState();
 }
 
@@ -622,6 +694,7 @@ function meterFrom(stream: MediaStream): void {
   analyser.fftSize = 512;
   context.createMediaStreamSource(stream).connect(analyser);
   const buffer = new Uint8Array(analyser.frequencyBinCount);
+  let lastSpeakNotify = 0;
 
   const tick = (): void => {
     if (meterCtx !== context) return;
@@ -629,8 +702,17 @@ function meterFrom(stream: MediaStream): void {
     let peak = 0;
     for (const value of buffer) peak = Math.max(peak, Math.abs(value - 128));
     $('level').style.width = `${Math.min(100, (peak / 128) * 240)}%`;
+    const nowSpeaking = !micMuted && micReady && peak > 10;
     const face = me > 0 ? document.querySelector(`[data-peer-face="${me}"]`) : null;
-    if (face) face.classList.toggle('speaking', !micMuted && peak > 10);
+    if (face) face.classList.toggle('speaking', nowSpeaking);
+    if (nowSpeaking !== localSpeaking) {
+      const now = performance.now();
+      if (nowSpeaking || now - lastSpeakNotify > 220) {
+        localSpeaking = nowSpeaking;
+        lastSpeakNotify = now;
+        notifyParentState();
+      }
+    }
     requestAnimationFrame(tick);
   };
   tick();
@@ -647,13 +729,25 @@ function meterPeerFace(userId: number, stream: MediaStream): void {
     analyser.fftSize = 512;
     context.createMediaStreamSource(stream).connect(analyser);
     const buffer = new Uint8Array(analyser.frequencyBinCount);
+    let lastNotify = 0;
     const tick = (): void => {
       if (peerMeters.get(userId) !== context) return;
       analyser.getByteTimeDomainData(buffer);
       let peak = 0;
       for (const value of buffer) peak = Math.max(peak, Math.abs(value - 128));
+      const meta = peerMediaMeta.get(userId);
+      const active = !meta?.micMuted && meta?.micReady !== false && peak > 10;
       const face = document.querySelector(`[data-peer-face="${userId}"]`);
-      if (face) face.classList.toggle('speaking', peak > 10);
+      if (face) face.classList.toggle('speaking', active);
+      const prev = Boolean(peerSpeaking.get(userId));
+      if (active !== prev) {
+        const now = performance.now();
+        if (active || now - lastNotify > 220) {
+          peerSpeaking.set(userId, active);
+          lastNotify = now;
+          notifyParentState();
+        }
+      }
       requestAnimationFrame(tick);
     };
     tick();
@@ -776,6 +870,7 @@ function applyRoster(next: Roster): void {
   for (const action of planPeers(roster, me, open)) {
     if (action.type === 'open') {
       connectionFor(action.user_id, action.initiate);
+      sendCtrlMetaTo(action.user_id);
     } else {
       peers.get(String(action.user_id))?.close();
       peers.delete(String(action.user_id));
@@ -789,6 +884,7 @@ function applyRoster(next: Roster): void {
       camSenders.delete(action.user_id);
       screenSenders.delete(action.user_id);
       peerMediaMeta.delete(action.user_id);
+      peerSpeaking.delete(action.user_id);
       remoteVideoTracks.delete(action.user_id);
       void peerMeters.get(action.user_id)?.close().catch(() => undefined);
       peerMeters.delete(action.user_id);
@@ -810,6 +906,16 @@ async function flushPendingIce(userId: number, pc: RTCPeerConnection): Promise<v
 
 async function onSignal(body: Record<string, unknown>): Promise<void> {
   const from = Number(body.from);
+  if (body.kind === 'meta') {
+    try {
+      applyIncomingPeerMeta(from, JSON.parse(String(body.payload)));
+      bumpVideoState();
+      render();
+    } catch {
+      /* ignore malformed metadata */
+    }
+    return;
+  }
   const pc = peers.get(String(from)) ?? connectionFor(from, false);
   const payload = JSON.parse(String(body.payload));
 
@@ -995,7 +1101,12 @@ async function fetchIceServers(): Promise<void> {
 
 async function start(): Promise<void> {
   // ⚠️ 닿지 못한 것을 로그인 만료로 읽으면 안 됩니다 (결함 102).
-  const response = await tryGet(`${apiBase}/api/auth/me`);
+  // me 조회·ICE 조회·마이크 초기화를 병렬로 시작해 다자 통화 초기 수립 지연(QA-11)을 줄인다.
+  const [response] = await Promise.all([
+    tryGet(`${apiBase}/api/auth/me`),
+    fetchIceServers(),
+    openMic(),
+  ]);
   if (response === null) {
     showNote($('mic'), unreachableText('통화에 들어가지 못했습니다'));
     return;
@@ -1009,11 +1120,9 @@ async function start(): Promise<void> {
   $('sub').innerHTML = bylineHtml(who.name, '참여 중');
   $('sub').hidden = false;
 
-  await fetchIceServers();
-  await openMic();
   openSocket();
-  // 5초를 기다리지 않고 **처음부터** 사실을 말합니다.
-  await pollMyTrack();
+  // 소켓 연결을 막지 않고 비동기로 트랙 상태를 조회한다.
+  void pollMyTrack();
 }
 
 void start();

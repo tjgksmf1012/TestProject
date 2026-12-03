@@ -51,14 +51,15 @@ MAX_CONNECTIONS_PER_USER = 1
 #: 중계하는 메시지 종류. **여기 없는 것은 버립니다.**
 #:
 #: 허용 목록인 이유: 거부 목록은 새 종류가 생길 때마다 뚫립니다. 통화에
-#: 필요한 것은 이 셋뿐이고, 늘어날 이유가 생기면 그때 근거와 함께 넣습니다.
-RELAYED_KINDS = frozenset({"offer", "answer", "ice"})
+#: 필요한 것은 SDP/ICE 셋과 피어 상태 표지(`meta`: 음소거·카메라·화면공유·손들기)뿐입니다.
+RELAYED_KINDS = frozenset({"offer", "answer", "ice", "meta"})
 
 #: 중계 본문 크기 상한(문자).
 #:
 #: SDP 는 보통 2~4KB, ICE 후보는 수백 바이트입니다. 상한이 없으면 이
 #: 통로로 파일을 보낼 수 있고, 그건 기록되지 않는 전송 채널입니다.
 MAX_PAYLOAD_CHARS = 16_000
+MAX_META_CHARS = 512
 
 
 # ══════════════════════════════════════════════════════════════
@@ -205,11 +206,12 @@ def plan_relay(state: RoomState, *, sender: Peer, message: dict) -> Relay:
     body = message.get("payload")
     if not isinstance(body, str):
         return Relay(False, "bad_payload", "본문이 문자열이 아닙니다")
-    if len(body) > MAX_PAYLOAD_CHARS:
+    limit = MAX_META_CHARS if kind == "meta" else MAX_PAYLOAD_CHARS
+    if len(body) > limit:
         return Relay(
             False,
             "payload_too_large",
-            f"본문이 {MAX_PAYLOAD_CHARS}자를 넘습니다",
+            f"본문이 {limit}자를 넘습니다",
         )
 
     return Relay(

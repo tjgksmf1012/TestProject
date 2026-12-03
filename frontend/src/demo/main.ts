@@ -315,7 +315,12 @@ async function refreshConsent(id: string): Promise<void> {
  */
 async function checkMeetingEntry(id: string): Promise<void> {
   client.setTrack('pending');
-  const me = await tryGet(`${apiBase}/api/auth/me`);
+  // me·동의·트랙 3개 조회를 병렬로 수행해 운영 네트워크에서도 즉시 준비 상태로 전환되게 한다 (QA-08).
+  const [me, consentRes, tracksRes] = await Promise.all([
+    tryGet(`${apiBase}/api/auth/me`),
+    tryGet(`${apiBase}/api/meetings/${id}/consent`),
+    tryGet(`${apiBase}/api/meetings/${id}/tracks`),
+  ]);
   if (me === null) {
     client.setTrack('blocked');
     showNote($('join-note'), unreachableText('회의에 들어가지 못했습니다'));
@@ -328,10 +333,13 @@ async function checkMeetingEntry(id: string): Promise<void> {
   const who = (await me.json()) as Me;
   myUserId = who.user_id;
   $('who').textContent = `${who.name} 님의 트랙으로 녹음합니다`;
-  await refreshConsent(id);
+  if (consentRes !== null && consentRes.ok) {
+    client.setConsent(consentStateFrom(await consentRes.json(), myUserId));
+  } else {
+    await refreshConsent(id);
+  }
   showNote($('join-note'), '');
 
-  const tracksRes = await tryGet(`${apiBase}/api/meetings/${id}/tracks`);
   if (tracksRes === null) {
     client.setTrack('blocked');
     showNote($('join-note'), unreachableText('트랙 상태를 확인하지 못했습니다'));
@@ -537,14 +545,39 @@ async function startMicVolumeMeter(): Promise<void> {
 
 window.addEventListener('pagehide', stopMicVolumeMeter);
 
+const isMicGranted = (): boolean => client.state.permission === 'granted';
+
 $('permission').addEventListener('click', async () => {
+  if (isMicGranted()) {
+    await client.syncClock();
+    void startMicVolumeMeter();
+    render();
+    return;
+  }
   await client.requestMicrophone();
   await client.syncClock();
-  if (client.state.permission === 'granted') {
+  if (isMicGranted()) {
     void startMicVolumeMeter();
   }
   render();
 });
+
+// 통화 모달 내부(embedded=1)에서 이미 브라우저 마이크 권한이 허용된 상태라면 중복 클릭 없이 즉시 활성화한다 (QA-08).
+if (params.get('embedded') === '1' && typeof navigator !== 'undefined' && navigator.permissions?.query) {
+  void navigator.permissions
+    .query({ name: 'microphone' as PermissionName })
+    .then(async (status) => {
+      if (status.state === 'granted' && !isMicGranted()) {
+        await client.requestMicrophone();
+        await client.syncClock();
+        if (isMicGranted()) {
+          void startMicVolumeMeter();
+        }
+        render();
+      }
+    })
+    .catch(() => {});
+}
 
 if (typeof navigator !== 'undefined' && navigator.mediaDevices?.addEventListener) {
   navigator.mediaDevices.addEventListener('devicechange', async () => {

@@ -183,7 +183,8 @@ export default function AiDemoLab() {
   const isSignedIn = Boolean(me.data);
 
   const labBody = (
-    <div className="pane__body demo-lab">
+    <div className="pane__body">
+      <div className="demo-lab">
       <div className="demo-lab__hero">
         <div>
           {isSignedIn ? (
@@ -481,6 +482,7 @@ export default function AiDemoLab() {
           </p>
         </section>
       </div>
+    </div>
   );
 
   if (me.data) {

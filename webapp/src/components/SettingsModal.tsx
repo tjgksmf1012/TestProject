@@ -460,7 +460,11 @@ export function SettingsModal({
               <div>
                 <Dialog.Title className="dc-header-title">환경 설정</Dialog.Title>
                 <Dialog.Description className="dc-header-sub">
-                  {tabTitle} — 실제 동작하는 장치 점검과 계정 설정만 제공합니다.
+                  {tab === 'voice'
+                    ? '회의에 사용할 마이크 입력과 실시간 음량을 미리 확인합니다.'
+                    : tab === 'account'
+                      ? '로그인한 계정의 이름과 세션 상태를 확인합니다.'
+                      : '밝은 화면과 어두운 화면 중 편한 테마를 선택합니다.'}
                 </Dialog.Description>
               </div>
               <Dialog.Close asChild>

@@ -106,13 +106,47 @@ class CallRooms:
 
         if kind == "peer_join" and isinstance(message.get("peer"), dict):
             peer = _peer_from_dict(message["peer"])
+            local_peers: list[dict[str, Any]] = []
             async with self._lock:
                 state = self.state(meeting_id)
                 stale = state.find(peer.user_id)
                 self._states[meeting_id] = join(state, peer)
                 if stale is not None and stale.connection_id != peer.connection_id:
                     self._senders.pop(stale.connection_id, None)
+                local_peers = [
+                    _peer_to_dict(p)
+                    for p in self._states[meeting_id].peers
+                    if p.connection_id in self._senders
+                ]
             await self.announce(meeting_id)
+            if local_peers and self._bus is not None:
+                await self._bus.publish(
+                    f"teamflow:call:{meeting_id}",
+                    {
+                        "origin": self._instance_id,
+                        "kind": "peer_sync",
+                        "meeting_id": meeting_id,
+                        "peers": local_peers,
+                    },
+                )
+            return
+
+        if kind == "peer_sync" and isinstance(message.get("peers"), list):
+            changed = False
+            async with self._lock:
+                state = self.state(meeting_id)
+                for raw_peer in message["peers"]:
+                    if not isinstance(raw_peer, dict):
+                        continue
+                    synced = _peer_from_dict(raw_peer)
+                    existing = state.find(synced.user_id)
+                    if existing is None or existing.connection_id != synced.connection_id:
+                        state = join(state, synced)
+                        changed = True
+                if changed:
+                    self._states[meeting_id] = state
+            if changed:
+                await self.announce(meeting_id)
             return
 
         if kind == "peer_part" and isinstance(message.get("connection_id"), str):

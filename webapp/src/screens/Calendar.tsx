@@ -359,8 +359,8 @@ export default function Calendar() {
                       const hasLate = cellLateCount > 0;
                       const badgeLabel = hasLate
                         ? cellLateCount === cell.items.length
-                          ? `지연 ${cellLateCount}건`
-                          : `${cell.items.length}건 · 지연 ${cellLateCount}`
+                          ? `지연 ${cellLateCount}`
+                          : `${cell.items.length} · 지연 ${cellLateCount}`
                         : `${cell.items.length}건`;
                       return (
                         <div key={cell.date} role="gridcell" style={{ display: 'contents' }}>
@@ -453,6 +453,7 @@ export default function Calendar() {
                             <span className={`tf-notice-kind${late ? ' is-urgent' : ''}`}>
                               {describeKind(thing.kind)}
                             </span>
+                            {thing.done && <span className="dc-badge dc-badge--ok">완료</span>}
                             {late && <span className="tf-cal-late-tag">지연</span>}
                             {thing.channel_name && (
                               <span className="t12 muted">음성 · {thing.channel_name}</span>

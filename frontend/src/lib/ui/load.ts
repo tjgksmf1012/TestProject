@@ -145,6 +145,17 @@ export function sessionIsOver(status: number | null): boolean {
 }
 
 /**
+ * 다시 물어도 결과가 같을 결정적 클라이언트 오류(인증 만료·권한 없음·대상 없음)는
+ * 재시도하지 않고 즉시 화면에 알립니다 (QA-19).
+ */
+export function shouldRetryQuery(status: number | null, failureCount: number): boolean {
+  if (status === 401 || status === 403 || status === 404) {
+    return false;
+  }
+  return failureCount < 1;
+}
+
+/**
  * 문 앞에서 내리는 판단 — **들여보낼까, 로그인으로 보낼까, 못 물어봤다고 할까.**
  *
  * ## ⛔ 못 물어본 것을 「로그아웃」이라고 단언했습니다 (결함 282)

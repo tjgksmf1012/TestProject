@@ -108,12 +108,17 @@ interface RemotePeerState {
   hasCamera: boolean;
   hasScreen: boolean;
   handRaised: boolean;
+  micMuted?: boolean;
+  micReady?: boolean;
+  speaking?: boolean;
 }
 
 interface CallBridgeApi {
   setLocalCameraStream: (stream: MediaStream | null) => void;
   setLocalScreenStream: (stream: MediaStream | null) => void;
   setHandRaised: (raised: boolean) => void;
+  getLocalCameraStream?: () => MediaStream | null;
+  getLocalScreenStream?: () => MediaStream | null;
   getRemoteCameraStream: (userId: number) => MediaStream | null;
   getRemoteScreenStream: (userId: number) => MediaStream | null;
 }
@@ -197,9 +202,11 @@ function MeetingRoom({
   const [handRaised, setHandRaised] = useState(false);
   const [audioPanelOpen, setAudioPanelOpen] = useState(false);
   const [engineExpanded, setEngineExpanded] = useState(false);
+  const [selectedScreenId, setSelectedScreenId] = useState<'me' | number | null>(null);
   const [callState, setCallState] = useState<{
     micReady: boolean;
     micMuted: boolean;
+    localSpeaking: boolean;
     summary: string;
     peerCount: number;
     streamVersion: number;
@@ -207,6 +214,7 @@ function MeetingRoom({
   }>({
     micReady: false,
     micMuted: false,
+    localSpeaking: false,
     summary: '통화 연결을 준비하는 중입니다…',
     peerCount: 0,
     streamVersion: 0,
@@ -522,6 +530,10 @@ function MeetingRoom({
         meetingId?: number;
         micReady?: boolean;
         micMuted?: boolean;
+        localSpeaking?: boolean;
+        camOn?: boolean;
+        screenOn?: boolean;
+        handRaised?: boolean;
         summary?: string;
         peerCount?: number;
         streamVersion?: number;
@@ -529,9 +541,19 @@ function MeetingRoom({
       } | null;
       if (!data) return;
       if (data.type === 'teamflow-call-state') {
+        const bridge = getCallBridge();
+        if (bridge) {
+          if (camStreamRef.current && data.camOn === false) {
+            bridge.setLocalCameraStream(camStreamRef.current);
+          }
+          if (screenStreamRef.current && data.screenOn === false) {
+            bridge.setLocalScreenStream(screenStreamRef.current);
+          }
+        }
         setCallState((prev) => ({
           micReady: Boolean(data.micReady),
           micMuted: Boolean(data.micMuted),
+          localSpeaking: Boolean(data.localSpeaking),
           summary:
             typeof data.summary === 'string' && data.summary
               ? data.summary
@@ -582,9 +604,11 @@ function MeetingRoom({
 
   const chooseNew = async () => {
     setProblem(null);
+    const resolvedTitle =
+      draftTitle.trim() || (draftMode === 'single' ? '대면 회의' : '음성 회의');
     try {
       const created = await openMeeting.mutateAsync({
-        title: draftTitle,
+        title: resolvedTitle,
         captureMode: draftMode,
       });
       setDraftTitle('');
@@ -654,16 +678,18 @@ function MeetingRoom({
           </div>
           <div className="dc-pip__body">
             <div className="dc-pip__peers">
-              <div className={`dc-avatar dc-avatar--sm ${trackBadge.recording ? 'dc-avatar--speaking' : ''}`}>
+              <div className={`dc-avatar dc-avatar--sm ${trackBadge.recording || callState.localSpeaking ? 'dc-avatar--speaking' : ''}`}>
                 {(userName || '나').slice(0, 1)}
               </div>
               <span className="dc-pip__sub">
                 {trackBadge.recording ? (
                   <>
-                    개별 트랙 녹음 중 · <span className="num">{elapsedClock}</span>
+                    녹음 <span className="num">{elapsedClock}</span>
                   </>
+                ) : started ? (
+                  callState.micMuted ? '통화 중 · 음소거' : callState.summary
                 ) : (
-                  trackBadge.text
+                  '입장 준비 중'
                 )}
               </span>
             </div>
@@ -1120,24 +1146,49 @@ function MeetingRoom({
                         <div className="tf-stage-viewport">
                           {(() => {
                             const bridge = getCallBridge();
-                            const remoteScreenPeer = !screenOn
-                              ? callState.remotePeers.find(
-                                  (p) => p.hasScreen && bridge?.getRemoteScreenStream(p.userId),
-                                )
-                              : undefined;
-                            const activeScreenStream = screenOn
-                              ? screenStreamRef.current
-                              : remoteScreenPeer
-                                ? (bridge?.getRemoteScreenStream(remoteScreenPeer.userId) ?? null)
-                                : null;
+                            const screenSources: Array<{
+                              id: 'me' | number;
+                              label: string;
+                              headerLabel: string;
+                              stream: MediaStream;
+                            }> = [];
+                            for (const peer of callState.remotePeers) {
+                              if (peer.hasScreen) {
+                                const rs = bridge?.getRemoteScreenStream(peer.userId);
+                                if (rs) {
+                                  screenSources.push({
+                                    id: peer.userId,
+                                    label: `${peer.name} 화면`,
+                                    headerLabel: `${peer.name} 님의 화면 공유 중`,
+                                    stream: rs,
+                                  });
+                                }
+                              }
+                            }
+                            if (screenOn && screenStreamRef.current) {
+                              screenSources.push({
+                                id: 'me',
+                                label: '내 화면',
+                                headerLabel: '화면 공유 중 (실시간 전송)',
+                                stream: screenStreamRef.current,
+                              });
+                            }
+                            const chosenScreen =
+                              screenSources.find((s) => s.id === selectedScreenId) ??
+                              screenSources[0] ??
+                              null;
+                            const activeScreenStream = chosenScreen?.stream ?? null;
                             const hasAnyScreen = Boolean(activeScreenStream);
-                            const screenLabel = screenOn
-                              ? '화면 공유 중 (실시간 전송)'
-                              : remoteScreenPeer
-                                ? `${remoteScreenPeer.name} 님의 화면 공유 중`
-                                : isOfflineSingle
-                                  ? '대면 녹음 무대'
-                                  : '화상·음성 무대';
+                            const screenLabel = chosenScreen
+                              ? chosenScreen.headerLabel
+                              : isOfflineSingle
+                                ? '대면 녹음 무대'
+                                : '화상·음성 무대';
+                            const myMuteSuffix = !callState.micReady
+                              ? ' · 마이크 꺼짐'
+                              : callState.micMuted
+                                ? ' · 음소거'
+                                : '';
                             return (
                               <>
                                 <div className="dc-spotlight tf-stage-spotlight">
@@ -1149,6 +1200,25 @@ function MeetingRoom({
                                         {screenLabel}
                                       </span>
                                       <span className="dc-badge">{callState.summary}</span>
+                                      {screenSources.length >= 2 && (
+                                        <div
+                                          className="tf-screen-switcher"
+                                          role="group"
+                                          aria-label="공유 화면 선택"
+                                        >
+                                          {screenSources.map((src) => (
+                                            <button
+                                              key={String(src.id)}
+                                              type="button"
+                                              className={`dc-btn ${chosenScreen?.id === src.id ? 'dc-btn--blurple' : 'dc-btn--ghost'} tf-screen-switcher__btn`}
+                                              aria-pressed={chosenScreen?.id === src.id}
+                                              onClick={() => setSelectedScreenId(src.id)}
+                                            >
+                                              {src.label}
+                                            </button>
+                                          ))}
+                                        </div>
+                                      )}
                                     </div>
                                     {screenOn && (
                                       <button
@@ -1173,8 +1243,18 @@ function MeetingRoom({
                                   ) : (
                                     <div className="tf-stage-grid">
                                       <div
-                                        className={`dc-cam-tile tf-stage-tile${callState.micReady && !callState.micMuted ? ' dc-cam-tile--speaking' : ''}`}
+                                        className={`dc-cam-tile tf-stage-tile${callState.micReady && !callState.micMuted && callState.localSpeaking ? ' dc-cam-tile--speaking' : ''}`}
                                       >
+                                        {(!callState.micReady || callState.micMuted) && (
+                                          <span className="tf-tile-mute-badge" aria-label={callState.micMuted ? '음소거됨' : '마이크 꺼짐'}>
+                                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+                                              <line x1="1" y1="1" x2="23" y2="23" />
+                                              <path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6" />
+                                              <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23" />
+                                            </svg>
+                                            <span>{callState.micMuted ? '음소거' : '마이크 꺼짐'}</span>
+                                          </span>
+                                        )}
                                         {camOn && camStreamRef.current ? (
                                           <StreamVideo
                                             stream={camStreamRef.current}
@@ -1201,11 +1281,7 @@ function MeetingRoom({
                                         <span className="dc-cam-tag">
                                           {userName} (나)
                                           {handRaised ? ' · 손 듦' : ''}
-                                          {!callState.micReady
-                                            ? ' · 마이크 꺼짐'
-                                            : callState.micMuted
-                                              ? ' · 음소거'
-                                              : ''}
+                                          {myMuteSuffix}
                                         </span>
                                       </div>
 
@@ -1219,27 +1295,62 @@ function MeetingRoom({
                                         const remoteCamStream = remoteInfo?.hasCamera
                                           ? (bridge?.getRemoteCameraStream(member.user_id) ?? null)
                                           : null;
+                                        const peerMicOff =
+                                          remoteInfo !== undefined && remoteInfo.micReady === false;
+                                        const peerMuted = Boolean(remoteInfo?.micMuted);
+                                        const peerMuteSuffix = peerMicOff
+                                          ? ' · 마이크 꺼짐'
+                                          : peerMuted
+                                            ? ' · 음소거'
+                                            : '';
+                                        const peerSpeaking =
+                                          remoteInfo?.state === 'connected' &&
+                                          !peerMuted &&
+                                          !peerMicOff &&
+                                          Boolean(remoteInfo?.speaking);
                                         const peerState =
                                           peerTrack?.status === 'recording'
                                             ? `녹음 중 · 청크 ${peerTrack.chunk_count}개`
                                             : peerTrack?.status === 'completed'
                                               ? '녹음 완료'
                                               : remoteInfo?.state === 'connected'
-                                                ? '실시간 통화 중'
-                                                : member.recording === true
-                                                  ? '녹음 동의 · 참여 중'
-                                                  : '대기 중';
+                                                ? peerMicOff
+                                                  ? '통화 연결됨 · 마이크 꺼짐'
+                                                  : peerMuted
+                                                    ? '통화 연결됨 · 음소거'
+                                                    : '실시간 통화 중'
+                                                : remoteInfo?.state === 'connecting' ||
+                                                    remoteInfo?.state === 'new'
+                                                  ? '통화 연결 중…'
+                                                  : remoteInfo?.state === 'disconnected'
+                                                    ? '신호 불안정'
+                                                    : remoteInfo?.state === 'failed'
+                                                      ? '연결 실패'
+                                                      : '통화 입장 전';
                                         return (
                                           <div
                                             key={member.user_id}
-                                            className={`dc-cam-tile tf-stage-tile${peerTrack?.status === 'recording' || remoteInfo?.state === 'connected' ? ' dc-cam-tile--speaking' : ''}`}
+                                            className={`dc-cam-tile tf-stage-tile${peerSpeaking ? ' dc-cam-tile--speaking' : ''}`}
                                           >
+                                            {remoteInfo !== undefined && (peerMicOff || peerMuted) && (
+                                              <span
+                                                className="tf-tile-mute-badge"
+                                                aria-label={peerMuted ? `${member.name} 음소거됨` : `${member.name} 마이크 꺼짐`}
+                                              >
+                                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+                                                  <line x1="1" y1="1" x2="23" y2="23" />
+                                                  <path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6" />
+                                                  <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23" />
+                                                </svg>
+                                                <span>{peerMuted ? '음소거' : '마이크 꺼짐'}</span>
+                                              </span>
+                                            )}
                                             {remoteCamStream ? (
                                               <StreamVideo
                                                 stream={remoteCamStream}
                                                 muted
                                                 version={callState.streamVersion}
-                                                className="dc-video-el"
+                                                className="dc-video-el tf-video-remote-cam"
                                               />
                                             ) : (
                                               <div className="tf-stage-avatar-wrap">
@@ -1252,6 +1363,7 @@ function MeetingRoom({
                                             <span className="dc-cam-tag">
                                               {member.name}
                                               {remoteInfo?.handRaised ? ' · 손 듦' : ''}
+                                              {peerMuteSuffix}
                                             </span>
                                           </div>
                                         );
@@ -1283,7 +1395,7 @@ function MeetingRoom({
                                 {hasAnyScreen && (
                                   <div className="dc-cam-strip tf-cam-strip">
                                     <div
-                                      className={`dc-cam-tile${callState.micReady && !callState.micMuted ? ' dc-cam-tile--speaking' : ''}`}
+                                      className={`dc-cam-tile${callState.micReady && !callState.micMuted && callState.localSpeaking ? ' dc-cam-tile--speaking' : ''}`}
                                     >
                                       {camOn && camStreamRef.current ? (
                                         <StreamVideo
@@ -1299,6 +1411,7 @@ function MeetingRoom({
                                       )}
                                       <span className="dc-cam-tag">
                                         {userName} (나){handRaised ? ' · 손 듦' : ''}
+                                        {myMuteSuffix}
                                       </span>
                                     </div>
                                     {otherRoster.map((member) => {
@@ -1308,14 +1421,30 @@ function MeetingRoom({
                                       const remoteCamStream = remoteInfo?.hasCamera
                                         ? (bridge?.getRemoteCameraStream(member.user_id) ?? null)
                                         : null;
+                                      const peerMicOff =
+                                        remoteInfo !== undefined && remoteInfo.micReady === false;
+                                      const peerMuted = Boolean(remoteInfo?.micMuted);
+                                      const peerMuteSuffix = peerMicOff
+                                        ? ' · 마이크 꺼짐'
+                                        : peerMuted
+                                          ? ' · 음소거'
+                                          : '';
+                                      const peerSpeaking =
+                                        remoteInfo?.state === 'connected' &&
+                                        !peerMuted &&
+                                        !peerMicOff &&
+                                        Boolean(remoteInfo?.speaking);
                                       return (
-                                        <div key={member.user_id} className="dc-cam-tile">
+                                        <div
+                                          key={member.user_id}
+                                          className={`dc-cam-tile${peerSpeaking ? ' dc-cam-tile--speaking' : ''}`}
+                                        >
                                           {remoteCamStream ? (
                                             <StreamVideo
                                               stream={remoteCamStream}
                                               muted
                                               version={callState.streamVersion}
-                                              className="dc-video-el"
+                                              className="dc-video-el tf-video-remote-cam"
                                             />
                                           ) : (
                                             <div className="dc-avatar dc-avatar--md">
@@ -1325,6 +1454,7 @@ function MeetingRoom({
                                           <span className="dc-cam-tag">
                                             {member.name}
                                             {remoteInfo?.handRaised ? ' · 손 듦' : ''}
+                                            {peerMuteSuffix}
                                           </span>
                                         </div>
                                       );
