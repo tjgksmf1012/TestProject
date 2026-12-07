@@ -2202,6 +2202,130 @@ async def call_signaling(websocket: WebSocket, meeting_id: int) -> None:
             await call_rooms.rooms.announce(meeting_id)
 
 
+@app.websocket("/api/meetings/{meeting_id}/captions")
+async def meeting_live_captions(websocket: WebSocket, meeting_id: int) -> None:
+    """실시간 자막 · 실시간 번역 WebSocket (Zoom 스타일, 메모리 휘발성 스트림).
+
+    - CSWSH Origin 검증 및 세션 쿠키·프로젝트 구성원 확인을 `accept()` 앞에서 수행한다.
+    - 참여자 브라우저가 보내는 16kHz Mono PCM16 바이너리 청크를
+      `StreamingAsrSession` 으로 전사하고, 룸 내 구독된 번역 언어 집합만
+      온디맨드로 번역해 전체 참여자에게 브로드캐스트한다.
+    """
+    from teamflow.call.captions import CaptionParticipant, caption_rooms
+
+    settings = get_settings()
+    if not _verify_ws_origin(websocket, settings):
+        await websocket.close(code=1008, reason="허용되지 않은 Origin 입니다")
+        return
+    if not settings.live_captions_enabled:
+        await websocket.close(code=1008, reason="실시간 자막 기능이 비활성화되어 있습니다")
+        return
+
+    cookie_token = websocket.cookies.get(auth_service.COOKIE_NAME)
+
+    def _auth_ws() -> tuple[int, str] | str:
+        with db_session.session_scope() as session:
+            user = auth_service.resolve_session(session, cookie_token)
+            if user is None:
+                return "로그인이 필요합니다"
+            meeting = session.get(m.Meeting, meeting_id)
+            if meeting is None:
+                return "회의를 찾을 수 없습니다"
+            member = session.scalar(
+                select(m.Member.id).where(
+                    m.Member.project_id == meeting.project_id,
+                    m.Member.user_id == user.id,
+                )
+            )
+            if member is None:
+                return "이 프로젝트의 구성원이 아닙니다"
+            return (user.id, user.name)
+
+    auth_result = await run_in_threadpool(_auth_ws)
+    if isinstance(auth_result, str):
+        await websocket.close(code=1008, reason=auth_result)
+        return
+    user_id, user_name = auth_result
+
+    await websocket.accept()
+    participant = CaptionParticipant(
+        connection_id=uuid4().hex,
+        meeting_id=meeting_id,
+        user_id=user_id,
+        user_name=user_name,
+        websocket=websocket,
+        source_lang=websocket.query_params.get("source_lang", "auto"),
+        target_lang=websocket.query_params.get("target_lang", "none"),
+    )
+    await caption_rooms.join(participant)
+    ack = await caption_rooms.update_config(
+        meeting_id,
+        participant.connection_id,
+        source_lang=participant.source_lang,
+        target_lang=participant.target_lang,
+    )
+    await websocket.send_json(ack)
+
+    try:
+        while True:
+            frame = await websocket.receive()
+            if frame.get("type") == "websocket.disconnect":
+                break
+            if frame.get("text") is not None:
+                raw_text = frame["text"]
+                if len(raw_text) > 16_384:
+                    continue
+                try:
+                    msg = json.loads(raw_text)
+                except (json.JSONDecodeError, ValueError):
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                kind = msg.get("type")
+                if kind == "caption.config":
+                    updated = await caption_rooms.update_config(
+                        meeting_id,
+                        participant.connection_id,
+                        source_lang=msg.get("source_lang"),
+                        target_lang=msg.get("target_lang"),
+                        asr_engine=msg.get("asr_engine"),
+                    )
+                    await websocket.send_json(updated)
+                elif kind == "caption.flush":
+                    final_ev = await run_in_threadpool(participant.asr_session.flush)
+                    if final_ev is not None:
+                        await caption_rooms.broadcast_caption(
+                            meeting_id=meeting_id,
+                            speaker_id=user_id,
+                            speaker_name=user_name,
+                            event=final_ev.to_dict(),
+                            is_final=True,
+                            ai_hub_url=settings.ai_hub_url,
+                            translation_engine=settings.live_translation_engine,
+                        )
+            elif frame.get("bytes") is not None:
+                pcm_bytes: bytes = frame["bytes"]
+                if len(pcm_bytes) > 512_000:
+                    continue
+                events = await run_in_threadpool(
+                    participant.asr_session.push_pcm16, pcm_bytes
+                )
+                for ev in events:
+                    await caption_rooms.broadcast_caption(
+                        meeting_id=meeting_id,
+                        speaker_id=user_id,
+                        speaker_name=user_name,
+                        event=ev.to_dict(),
+                        is_final=(ev.status == "final"),
+                        ai_hub_url=settings.ai_hub_url,
+                        translation_engine=settings.live_translation_engine,
+                    )
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await caption_rooms.leave(meeting_id, participant.connection_id)
+
+
 @app.get("/api/meetings/{meeting_id}/call/ice-servers")
 def get_call_ice_servers(
     meeting_id: int,
@@ -7136,6 +7260,71 @@ def search_everything(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
     return _hits_out(hits)
+
+
+class SemanticQaRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    top_k: int = Field(default=5, ge=1, le=10)
+
+
+class ChatTaskDraftRequest(BaseModel):
+    message_text: str = Field(min_length=1, max_length=4000)
+
+
+@app.post("/api/projects/{project_id}/search/qa")
+async def project_semantic_qa(
+    project_id: int,
+    payload: SemanticQaRequest,
+    session: DbSession,
+    user: CurrentUser,
+) -> dict[str, Any]:
+    """크로스-미팅 시맨틱 검색 & 근거 Q&A (반드시 발화 ID 근거 포함, 근거 없으면 미답변)."""
+    from teamflow.services import ai_assist_service
+
+    _require_project_member(session, project_id, user)
+    return await run_in_threadpool(
+        ai_assist_service.ask_project_meetings,
+        session,
+        project_id=project_id,
+        question=payload.question,
+        top_k=payload.top_k,
+    )
+
+
+@app.get("/api/projects/{project_id}/pre-meeting-brief")
+async def project_pre_meeting_brief(
+    project_id: int,
+    session: DbSession,
+    user: CurrentUser,
+) -> dict[str, Any]:
+    """회의 전 30초 브리핑: 이전 미해결 쟁점·예정 안건·기한 경과/임박 업무 요약."""
+    from teamflow.services import ai_assist_service
+
+    _require_project_member(session, project_id, user)
+    return await run_in_threadpool(
+        ai_assist_service.get_pre_meeting_brief,
+        session,
+        project_id=project_id,
+    )
+
+
+@app.post("/api/projects/{project_id}/chat-to-task/draft")
+async def project_chat_to_task_draft(
+    project_id: int,
+    payload: ChatTaskDraftRequest,
+    session: DbSession,
+    user: CurrentUser,
+) -> dict[str, Any]:
+    """채팅→업무 초안 자동 채우기 및 기존 칸반 업무 시맨틱 중복 경고 (자동 확정 금지)."""
+    from teamflow.services import ai_assist_service
+
+    _require_project_member(session, project_id, user)
+    return await run_in_threadpool(
+        ai_assist_service.draft_chat_to_task,
+        session,
+        project_id=project_id,
+        message_text=payload.message_text,
+    )
 
 
 # ══════════════════════════════════════════════════════════════

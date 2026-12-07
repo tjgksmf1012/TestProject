@@ -7,9 +7,17 @@ import {
   useMe,
   useMeeting,
   useMeetings,
+  usePreMeetingBrief,
   useSettingsMutations,
   useTracks,
 } from '../api/hooks.ts';
+import {
+  buildCaptionsSrt,
+  CAPTION_SOURCE_LANGUAGES,
+  CAPTION_TARGET_LANGUAGES,
+  LiveCaptionClient,
+  type CaptionEntry,
+} from '../lib/liveCaptions.ts';
 import { apiFailureText } from '../api/client.ts';
 import { confirmAction } from './ConfirmDialog.tsx';
 import {
@@ -148,7 +156,14 @@ function MeetingRoom({
   const [joining, setJoining] = useState(false);
   const [autoConsent, setAutoConsent] = useState<boolean>(() => readAutoConsent());
   const autoConsentedMeetingRef = useRef<number | null>(null);
-  const [tab, setTab] = useState<'call' | 'record' | 'chat'>('call');
+  const [tab, setTab] = useState<'call' | 'record' | 'chat' | 'captions'>('call');
+  const [captionsOn, setCaptionsOn] = useState(false);
+  const [captionStatus, setCaptionStatus] = useState<'connecting' | 'connected' | 'closed' | 'error'>('closed');
+  const [captionSourceLang, setCaptionSourceLang] = useState('auto');
+  const [captionTargetLang, setCaptionTargetLang] = useState('none');
+  const [captionEntries, setCaptionEntries] = useState<CaptionEntry[]>([]);
+  const captionClientRef = useRef<LiveCaptionClient | null>(null);
+  const preBrief = usePreMeetingBrief(state.projectId);
   const [problem, setProblem] = useState<string | null>(null);
   const [mediaNote, setMediaNote] = useState<string | null>(null);
   const [camOn, setCamOn] = useState(false);
@@ -193,6 +208,63 @@ function MeetingRoom({
   const micTestCtxRef = useRef<AudioContext | null>(null);
   const micTestRafRef = useRef(0);
   const micTestGenRef = useRef(0);
+
+  // 실시간 자막·번역 WebSocket 수명 관리 (사용자가 CC 자막을 켰을 때만 연결)
+  useEffect(() => {
+    if (!started || !captionsOn || meetingId === undefined) {
+      captionClientRef.current?.stop();
+      captionClientRef.current = null;
+      return;
+    }
+    const client = new LiveCaptionClient({
+      wsUrl: `/api/meetings/${meetingId}/captions`,
+      sourceLang: captionSourceLang,
+      targetLang: captionTargetLang,
+      captureMic: true,
+      onStatusChange: (nextStatus, detail) => {
+        setCaptionStatus(nextStatus);
+        if (nextStatus === 'error' && detail) setMediaNote(detail);
+      },
+      onCaption: (entry) => {
+        setCaptionEntries((prev) => {
+          const idx = prev.findIndex(
+            (item) => item.segmentId === entry.segmentId && item.speakerId === entry.speakerId,
+          );
+          if (idx !== -1) {
+            const next = prev.slice();
+            next[idx] = entry;
+            return next;
+          }
+          return [...prev.slice(-199), entry];
+        });
+      },
+    });
+    captionClientRef.current = client;
+    void client.start();
+    return () => {
+      client.stop();
+      captionClientRef.current = null;
+    };
+  }, [started, captionsOn, meetingId]);
+
+  useEffect(() => {
+    captionClientRef.current?.updateConfig({
+      sourceLang: captionSourceLang,
+      targetLang: captionTargetLang,
+    });
+  }, [captionSourceLang, captionTargetLang]);
+
+  const downloadCaptionsSrt = () => {
+    const srt = buildCaptionsSrt(captionEntries, captionTargetLang);
+    if (!srt) return;
+    const blob = new Blob([srt], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `teamflow-meeting-${meetingId ?? 'live'}-captions.srt`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const getCallBridge = useCallback((): CallBridgeApi | null => {
     try {
@@ -1072,6 +1144,23 @@ function MeetingRoom({
                             : (consent.data?.message ?? '팀원 동의를 기다리는 중입니다.')}
                     </p>
 
+                    {preBrief.data && preBrief.data.bullets.length > 0 && (
+                      <details className="ai-brief-card ai-brief-card--compact">
+                        <summary className="ai-brief-card__summary">
+                          <span className="ai-brief-card__badge">30초 브리핑</span>
+                          <span>{preBrief.data.headline}</span>
+                        </summary>
+                        <ul className="ai-brief-card__list">
+                          {preBrief.data.bullets.map((b, idx) => (
+                            <li key={`${b.category}-${idx}`} className="ai-brief-card__item">
+                              <span className="ai-brief-card__label">{b.label}</span>
+                              <span className="ai-brief-card__detail">{b.detail}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+
                     <div className="dc-prejoin-actions">
                       {canOneClickJoin ? (
                         <button
@@ -1127,10 +1216,12 @@ function MeetingRoom({
             ) : (
               <div className="dc-call-stage-wrap">
                 {(() => {
-                  const stageTabs: readonly ('call' | 'record' | 'chat')[] = isOfflineSingle
-                    ? ['record', 'chat']
-                    : ['call', 'record', 'chat'];
+                  const stageTabs: readonly ('call' | 'record' | 'chat' | 'captions')[] =
+                    isOfflineSingle
+                      ? ['record', 'captions', 'chat']
+                      : ['call', 'record', 'captions', 'chat'];
                   const activeStageTab = stageTabs.includes(tab) ? tab : stageTabs[0]!;
+                  const latestCaption = captionEntries[captionEntries.length - 1] ?? null;
                   return (
                     <>
                       <div className="dc-stage-tabs" role="tablist" aria-label="회의 도구">
@@ -1158,7 +1249,13 @@ function MeetingRoom({
                               document.getElementById(`room-tab-${next}`)?.focus();
                             }}
                           >
-                            {key === 'call' ? '음성 통화' : key === 'record' ? '녹음 시작·종료' : '프로젝트 채팅'}
+                            {key === 'call'
+                              ? '음성 통화'
+                              : key === 'record'
+                                ? '녹음 시작·종료'
+                                : key === 'captions'
+                                  ? `실시간 자막${captionsOn ? ' ●' : ''}`
+                                  : '프로젝트 채팅'}
                           </button>
                         ))}
                       </div>
@@ -1182,6 +1279,90 @@ function MeetingRoom({
                           else window.location.assign(`/app${to}`);
                         }}
                       />
+                    ) : key === 'captions' ? (
+                      <div className="caption-panel">
+                        <div className="caption-toolbar">
+                          <button
+                            type="button"
+                            className={`dc-btn ${captionsOn ? 'dc-btn--green' : 'dc-btn--blurple'}`}
+                            aria-pressed={captionsOn}
+                            onClick={() => setCaptionsOn((prev) => !prev)}
+                          >
+                            {captionsOn
+                              ? captionStatus === 'connecting'
+                                ? '자막 연결 중…'
+                                : 'CC 실시간 자막 끄기'
+                              : 'CC 실시간 자막 켜기'}
+                          </button>
+                          <label className="caption-select-wrap">
+                            <span className="t12 muted">발화 언어</span>
+                            <select
+                              className="input"
+                              value={captionSourceLang}
+                              onChange={(e) => setCaptionSourceLang(e.target.value)}
+                            >
+                              {CAPTION_SOURCE_LANGUAGES.map((opt) => (
+                                <option key={opt.code} value={opt.code}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="caption-select-wrap">
+                            <span className="t12 muted">번역 자막</span>
+                            <select
+                              className="input"
+                              value={captionTargetLang}
+                              onChange={(e) => setCaptionTargetLang(e.target.value)}
+                            >
+                              {CAPTION_TARGET_LANGUAGES.map((opt) => (
+                                <option key={opt.code} value={opt.code}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <button
+                            type="button"
+                            className="dc-btn dc-btn--ghost"
+                            disabled={!captionEntries.some((c) => c.isFinal)}
+                            onClick={downloadCaptionsSrt}
+                          >
+                            SRT 저장
+                          </button>
+                        </div>
+                        <div className="caption-log" role="log" aria-live="polite">
+                          {captionEntries.length === 0 ? (
+                            <p className="t13 muted">
+                              {captionsOn
+                                ? '마이크로 말씀하시면 실시간 자막과 번역이 여기에 표시됩니다.'
+                                : '상단 버튼으로 실시간 자막을 켜세요. 메모리 스트림으로만 동작합니다.'}
+                            </p>
+                          ) : (
+                            captionEntries.map((entry) => {
+                              const trText =
+                                captionTargetLang !== 'none'
+                                  ? entry.translations[captionTargetLang]
+                                  : undefined;
+                              return (
+                                <div
+                                  key={`${entry.speakerId}-${entry.segmentId}`}
+                                  className={`caption-log__row${entry.isFinal ? '' : ' is-partial'}`}
+                                >
+                                  <div className="caption-log__head">
+                                    <strong>{entry.speakerName}</strong>
+                                    <span className="t11 muted num">
+                                      {entry.isFinal ? `${entry.latencyMs}ms` : '인식 중…'}
+                                    </span>
+                                  </div>
+                                  <p className="caption-log__orig">{entry.text}</p>
+                                  {trText && <p className="caption-log__trans">{trText}</p>}
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
                     ) : key === 'record' ? (
                       <iframe
                         ref={recordFrameRef}
@@ -1724,12 +1905,57 @@ function MeetingRoom({
 
                           <button
                             type="button"
+                            className={`dc-dock-btn ${captionsOn ? 'dc-dock-btn--on' : ''}`}
+                            aria-pressed={captionsOn}
+                            onClick={() => setCaptionsOn((prev) => !prev)}
+                          >
+                            <span>{captionsOn ? 'CC 자막 켜짐' : 'CC 자막'}</span>
+                          </button>
+
+                          {captionsOn && (
+                            <select
+                              aria-label="실시간 번역 언어"
+                              className="dc-dock-select"
+                              value={captionTargetLang}
+                              onChange={(e) => setCaptionTargetLang(e.target.value)}
+                            >
+                              {CAPTION_TARGET_LANGUAGES.map((opt) => (
+                                <option key={opt.code} value={opt.code}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+
+                          <button
+                            type="button"
                             className={`dc-dock-btn ${trackBadge.recording ? 'dc-dock-btn--rec' : ''}`}
                             onClick={() => setTab('record')}
                           >
                             <span>{trackBadge.recording ? `녹음 중 ${elapsedClock}` : '녹음 탭'}</span>
                           </button>
                         </div>
+
+                        {captionsOn && latestCaption && (
+                          <div className="caption-overlay" role="status" aria-live="polite">
+                            <span className="caption-overlay__speaker">
+                              {latestCaption.speakerName}
+                            </span>
+                            <div className="caption-overlay__lines">
+                              <p
+                                className={`caption-overlay__orig${latestCaption.isFinal ? '' : ' is-partial'}`}
+                              >
+                                {latestCaption.text}
+                              </p>
+                              {captionTargetLang !== 'none' &&
+                                latestCaption.translations[captionTargetLang] && (
+                                  <p className="caption-overlay__trans">
+                                    {latestCaption.translations[captionTargetLang]}
+                                  </p>
+                                )}
+                            </div>
+                          </div>
+                        )}
 
                         <div className={`tf-call-engine${engineExpanded ? ' is-expanded' : ''}`}>
                           <div className="tf-call-engine__bar">

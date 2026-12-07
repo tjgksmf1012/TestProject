@@ -785,6 +785,87 @@ export function useLogout() {
   });
 }
 
+export interface SemanticQaCitation {
+  utterance_id: number;
+  meeting_id: number | null;
+  meeting_title: string;
+  speaker: string;
+  start_sec: number;
+  text: string;
+  similarity: number;
+}
+
+export interface SemanticQaResult {
+  question: string;
+  grounded: boolean;
+  answer: string;
+  citations: SemanticQaCitation[];
+  embedding_engine: string;
+  llm_engine: string;
+  latency_ms: number;
+}
+
+export interface PreMeetingBriefBullet {
+  category: 'overdue' | 'unresolved' | 'agenda' | 'upcoming' | string;
+  label: string;
+  detail: string;
+  task_ids?: number[];
+  meeting_ids?: number[];
+}
+
+export interface PreMeetingBrief {
+  project_name: string;
+  headline: string;
+  bullets: PreMeetingBriefBullet[];
+  counts: {
+    overdue_tasks: number;
+    unresolved_issues: number;
+    next_agenda: number;
+    upcoming_tasks: number;
+  };
+  engine: string;
+  latency_ms: number;
+}
+
+export interface ChatTaskDraftResult {
+  suggested_title: string;
+  suggested_due_date: string | null;
+  suggested_assignee_hint: string | null;
+  suggested_assignee_id: number | null;
+  similar_existing_tasks: Array<{
+    task_id: number | null;
+    title: string;
+    status: string;
+    similarity: number;
+  }>;
+  has_duplicate_warning: boolean;
+  embedding_engine: string;
+  latency_ms: number;
+}
+
+export function useSemanticQaMutation(projectId: number | undefined) {
+  return useMutation({
+    mutationFn: (payload: { question: string; top_k?: number }) =>
+      api.post<SemanticQaResult>(`/api/projects/${projectId}/search/qa`, payload),
+  });
+}
+
+export function usePreMeetingBrief(projectId: number | undefined) {
+  return useQuery({
+    queryKey: ['pre-meeting-brief', projectId],
+    queryFn: () => api.get<PreMeetingBrief>(`/api/projects/${projectId}/pre-meeting-brief`),
+    enabled: projectId !== undefined && projectId > 0,
+    staleTime: 60_000,
+  });
+}
+
+export function useChatToTaskDraftMutation(projectId: number | undefined) {
+  return useMutation({
+    mutationFn: (payload: { message_text: string }) =>
+      api.post<ChatTaskDraftResult>(`/api/projects/${projectId}/chat-to-task/draft`, payload),
+  });
+}
+
 export interface ChatMessageSearchHit {
   channel_id: number;
   channel_name: string;

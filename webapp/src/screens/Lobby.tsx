@@ -13,6 +13,7 @@ import {
   useMeetingProgress,
   useDiscardMeeting,
   useMakeMinutes,
+  usePreMeetingBrief,
   useReprocess,
   useTracks,
 } from '../api/hooks.ts';
@@ -81,6 +82,7 @@ export default function Lobby() {
   }, [meeting.data?.status, pollStatus]);
   const consent = useConsent(meetingId, shouldPollLive ? 5000 : undefined);
   const tracks = useTracks(meetingId, shouldPollLive ? 5000 : undefined);
+  const brief = usePreMeetingBrief(meeting.data?.project_id);
   const { data: me } = useMe();
   const m = useLobbyMutations(meetingId);
 
@@ -635,6 +637,23 @@ export default function Lobby() {
                 녹음을 끊고, 그래서 이 저장소에 데스크톱 셸이 있습니다
                 (docs/21). 그 사실을 확인할 자리가 여기 말고 없었습니다.
                 두 줄 다 **이미 있는 판단**에서 옵니다 — 새 문구가 아닙니다. */}
+            {phase.canStart && brief.data && brief.data.bullets.length > 0 && (
+              <details className="ai-brief-card" open>
+                <summary className="ai-brief-card__summary">
+                  <span className="ai-brief-card__badge">30초 브리핑</span>
+                  <strong>{brief.data.headline}</strong>
+                </summary>
+                <ul className="ai-brief-card__list">
+                  {brief.data.bullets.map((b, idx) => (
+                    <li key={`${b.category}-${idx}`} className="ai-brief-card__item">
+                      <span className="ai-brief-card__label">{b.label}</span>
+                      <span className="ai-brief-card__detail">{b.detail}</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+
             {phase.canStart && room.recording === 0 && roster.length > 0 && (
               <div className="preflight">
                 <h3 className="preflight__title">시작 전 확인</h3>

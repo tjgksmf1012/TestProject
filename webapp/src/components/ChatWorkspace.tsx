@@ -17,10 +17,12 @@ import {
   useChatMentions,
   useChatMutations,
   useChatReactions,
+  useChatToTaskDraftMutation,
   useMe,
   useMembers,
   useTaskMutations,
   type ChatMessageSearchHit,
+  type ChatTaskDraftResult,
 } from '../api/hooks.ts';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { DatePicker } from './DatePicker.tsx';
@@ -219,6 +221,8 @@ export function ChatWorkspace({
   const [promoteAssignees, setPromoteAssignees] = useState<number[]>([]);
   const [promoting, setPromoting] = useState(false);
   const [promotedLinks, setPromotedLinks] = useState<Record<number, { id: number; title: string }>>({});
+  const [promoteDraftHint, setPromoteDraftHint] = useState<ChatTaskDraftResult | null>(null);
+  const draftTaskMutation = useChatToTaskDraftMutation(projectId);
 
   // 채널 추가 / 이름 수정 상태
   const [localCreate, setLocalCreate] = useState(false);
@@ -1054,6 +1058,20 @@ export function ChatWorkspace({
     setPromoteStatus('todo');
     setPromoteDeadline('');
     setPromoteAssignees(mentionedIds);
+    setPromoteDraftHint(null);
+    if (msg.body.trim()) {
+      void draftTaskMutation
+        .mutateAsync({ message_text: msg.body })
+        .then((draft) => {
+          setPromoteDraftHint(draft);
+          if (draft.suggested_title) setPromoteTitle(draft.suggested_title);
+          if (draft.suggested_due_date) setPromoteDeadline(draft.suggested_due_date);
+          if (draft.suggested_assignee_id && mentionedIds.length === 0) {
+            setPromoteAssignees([draft.suggested_assignee_id]);
+          }
+        })
+        .catch(() => undefined);
+    }
   };
 
   const handlePromoteTask = async (e: React.FormEvent) => {
@@ -1756,6 +1774,19 @@ export function ChatWorkspace({
                                     <strong>이 대화를 칸반 업무로 등록</strong>
                                     <span className="t11 muted">채팅 출처 수동 업무로 기록됩니다</span>
                                   </div>
+                                  {promoteDraftHint?.has_duplicate_warning &&
+                                    promoteDraftHint.similar_existing_tasks.length > 0 && (
+                                      <div className="ai-dup-warn" role="status">
+                                        <strong>유사한 기존 업무 발견:</strong>{' '}
+                                        {promoteDraftHint.similar_existing_tasks
+                                          .slice(0, 2)
+                                          .map(
+                                            (t) =>
+                                              `${t.title} (${Math.round(t.similarity * 100)}%)`,
+                                          )
+                                          .join(', ')}
+                                      </div>
+                                    )}
                                   <input
                                     ref={promoteInputRef}
                                     type="text"

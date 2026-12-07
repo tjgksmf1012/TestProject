@@ -8819,3 +8819,224 @@ body {
     border-color: #d6d9e0 !important;
   }
 }
+
+
+/* ── 실시간 자막·번역 (Zoom 스타일) & 실용 AI 어시스트 카드 ── */
+.caption-overlay {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-top: 8px;
+  border-radius: var(--r-md);
+  background: rgba(15, 17, 23, 0.88);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  backdrop-filter: blur(8px);
+}
+.caption-overlay__speaker {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.28);
+  color: #e0e7ff;
+  font-size: var(--fs-12);
+  font-weight: 600;
+}
+.caption-overlay__lines {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.caption-overlay__orig {
+  margin: 0;
+  font-size: var(--fs-14);
+  line-height: 1.45;
+  color: #ffffff;
+}
+.caption-overlay__orig.is-partial {
+  color: #cbd5e1;
+  font-style: italic;
+}
+.caption-overlay__trans {
+  margin: 0;
+  font-size: var(--fs-13);
+  line-height: 1.4;
+  color: #93c5fd;
+}
+.dc-dock-select {
+  height: 36px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--c-line);
+  background: var(--c-surface);
+  color: var(--c-ink);
+  font-size: var(--fs-12);
+}
+.caption-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  padding: 12px;
+}
+.caption-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.caption-select-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.caption-log {
+  flex: 1 1 auto;
+  min-height: 16rem;
+  max-height: 28rem;
+  overflow-y: auto;
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--c-line);
+  background: var(--c-sunken);
+}
+.caption-log__row {
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--c-surface);
+  border: 1px solid var(--c-line);
+}
+.caption-log__row.is-partial {
+  opacity: 0.78;
+  border-style: dashed;
+}
+.caption-log__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-12);
+}
+.caption-log__orig {
+  margin: 4px 0 0;
+  font-size: var(--fs-13);
+}
+.caption-log__trans {
+  margin: 4px 0 0;
+  font-size: var(--fs-12);
+  color: var(--c-evidence);
+}
+
+.ai-brief-card {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--c-line);
+  background: var(--c-sunken);
+}
+.ai-brief-card--compact {
+  margin: 8px 0;
+  padding: 10px 12px;
+}
+.ai-brief-card__summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: var(--fs-13);
+}
+.ai-brief-card__badge,
+.ai-qa-card__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--c-evidence);
+  color: #ffffff;
+  font-size: var(--fs-11);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.ai-brief-card__list {
+  margin: 10px 0 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 6px;
+}
+.ai-brief-card__item {
+  display: grid;
+  gap: 2px;
+  font-size: var(--fs-12);
+}
+.ai-brief-card__label {
+  font-weight: 600;
+  color: var(--c-ink);
+}
+.ai-brief-card__detail {
+  color: var(--c-ink-muted);
+}
+
+.ai-qa-card {
+  margin: 14px 0 18px;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--c-line);
+  background: var(--c-sunken);
+}
+.ai-qa-card__form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ai-qa-card__input {
+  flex: 1 1 220px;
+}
+.ai-qa-card__result {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--c-line);
+  display: grid;
+  gap: 8px;
+}
+.ai-qa-card__answer {
+  margin: 0;
+  font-size: var(--fs-13);
+  line-height: 1.5;
+}
+.ai-qa-card__citations {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.ai-qa-card__cite {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--c-surface);
+  border: 1px solid var(--c-line);
+  font-size: var(--fs-12);
+}
+.ai-qa-card__cite-text {
+  flex: 1 1 200px;
+  color: var(--c-ink-muted);
+}
+
+.ai-dup-warn {
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--c-unknown-line);
+  background: var(--c-unknown-tint);
+  font-size: var(--fs-12);
+  color: var(--c-ink);
+}

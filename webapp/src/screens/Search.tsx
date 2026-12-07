@@ -8,6 +8,7 @@ import {
   useChatMessageSearch,
   useFilteredProjectSearch,
   useMembers,
+  useSemanticQaMutation,
 } from '../api/hooks.ts';
 import { STATUS_LABEL } from '@lib/kanban/board.ts';
 import { labelInList } from '@lib/people/labels.ts';
@@ -85,6 +86,8 @@ export default function Search() {
 
   const membersQuery = useMembers(validProjectId);
   const members = membersQuery.data ?? [];
+  const [qaInput, setQaInput] = useState('');
+  const qaMutation = useSemanticQaMutation(validProjectId);
 
   const searchQuery = useFilteredProjectSearch(validProjectId, submitted);
   const chatQuery = useChatMessageSearch(
@@ -253,6 +256,70 @@ export default function Search() {
                 </p>
               )}
             </form>
+
+            {validProjectId !== undefined && (
+              <section className="ai-qa-card" aria-label="회의 AI 근거 질문">
+                <form
+                  className="ai-qa-card__form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const trimmed = qaInput.trim();
+                    if (!trimmed || qaMutation.isPending) return;
+                    qaMutation.mutate({ question: trimmed, top_k: 5 });
+                  }}
+                >
+                  <span className="ai-qa-card__badge">AI 근거 질문</span>
+                  <input
+                    type="text"
+                    className="input ai-qa-card__input"
+                    aria-label="회의록 자연어 질문"
+                    placeholder="예: 로그인 인증 방식 왜 바꿨지?"
+                    value={qaInput}
+                    onChange={(e) => setQaInput(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="btn btn--primary btn--sm"
+                    disabled={!qaInput.trim() || qaMutation.isPending}
+                  >
+                    {qaMutation.isPending ? '근거 탐색…' : '질문하기'}
+                  </button>
+                </form>
+
+                {qaMutation.isError && (
+                  <p className="t12 muted" role="alert" style={{ margin: '8px 0 0' }}>
+                    회의 근거를 조회하지 못했습니다. 잠시 후 다시 시도해 주세요.
+                  </p>
+                )}
+
+                {qaMutation.data && (
+                  <div className="ai-qa-card__result" role="status">
+                    <p className="ai-qa-card__answer">{qaMutation.data.answer}</p>
+                    {qaMutation.data.citations.length > 0 && (
+                      <ul className="ai-qa-card__citations">
+                        {qaMutation.data.citations.map((c) => (
+                          <li key={`${c.meeting_id ?? 0}-${c.utterance_id}`} className="ai-qa-card__cite">
+                            <span className="ai-qa-card__cite-meta">
+                              <strong>{c.speaker}</strong> · {c.meeting_title}
+                              <span className="num"> ({Math.round(c.similarity * 100)}%)</span>
+                            </span>
+                            <span className="ai-qa-card__cite-text">“{c.text}”</span>
+                            {c.meeting_id !== null && (
+                              <Link
+                                to={`/meeting/${c.meeting_id}/review`}
+                                className="btn btn--ghost btn--sm"
+                              >
+                                근거 보기
+                              </Link>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
 
             {cannotLoad !== null ? (
               <Problem>

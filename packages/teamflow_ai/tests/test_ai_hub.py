@@ -9,6 +9,7 @@ from datetime import date
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+
 from teamflow_ai.hub_server import app as hub_app
 from teamflow_ai.intelligence import parse_korean_due_date
 from teamflow_ai.streaming_asr import TARGET_SAMPLE_RATE
