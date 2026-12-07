@@ -141,47 +141,96 @@ def main() -> None:
     parser.add_argument("--managed-windows", action="store_true", help="Windows 운영 예약 작업 모드")
     parser.add_argument("--force", action="store_true", help="기존 TeamFlow 프로세스가 포트를 점유 중인 경우 강제 종료 후 시작")
     parser.add_argument("--with-github", action="store_true", help="GitHub 연동 워커 강제 활성화")
+    parser.add_argument("--with-showcase", action="store_true", help="독립 AI Showcase Studio(:8820) 동시 기동")
+    parser.add_argument("--no-ai-hub", action="store_true", help="공유 로컬 GPU AI 허브(:8830) 비활성화")
     args = parser.parse_args()
+
+    data_dir = ROOT / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    prod_db = data_dir / "teamflow.db"
+    legacy_db = ROOT / "demo.db"
+    if not prod_db.exists() and legacy_db.exists():
+        import shutil
+
+        shutil.copy2(legacy_db, prod_db)
+        log("OK", f"기존 DB를 운영 경로로 이관했습니다: {prod_db}")
+
     if args.managed_windows:
-        if not (ROOT / "demo.db").is_file():
-            parser.exit(78, "운영 DB(demo.db)를 찾지 못했습니다. 저장 위치를 확인해 주세요.\n")
+        if not prod_db.is_file():
+            parser.exit(78, "운영 DB(data/teamflow.db)를 찾지 못했습니다. 저장 위치를 확인해 주세요.\n")
         from run_windows_watchdog import contain_process_tree
 
         # 이번 워치독이 죽으면 실행기가 살아 있어도 이전 워커가 남지 않습니다.
         contain_process_tree()
     print(f"\n{C_BOLD}{C_CYAN}==================================================================={C_RESET}")
-    print(f"{C_BOLD}{C_CYAN}    TeamFlow AI - 자동 복구 및 무중단 가동 워치독(Watchdog)        {C_RESET}")
+    print(f"{C_BOLD}{C_CYAN}    TeamFlow AI - RTX 4090 로컬 무중단 서버 워치독(Watchdog)       {C_RESET}")
     print(f"{C_BOLD}{C_CYAN}==================================================================={C_RESET}")
-    print(f" * 접속 주소 (모바일/PC) : {C_BOLD}https://teamflow-ai.stream/app{C_RESET}")
-    print(f" * 로컬 개발 주소        : http://127.0.0.1:8811/app")
-    print(f" * 감시 대상             : Backend Server(8811) + Cloudflare Tunnel")
+    print(f" * 실사용 웹앱 (외부)    : {C_BOLD}https://teamflow-ai.stream/app{C_RESET}")
+    print(f" * 실사용 웹앱 (로컬)    : http://127.0.0.1:8811/app")
+    if not args.no_ai_hub:
+        print(f" * 공유 GPU AI 허브      : http://127.0.0.1:8830/health")
+    if args.with_showcase:
+        print(f" * 독립 AI Showcase      : {C_BOLD}http://127.0.0.1:8820{C_RESET}")
     print(f" * 상태 정책             : 비정상 종료 / 응답 지연 발생 시 즉각 자동 복구")
     print(f"{C_GRAY}종료하려면 Ctrl+C 를 누르세요.{C_RESET}\n")
 
     free_port(8811, force=args.force)
+    if not args.no_ai_hub:
+        free_port(8830, force=args.force)
+    if args.with_showcase:
+        free_port(8820, force=args.force)
 
     # DB 확인
-    if not (ROOT / "demo.db").exists():
-        log("WARN", "demo.db 가 없어 깨끗한 초기 워크스페이스를 생성합니다...")
-        subprocess.run([str(VENV_PYTHON), "-X", "utf8", "scripts/init_clean_db.py"], cwd=ROOT, check=True)
+    if not prod_db.exists():
+        log("WARN", "data/teamflow.db 가 없어 깨끗한 초기 워크스페이스를 생성합니다...")
+        init_env = os.environ.copy()
+        init_env["DATABASE_URL"] = f"sqlite:///{prod_db.as_posix()}"
+        subprocess.run(
+            [str(VENV_PYTHON), "-X", "utf8", "scripts/init_clean_db.py"],
+            cwd=ROOT,
+            env=init_env,
+            check=True,
+        )
 
     env = os.environ.copy()
-    env["DATABASE_URL"] = "sqlite:///./demo.db"
-    env["TEAMFLOW_DB_URL"] = "sqlite:///./demo.db"
-    env["PYTHONPATH"] = "backend"
+    env["DATABASE_URL"] = f"sqlite:///{prod_db.as_posix()}"
+    env["TEAMFLOW_DB_URL"] = env["DATABASE_URL"]
+    env["PYTHONPATH"] = os.pathsep.join([".", "packages", "backend"])
     env["PYTHONUTF8"] = "1"
     env["DEBUG"] = "false"
     env["LOCAL_PROCESSING"] = "true"
+    env["TRUST_CF_PROXY"] = "1"
+    env.setdefault("AI_HUB_URL", "http://127.0.0.1:8830")
 
+    ai_hub_proc: subprocess.Popen | None = None
     backend_proc: subprocess.Popen | None = None
+    showcase_proc: subprocess.Popen | None = None
     tunnel_proc: subprocess.Popen | None = None
     maintenance_proc: subprocess.Popen | None = None
     worker_proc: subprocess.Popen | None = None
     github_proc: subprocess.Popen | None = None
     health_failures = 0
 
+    def start_ai_hub() -> subprocess.Popen:
+        log("OK", "공유 RTX 4090 AI 추론 허브(:8830) 시작 중...")
+        cmd = [
+            str(VENV_PYTHON),
+            "-X",
+            "utf8",
+            "-m",
+            "uvicorn",
+            "teamflow_ai.hub_server:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "8830",
+        ]
+        proc = subprocess.Popen(cmd, cwd=ROOT, env=env)
+        log("OK", f"공유 GPU AI 허브 기동 완료 (PID: {proc.pid})")
+        return proc
+
     def start_backend() -> subprocess.Popen:
-        log("OK", "백엔드 서버(FastAPI/Uvicorn) 시작 중...")
+        log("OK", "TeamFlow 실사용 백엔드(:8811) 시작 중...")
         cmd = [
             str(VENV_PYTHON),
             "-X",
@@ -195,7 +244,25 @@ def main() -> None:
             "8811",
         ]
         proc = subprocess.Popen(cmd, cwd=ROOT, env=env)
-        log("OK", f"백엔드 서버 기동 완료 (PID: {proc.pid})")
+        log("OK", f"TeamFlow 백엔드 기동 완료 (PID: {proc.pid})")
+        return proc
+
+    def start_showcase() -> subprocess.Popen:
+        log("OK", "독립형 AI Showcase Studio(:8820) 시작 중...")
+        cmd = [
+            str(VENV_PYTHON),
+            "-X",
+            "utf8",
+            "-m",
+            "uvicorn",
+            "showcase.backend.app:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "8820",
+        ]
+        proc = subprocess.Popen(cmd, cwd=ROOT, env=env)
+        log("OK", f"AI Showcase Studio 기동 완료 (PID: {proc.pid})")
         return proc
 
     def start_tunnel() -> subprocess.Popen:
@@ -219,7 +286,15 @@ def main() -> None:
 
     def shutdown(signum=None, frame=None):
         print(f"\n{C_YELLOW}[!] 워치독 종료 신호를 수신했습니다. 프로세스들을 안전하게 정리합니다...{C_RESET}")
-        for p, name in [(backend_proc, "백엔드"), (tunnel_proc, "터널"), (maintenance_proc, "유지보수"), (worker_proc, "회의 워커"), (github_proc, "GitHub 워커")]:
+        for p, _name in [
+            (showcase_proc, "AI Showcase"),
+            (backend_proc, "백엔드"),
+            (ai_hub_proc, "AI 허브"),
+            (tunnel_proc, "터널"),
+            (maintenance_proc, "유지보수"),
+            (worker_proc, "회의 워커"),
+            (github_proc, "GitHub 워커"),
+        ]:
             if p and p.poll() is None:
                 stop_process(p)
         log("OK", "모든 서비스가 안전하게 종료되었습니다.")
@@ -233,7 +308,12 @@ def main() -> None:
     )
 
     # 1. 초기 가동
+    if not args.no_ai_hub:
+        ai_hub_proc = start_ai_hub()
+        time.sleep(1.5)
     backend_proc = start_backend()
+    if args.with_showcase:
+        showcase_proc = start_showcase()
     time.sleep(2)
     tunnel_proc = None if args.no_tunnel else start_tunnel()
     maintenance_proc = start_maintenance()
@@ -250,6 +330,11 @@ def main() -> None:
         while True:
             time.sleep(3)
 
+            if not args.no_ai_hub and (ai_hub_proc is None or ai_hub_proc.poll() is not None):
+                log("ERR", "공유 GPU AI 허브(:8830) 비정상 종료 감지! 2초 후 재기동합니다...")
+                time.sleep(2)
+                ai_hub_proc = start_ai_hub()
+
             # A. 백엔드 종료 감지
             if backend_proc is None or backend_proc.poll() is not None:
                 code = backend_proc.poll() if backend_proc else "None"
@@ -258,6 +343,10 @@ def main() -> None:
                 time.sleep(2)
                 backend_proc = start_backend()
                 health_failures = 0
+
+            if args.with_showcase and (showcase_proc is None or showcase_proc.poll() is not None):
+                log("WARN", "AI Showcase Studio(:8820) 재기동 중...")
+                showcase_proc = start_showcase()
 
             # B. 터널 종료 감지
             if not args.no_tunnel and (tunnel_proc is None or tunnel_proc.poll() is not None):

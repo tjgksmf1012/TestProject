@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,10 +52,16 @@ from showcase.backend.models import (
     TranslationRecord,
 )
 from showcase.backend.presets import SHOWCASE_PRESETS
-from teamflow_ai.client import LocalAiHubClient
-from teamflow_ai.streaming_asr import DEFAULT_LIVE_ASR_MODEL, StreamingAsrSession
-from teamflow_ai.telemetry import read_gpu_snapshot
-from teamflow_ai.translator import SUPPORTED_LANGUAGES
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _extra in (str(_REPO_ROOT / "packages"), str(_REPO_ROOT / "backend")):
+    if _extra not in sys.path:
+        sys.path.insert(0, _extra)
+
+from teamflow_ai.client import LocalAiHubClient  # noqa: E402
+from teamflow_ai.streaming_asr import DEFAULT_LIVE_ASR_MODEL, StreamingAsrSession  # noqa: E402
+from teamflow_ai.telemetry import read_gpu_snapshot  # noqa: E402
+from teamflow_ai.translator import SUPPORTED_LANGUAGES  # noqa: E402
 
 logger = logging.getLogger("showcase.api")
 

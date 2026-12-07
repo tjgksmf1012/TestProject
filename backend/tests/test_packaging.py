@@ -361,7 +361,7 @@ def test_every_runtime_import_is_declared():
     undeclared: dict[str, set[str]] = {}
     for path in sorted(PACKAGE.rglob("*.py")):
         for module in _top_level_imports(path):
-            if module in stdlib or module == "teamflow":
+            if module in stdlib or module in {"teamflow", "teamflow_ai"}:
                 continue
             distribution = _MODULE_TO_DISTRIBUTION.get(module, module).lower()
             if distribution not in declared:

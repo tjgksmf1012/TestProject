@@ -71,6 +71,29 @@ jobs:
       - name: dist 가 커밋된 것과 같은가
         run: git diff --exit-code -- webapp/dist
 
+  ai-showcase:
+    name: AI 코어 · 독립 시연 앱 (pytest · ruff · build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: showcase/frontend/package-lock.json
+      - run: python -m venv .venv && .venv/bin/pip install -e ".[dev]" python-multipart
+      - run: .venv/bin/ruff check packages showcase
+      - run: PYTHONPATH=.:packages:backend .venv/bin/python -m pytest packages/teamflow_ai/tests showcase/tests -q
+      - run: npm --prefix showcase/frontend ci
+      - run: npm --prefix showcase/frontend run typecheck
+      - run: npm --prefix showcase/frontend run build
+      - name: showcase dist 가 커밋된 것과 같은가
+        run: git diff --exit-code -- showcase/frontend/dist
+
   screens:
     name: 화면 스모크 (브라우저)
     runs-on: ubuntu-latest

@@ -14,15 +14,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from fastapi import WebSocket
 from fastapi.concurrency import run_in_threadpool
 
-from teamflow_ai.client import LocalAiHubClient
-from teamflow_ai.streaming_asr import DEFAULT_LIVE_ASR_MODEL, StreamingAsrSession
-from teamflow_ai.translator import SUPPORTED_LANGUAGES
+_PACKAGES_DIR = str(Path(__file__).resolve().parents[3] / "packages")
+if _PACKAGES_DIR not in sys.path:
+    sys.path.insert(0, _PACKAGES_DIR)
+
+from teamflow_ai.client import LocalAiHubClient  # noqa: E402
+from teamflow_ai.streaming_asr import DEFAULT_LIVE_ASR_MODEL, StreamingAsrSession  # noqa: E402
+from teamflow_ai.translator import SUPPORTED_LANGUAGES  # noqa: E402
 
 logger = logging.getLogger(__name__)
 

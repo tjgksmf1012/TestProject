@@ -8852,7 +8852,7 @@ body {
   margin: 0;
   font-size: var(--fs-14);
   line-height: 1.45;
-  color: #ffffff;
+  color: #f8fafc;
 }
 .caption-overlay__orig.is-partial {
   color: #cbd5e1;
@@ -8956,7 +8956,7 @@ body {
   padding: 2px 8px;
   border-radius: 999px;
   background: var(--c-evidence);
-  color: #ffffff;
+  color: var(--c-ink-inverse);
   font-size: var(--fs-11);
   font-weight: 700;
   white-space: nowrap;

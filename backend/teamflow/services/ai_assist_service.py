@@ -8,7 +8,9 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -18,7 +20,12 @@ from teamflow.config import get_settings
 from teamflow.db import live
 from teamflow.db import models as m
 from teamflow.db.vocab import MeetingEventType, TaskStatus
-from teamflow_ai.client import LocalAiHubClient
+
+_PACKAGES_DIR = str(Path(__file__).resolve().parents[3] / "packages")
+if _PACKAGES_DIR not in sys.path:
+    sys.path.insert(0, _PACKAGES_DIR)
+
+from teamflow_ai.client import LocalAiHubClient  # noqa: E402
 
 
 def _hub_client() -> LocalAiHubClient:
