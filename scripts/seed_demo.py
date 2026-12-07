@@ -859,6 +859,8 @@ def _delete_project(session, project_id: int) -> None:
 
     scope["meetings"] = ids_of(m.Meeting, m.Meeting.project_id, "projects")
     scope["tasks"] = ids_of(m.Task, m.Task.project_id, "projects")
+    scope["channels"] = ids_of(m.Channel, m.Channel.project_id, "projects")
+    scope["messages"] = ids_of(m.Message, m.Message.channel_id, "channels")
     scope["github_events"] = ids_of(
         m.GithubEvent, m.GithubEvent.project_id, "projects"
     )
@@ -928,7 +930,9 @@ def main() -> int:
     parser.add_argument("--database-url", help="설정 대신 이 URL 을 쓴다")
     args = parser.parse_args()
 
-    url = args.database_url or get_settings().database_url
+    from teamflow.config import normalize_database_url
+
+    url = normalize_database_url(args.database_url or get_settings().database_url)
     db_session.configure(create_engine(url))
 
     result = seed(reset=args.reset)

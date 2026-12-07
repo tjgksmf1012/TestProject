@@ -23,7 +23,7 @@ import {
 } from '@lib/search/view.ts';
 import { describeTime } from '@lib/chat/view.ts';
 import { teamDateOf } from '@lib/time/calendar.ts';
-import { describeLoadFailure } from '@lib/ui/load.ts';
+import { describeLoadFailure, isImeComposing } from '@lib/ui/load.ts';
 
 type KindFilter = 'all' | 'task' | 'meeting' | 'utterance' | 'chat';
 
@@ -64,9 +64,18 @@ export default function Search() {
 
   useEffect(() => {
     const onSlash = (e: KeyboardEvent) => {
-      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || isImeComposing(e)) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable ||
+        document.querySelector('[data-state="open"][aria-modal="true"], .dc-cmdk, .dc-modal, .dialog') !== null
+      ) {
+        return;
+      }
       e.preventDefault();
       inputRef.current?.focus();
     };

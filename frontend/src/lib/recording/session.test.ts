@@ -712,3 +712,53 @@ describe('끊겼다 이어졌을 때 (결함 243)', () => {
     }
   });
 });
+
+describe('오프라인 대면 1기기(single) 동의 상태 판정', () => {
+  it('진행자 본인이 동의했고 거부자가 없으면 all_confirmed 를 반환한다', () => {
+    assert.equal(
+      consentStateFrom(
+        {
+          capture_mode: 'single',
+          roster: [
+            { user_id: 1, name: '김민수', recording: true },
+            { user_id: 2, name: '이하늘', recording: null },
+          ],
+        },
+        1,
+      ),
+      'all_confirmed',
+    );
+  });
+
+  it('누군가 명시적으로 거부했으면 single 모드라도 refused 를 반환한다', () => {
+    assert.equal(
+      consentStateFrom(
+        {
+          capture_mode: 'single',
+          roster: [
+            { user_id: 1, name: '김민수', recording: true },
+            { user_id: 2, name: '이하늘', recording: false },
+          ],
+        },
+        1,
+      ),
+      'refused',
+    );
+  });
+
+  it('진행자 본인이 아직 동의하지 않았으면 pending 을 반환한다', () => {
+    assert.equal(
+      consentStateFrom(
+        {
+          capture_mode: 'single',
+          roster: [
+            { user_id: 1, name: '김민수', recording: null },
+            { user_id: 2, name: '이하늘', recording: null },
+          ],
+        },
+        1,
+      ),
+      'pending',
+    );
+  });
+});

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -35,6 +36,22 @@ def _enforce_sqlite_foreign_keys(dbapi_connection, _record) -> None:
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
+
+
+@pytest.fixture(autouse=True)
+def _reset_api_rate_limiters():
+    """각 테스트 간 인메모리 레이트 리밋 누적 상태를 격리한다."""
+    api_main = sys.modules.get("teamflow.api.main")
+    if api_main is not None:
+        api_main._ACTION_RATE_WINDOWS.clear()
+        api_main._LOGIN_IP_FAILURES.clear()
+        api_main._LOGIN_EMAIL_FAILURES.clear()
+    yield
+    api_main = sys.modules.get("teamflow.api.main")
+    if api_main is not None:
+        api_main._ACTION_RATE_WINDOWS.clear()
+        api_main._LOGIN_IP_FAILURES.clear()
+        api_main._LOGIN_EMAIL_FAILURES.clear()
 
 
 T0 = datetime(2026, 9, 1, 10, 0, tzinfo=UTC)

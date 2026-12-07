@@ -274,6 +274,80 @@ class FallbackAudioLoader(FileSystemAudioLoader):
         return super().load(meeting_id)
 
 
+@dataclass
+class RawChunkAudioLoader:
+    """`ffmpeg` 이 없는 서버리스(Vercel + Groq/OpenAI STT) 환경용 원시 청크 로더.
+
+    로컬 디코딩 대신 `ChunkStore`(Vercel Blob/디스크)에서 청크 바이트를 순서대로 읽어
+    `LoadedTrack.raw_audio_bytes` 로 싣는다. 커버리지 판정과 미측정 표시 규칙은
+    `ChunkAudioLoader` 와 동일하게 유지한다.
+    """
+
+    store: ChunkStore
+    timeslice_ms: int = 5_000
+    sample_rate: int = TARGET_SAMPLE_RATE
+    min_usable_coverage: float = recording_service.MIN_USABLE_COVERAGE
+
+    def load(self, meeting_id: int) -> list[LoadedTrack]:
+        with session_scope() as session:
+            tracks = session.scalars(
+                select(m.MeetingTrack)
+                .where(m.MeetingTrack.meeting_id == meeting_id)
+                .order_by(m.MeetingTrack.id)
+            ).all()
+            tracks = [t for t in tracks if t.ended_at is not None]
+            if not tracks:
+                return []
+
+            earliest = min(t.started_at for t in tracks)
+            loaded: list[LoadedTrack] = []
+            for track in tracks:
+                plan = recording_service.build_plan(session, track, timeslice_ms=self.timeslice_ms)
+                raw_parts: list[bytes] = []
+                for placement in plan.placements:
+                    try:
+                        chunk_bytes = self.store.read(meeting_id, track.id, placement.seq)
+                        if chunk_bytes:
+                            raw_parts.append(chunk_bytes)
+                    except (OSError, ValueError):
+                        logger.warning(
+                            "원시 청크를 읽지 못했습니다 track=%s seq=%s",
+                            track.id,
+                            placement.seq,
+                        )
+                coverage = plan.coverage if raw_parts else 0.0
+                if coverage < self.min_usable_coverage:
+                    track.status = "unusable"
+                # 빈 무음 대신 길이를 보존한 0 배열을 넣어 파이프라인 메타데이터를 유지한다.
+                placeholder_len = max(
+                    1, round((max(100, plan.duration_ms) / 1000.0) * self.sample_rate)
+                )
+                raw_joined = b"".join(raw_parts)
+                if raw_joined.startswith(b"OggS"):
+                    sniffed_mime = "audio/ogg"
+                elif raw_joined.startswith(b"RIFF"):
+                    sniffed_mime = "audio/wav"
+                elif len(raw_joined) >= 8 and raw_joined[4:8] == b"ftyp":
+                    sniffed_mime = "audio/mp4"
+                else:
+                    sniffed_mime = "audio/webm"
+                loaded.append(
+                    LoadedTrack(
+                        track_id=track.id,
+                        user_id=track.user_id,
+                        samples=np.zeros(min(placeholder_len, self.sample_rate), dtype=np.float32),
+                        sample_rate=self.sample_rate,
+                        started_at_offset_sec=(track.started_at - earliest).total_seconds(),
+                        coverage=coverage,
+                        usable=coverage >= self.min_usable_coverage and bool(raw_parts),
+                        raw_audio_bytes=raw_joined,
+                        raw_audio_mime=sniffed_mime,
+                        raw_audio_chunks=tuple(raw_parts),
+                    )
+                )
+            return loaded
+
+
 def build_audio_loader(settings: Settings, capture_mode: str):
     """회의의 녹음 방식에 맞는 로더를 고른다.
 
@@ -282,19 +356,36 @@ def build_audio_loader(settings: Settings, capture_mode: str):
     상태였다 (실제로 그랬다).
 
         multitrack → ChunkAudioLoader  청크를 절대 시각에 배치, 공백은 무음
+                     (단, `asr_backend` 가 `groq`/`openai_api` 이고 `ffmpeg` 이 없으면
+                      `RawChunkAudioLoader` 로 WebM/Opus 청크를 외부 STT API 로 직접 전달)
         single     → FallbackAudioLoader (브라우저 청크 우선, WAV 폴백)
 
     Raises:
-        DecoderUnavailable: 멀티트랙인데 ffmpeg 이 없으면. 조용히 모드 B 로
-            떨어뜨리지 않는다 — 그러면 청크가 있는데 WAV 를 찾다가 빈 결과를
-            내고, 회의가 통째로 비어 보인다.
+        DecoderUnavailable: 로컬 디코딩이 필요한 멀티트랙인데 ffmpeg 이 없으면.
     """
+    cloud_direct_stt = settings.asr_backend in ("groq", "openai_api")
     if capture_mode == "multitrack":
-        return build_chunk_loader(settings)
+        try:
+            return build_chunk_loader(settings)
+        except decode.DecoderUnavailable:
+            if cloud_direct_stt:
+                logger.info(
+                    "ffmpeg 미설치 서버리스 환경 — 원시 청크를 %s STT API 로 직접 전송합니다",
+                    settings.asr_backend,
+                )
+                return RawChunkAudioLoader(store=ChunkStore(root=settings.audio_storage_root))
+            raise
     try:
-        chunk_loader: ChunkAudioLoader | None = build_chunk_loader(settings)
+        chunk_loader: ChunkAudioLoader | RawChunkAudioLoader | None = build_chunk_loader(settings)
     except decode.DecoderUnavailable:
-        chunk_loader = None
+        if cloud_direct_stt:
+            logger.info(
+                "ffmpeg 미설치 서버리스 환경(single) — 원시 청크를 %s STT API 로 직접 전송합니다",
+                settings.asr_backend,
+            )
+            chunk_loader = RawChunkAudioLoader(store=ChunkStore(root=settings.audio_storage_root))
+        else:
+            chunk_loader = None
     return FallbackAudioLoader(primary=chunk_loader, storage_root=settings.audio_storage_root)
 
 

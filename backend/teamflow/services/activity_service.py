@@ -49,6 +49,7 @@ ACTION_LABEL: dict[str, str] = {
     "candidate_rejected": "업무 후보 거절",
     "github_login_changed": "GitHub 계정 연결 변경",
     "meeting_discarded": "빈 회의 무름",
+    "meeting_force_finished": "회의 강제 종료",
     "member_invited": "이메일 초대 발송",
     "member_removed": "팀원 내보내기",
     "meeting_reprocess_requested": "회의 재처리 요청",

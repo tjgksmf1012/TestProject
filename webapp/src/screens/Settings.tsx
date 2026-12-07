@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useNavigate, useParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell.tsx';
 import { DiscordSelect } from '../components/SettingsModal.tsx';
 import { DatePicker } from '../components/DatePicker.tsx';
 import { Disclosure } from '../components/Disclosure.tsx';
+import { readAutoConsent, writeAutoConsent } from '../lib/consentPrefs.ts';
+import { withJosa } from '@lib/text/josa.ts';
 import {
   useMe,
   useMembers,
@@ -478,7 +480,7 @@ function MembersSection({
                       { userId: member.user_id, role: val },
                       {
                         onSuccess: () =>
-                          setMemberNote(`${memberLabel} 님의 등급을 ${roleLabel(val)}(으)로 바꿨습니다.`),
+                          setMemberNote(`${memberLabel} 님의 등급을 ${withJosa(roleLabel(val), '으로로')} 바꿨습니다.`),
                       },
                     );
                   }}
@@ -625,6 +627,13 @@ function GeneralSection({
   // 막는 것은 `aria-disabled` 라 **사유가 있어야** 합니다 (결함 234).
   const copyBlocked = whyCannotCopyCode(inviteCode);
   const [copyLabel, setCopyLabel] = useState('코드 복사');
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
   const [copyNote, setCopyNote] = useState<string | null>(null);
   const [inviteEmail, setInviteEmail] = useState('');
   const [emailTouched, setEmailTouched] = useState(false);
@@ -825,7 +834,11 @@ function GeneralSection({
               if (copySucceeded(outcome)) {
                 setCopyNote(null);
                 setCopyLabel(describeCopy(outcome, '코드'));
-                window.setTimeout(() => setCopyLabel('코드 복사'), 1500);
+                if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+                copyTimerRef.current = window.setTimeout(() => {
+                  setCopyLabel('코드 복사');
+                  copyTimerRef.current = null;
+                }, 1500);
                 return;
               }
               // 실패 이유는 버튼이 아니라 아래 줄에 적습니다 — 버튼 글자를
@@ -934,6 +947,8 @@ function GeneralSection({
 
 // ── 위험 구역 > 내 녹음 지우기 ──────────────────────────────────
 function DangerSection({ revoke }: { revoke: ReturnType<typeof useSettingsMutations>['revokeMyData'] }) {
+  const [autoConsent, setAutoConsent] = useState<boolean>(() => readAutoConsent());
+  const [autoConsentNote, setAutoConsentNote] = useState<string | null>(null);
   return (
     <div className="sec">
       <h2 className="sec__title">내 녹음 지우기</h2>
@@ -941,6 +956,47 @@ function DangerSection({ revoke }: { revoke: ReturnType<typeof useSettingsMutati
         이 프로젝트에 남아 있는 내 목소리를 지웁니다. 개인정보 삭제
         요청권(개인정보보호법 제36조)입니다.
       </p>
+      <div
+        className="notice"
+        style={{
+          marginBottom: 'var(--sp-5)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 'var(--sp-3)',
+          flexWrap: 'wrap',
+        }}
+      >
+        <div>
+          <strong className="t13">회의 녹음 자동 동의 (이 브라우저)</strong>
+          <p className="t12 muted" style={{ margin: '2px 0 0' }}>
+            {autoConsent
+              ? '현재 켜져 있습니다 — 회의실 입장 시 녹음·전사 동의가 자동으로 제출됩니다.'
+              : '꺼져 있습니다 — 매 회의마다 직접 녹음 동의를 확인합니다.'}
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn btn--secondary btn--sm"
+          onClick={() => {
+            const next = !autoConsent;
+            writeAutoConsent(next);
+            setAutoConsent(next);
+            setAutoConsentNote(
+              next
+                ? '회의 녹음 자동 동의를 켰습니다.'
+                : '회의 녹음 자동 동의를 해제했습니다. 다음 회의부터 직접 확인합니다.',
+            );
+          }}
+        >
+          {autoConsent ? '자동 동의 해제' : '자동 동의 켜기'}
+        </button>
+      </div>
+      {autoConsentNote && (
+        <p className="status-ok t12" role="status" style={{ marginBottom: 'var(--sp-4)' }}>
+          {autoConsentNote}
+        </p>
+      )}
       <div className="two-col">
         <div>
           <h4>지워지는 것</h4>

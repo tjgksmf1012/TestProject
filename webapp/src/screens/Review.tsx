@@ -75,6 +75,7 @@ import { todayInTeamCalendar } from '@lib/time/calendar.ts';
 import { Problem } from '../components/Problem.tsx';
 import { draftStorageKey, parseDrafts, serializeDrafts } from '@lib/review/drafts.ts';
 import { describeActionFailure, describeLoadFailure } from '@lib/ui/load.ts';
+import { withJosa } from '@lib/text/josa.ts';
 import { meetingLabel } from '@lib/ui/naming.ts';
 import { ApiError } from '../api/client.ts';
 
@@ -192,8 +193,10 @@ function EvidenceChips({ ids, onOpen }: { ids: number[]; onOpen: (id: number) =>
 export default function Review() {
   const params = useParams();
   const queryClient = useQueryClient();
-  const meetingId = Number(params['meetingId']);
-  const meeting = useMeeting(meetingId);
+  const rawMeetingId = Number(params['meetingId']);
+  const hasValidId = Number.isInteger(rawMeetingId) && rawMeetingId > 0;
+  const meetingId = hasValidId ? rawMeetingId : 0;
+  const meeting = useMeeting(hasValidId ? meetingId : undefined);
   const cachedMeeting = useMemo(() => {
     const entries = queryClient.getQueriesData<MeetingSummary[]>({ queryKey: ['projects'] });
     for (const [key, list] of entries) {
@@ -238,8 +241,9 @@ export default function Review() {
      회의입니다". 그건 사실이 아닙니다. 셋 중 가장 나쁜 자리입니다:
      0 을 단언하는 데서 그치지 않고 **틀린 설명**을 붙였습니다. */
   const loadError = meeting.error ?? candidatesQuery.error ?? timeline.error;
-  const cannotLoad =
-    loadError == null
+  const cannotLoad = !hasValidId
+    ? describeLoadFailure('회의', 404)
+    : loadError == null
       ? null
       : describeLoadFailure('회의', loadError instanceof ApiError ? loadError.status : null);
 
@@ -275,7 +279,12 @@ export default function Review() {
     setAudioPaused(false);
     setAudioProgress(null);
     setAudioError(null);
-    if (audioRef.current) audioRef.current.pause();
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.onloadedmetadata = null;
+      audioRef.current.ontimeupdate = null;
+      audioRef.current.onended = null;
+    }
   }, [meetingId]);
   const members = membersQuery.data ?? [];
   const context: ReviewContext = useMemo(
@@ -326,6 +335,7 @@ export default function Review() {
   // ⚠️ 입력칸 안에서 타이핑할 때 `j`/`k`/화살표가 후보 이동으로 가로채지면 안 됩니다.
   const onListKeyDown = (e: React.KeyboardEvent) => {
     if (candidates.length === 0) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const target = e.target as HTMLElement | null;
     if (target !== null) {
       const tag = target.tagName;
@@ -423,7 +433,12 @@ export default function Review() {
 
   const stopClip = () => {
     const audio = audioRef.current;
-    if (audio) audio.pause();
+    if (audio) {
+      audio.pause();
+      audio.onloadedmetadata = null;
+      audio.ontimeupdate = null;
+      audio.onended = null;
+    }
     setPlayingId(null);
     setAudioPaused(false);
     setAudioProgress(null);
@@ -1180,7 +1195,7 @@ export default function Review() {
                                 setCandidateUtteranceId(null);
                                 setSelectedId(created.id);
                                 setMobileTab('candidates');
-                                setCandNote(`후보 "${created.title}" 을(를) 추가했습니다. 검토 후 '검토 끝내기' 로 칸반에 등록하세요.`);
+                                setCandNote(`후보 ${withJosa(created.title, '을를')} 추가했습니다. 검토 후 '검토 끝내기'로 칸반에 등록하세요.`);
                                 requestAnimationFrame(() => {
                                   document.getElementById(`cand-${created.id}`)?.scrollIntoView({
                                     behavior: reduceMotion ? 'auto' : 'smooth',
@@ -1478,7 +1493,7 @@ export default function Review() {
                             }}
                             title={`회의 발언자(${suggestedMember.name} 님)로 즉시 지정합니다`}
                           >
-                            ⚡ 발언자({suggestedMember.name})로 배정
+                            ⚡ 발언자 {withJosa(suggestedMember.name, '으로로')} 배정
                           </button>
                         )}
                         {suggestedMember && currentAssignee === suggestedMember.user_id && (

@@ -1,0 +1,1 @@
+var e=[0,1,2,3],t={0:`긴급`,1:`높음`,2:`보통`,3:`낮음`};function n(t){return typeof t==`number`&&e.includes(t)}function r(e){return t[n(e)?e:2]}function i(e){return n(e)&&e!==2}function a(e){return e===0?`urgent`:`plain`}function o(r){let i=n(r)?r:2;return e.map(e=>({value:e,label:t[e],current:e===i}))}export{i as a,a as i,r as n,o as r,e as t};

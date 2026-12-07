@@ -1,0 +1,1 @@
+function e(e,t){let n=(e??``).trim();return n===``?typeof t==`number`?`제목 없는 회의 #${t}`:`제목 없는 회의`:n}export{e as t};

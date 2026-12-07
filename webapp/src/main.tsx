@@ -1,4 +1,4 @@
-import { StrictMode, Suspense, lazy, useEffect } from 'react';
+import { StrictMode, Suspense, lazy, useEffect, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   MutationCache,
@@ -28,7 +28,21 @@ const Activity = lazy(() => import('./screens/Activity.tsx'));
 const Search = lazy(() => import('./screens/Search.tsx'));
 import { watchForUncaught } from './api/diag.ts';
 import './app.css';
-import { CallStageModal } from './components/CallStageModal.tsx';
+import { getCallLaunch, subscribeCallLaunch } from './lib/callStageStore.ts';
+
+const LazyCallStageModal = lazy(() =>
+  import('./components/CallStageModal.tsx').then((mod) => ({ default: mod.CallStageModal })),
+);
+
+function CallStageHost({ onNavigate }: { onNavigate?: (to: string) => void }) {
+  const active = useSyncExternalStore(subscribeCallLaunch, getCallLaunch);
+  if (!active) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyCallStageModal onNavigate={onNavigate} />
+    </Suspense>
+  );
+}
 
 try {
   const savedTheme = window.localStorage.getItem('tf_theme');
@@ -237,7 +251,7 @@ createRoot(container).render(
       <Suspense fallback={<div className="boot" role="status"><span className="boot__dot" />화면을 불러오는 중입니다</div>}>
         <RouterProvider router={router} />
       </Suspense>
-      <CallStageModal onNavigate={(to) => { void router.navigate(to); }} />
+      <CallStageHost onNavigate={(to) => { void router.navigate(to); }} />
     </QueryClientProvider>
   </StrictMode>,
 );

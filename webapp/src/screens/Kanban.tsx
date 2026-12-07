@@ -99,9 +99,10 @@ function Card({
       .map((p) => ({ ...p, former: true })),
   ];
 
-  // 카드 포커스 후 1~4 키 — 접근성 경로. Radix 포털 메뉴·입력칸 내부의 키 입력은 가로채지 않습니다.
+  // 카드 포커스 후 1~4 키 — 접근성 경로. Radix 포털 메뉴·입력칸 내부 및 단축키 조합은 가로채지 않습니다.
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.target !== e.currentTarget) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const n = Number(e.key);
     if (!Number.isInteger(n) || n < 1 || n > statuses.length) return;
     const to = statuses[n - 1];
@@ -540,6 +541,7 @@ export default function Kanban() {
 
   const handleCreateTask = (e: React.FormEvent) => {
     e.preventDefault();
+    if (createTask.isPending) return;
     if (!newTitle.trim()) {
       setCreateTitleError('업무 제목을 입력해 주세요');
       createTitleRef.current?.focus();
@@ -575,7 +577,7 @@ export default function Kanban() {
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingTask) return;
+    if (!editingTask || patchTask.isPending || setAssignees.isPending) return;
     if (!editTitle.trim()) {
       setEditTitleError('업무 제목을 입력해 주세요');
       editTitleRef.current?.focus();
@@ -907,13 +909,32 @@ export default function Kanban() {
         </div>
       )}
 
-      <Dialog.Root open={showCreateModal} onOpenChange={setShowCreateModal}>
+      <Dialog.Root
+        open={showCreateModal}
+        onOpenChange={(open) => {
+          setShowCreateModal(open);
+          if (!open) {
+            setNewTitle('');
+            setNewStatus('todo');
+            setNewPriority(PRIORITY_DEFAULT);
+            setNewStartDate('');
+            setNewDeadline('');
+            setNewAssignees([]);
+            setNewBlockedBy([]);
+            setCreateTitleError(null);
+            createTask.reset();
+          }
+        }}
+      >
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-backdrop" />
           <Dialog.Content className="dialog" aria-label="새 업무 추가">
             <Dialog.Title className="sec__title" style={{ margin: '0 0 16px', fontSize: '16px', fontWeight: 600 }}>
               새 업무 추가
             </Dialog.Title>
+            <Dialog.Description className="visually-hidden">
+              새 칸반 업무의 제목, 상태, 우선순위, 담당자 및 일정을 입력합니다.
+            </Dialog.Description>
             <form noValidate onSubmit={handleCreateTask} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '13px' }}>
                 <span>제목 (필수)</span>
@@ -1100,6 +1121,9 @@ export default function Kanban() {
             <Dialog.Title className="sec__title" style={{ margin: '0 0 14px', fontSize: '16px', fontWeight: 600 }}>
               📌 회의 근거 및 맥락 미리보기
             </Dialog.Title>
+            <Dialog.Description className="visually-hidden">
+              이 업무의 출처 회의와 근거 발화 원문을 확인합니다.
+            </Dialog.Description>
             {previewEvidenceTask && previewEvidenceTask.origin && (() => {
               const targetIds = new Set(previewEvidenceTask.origin.evidence_utterance_ids);
               const evidenceRows = previewTimeline.data
@@ -1192,6 +1216,7 @@ export default function Kanban() {
             setEditingTask(null);
             setEditTitleError(null);
             patchTask.reset();
+            setAssignees.reset();
           }
         }}
       >
@@ -1201,6 +1226,9 @@ export default function Kanban() {
             <Dialog.Title className="sec__title" style={{ margin: '0 0 16px', fontSize: '16px', fontWeight: 600 }}>
               업무 수정
             </Dialog.Title>
+            <Dialog.Description className="visually-hidden">
+              선택한 업무의 제목, 상태, 우선순위, 담당자, 일정 및 선행 업무를 수정합니다.
+            </Dialog.Description>
             <form noValidate onSubmit={handleSaveEdit} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '13px' }}>
                 <span>제목</span>
@@ -1383,10 +1411,10 @@ export default function Kanban() {
                 <button
                   type="submit"
                   className={`btn btn--primary btn--sm${editDateProblem !== null ? ' btn--unmet' : ''}`}
-                  aria-disabled={patchTask.isPending || editDateProblem !== null}
+                  aria-disabled={patchTask.isPending || setAssignees.isPending || editDateProblem !== null}
                   aria-describedby={editDateProblem !== null ? 'edit-date-problem' : undefined}
                   onClick={(e) => {
-                    if (patchTask.isPending) {
+                    if (patchTask.isPending || setAssignees.isPending) {
                       e.preventDefault();
                       return;
                     }
@@ -1396,7 +1424,7 @@ export default function Kanban() {
                     }
                   }}
                 >
-                  {patchTask.isPending ? '저장 중…' : '저장'}
+                  {patchTask.isPending || setAssignees.isPending ? '저장 중…' : '저장'}
                 </button>
               </div>
             </form>

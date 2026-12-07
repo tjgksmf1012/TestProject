@@ -29,11 +29,13 @@ from teamflow.storage.blob import (
     validate_relative_blob_key,
 )
 
-#: 이미지 첨부 최대 크기 (5 MiB). 프런트 `lib/chat/attachments.ts` 와 짝입니다.
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
+#: 이미지 첨부 최대 크기 (4 MiB — Vercel 서버리스 요청/응답 4.5 MB 상한 안전 여백).
+#: 프런트 `lib/chat/attachments.ts` 와 짝입니다.
+MAX_IMAGE_BYTES = 4 * 1024 * 1024
 
-#: 일반 파일 첨부 최대 크기 (10 MiB). 프런트 `lib/chat/attachments.ts` 와 짝입니다.
-MAX_FILE_BYTES = 10 * 1024 * 1024
+#: 일반 파일 첨부 최대 크기 (4 MiB — Vercel 서버리스 요청/응답 4.5 MB 상한 안전 여백).
+#: 프런트 `lib/chat/attachments.ts` 와 짝입니다.
+MAX_FILE_BYTES = 4 * 1024 * 1024
 
 #: 원본 파일명 최대 길이.
 MAX_FILENAME_CHARS = 120

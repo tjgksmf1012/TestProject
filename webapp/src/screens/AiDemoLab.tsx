@@ -457,8 +457,8 @@ export default function AiDemoLab() {
             <article className="card demo-lab__card">
               <h3>2. 실제 전사와 근거 확인</h3>
               <p className="t13 muted">
-                실제 회의에서는 Qwen3-ASR 전사와 LLM 분석으로 후보를 추출하고 원본 발화 타임스탬프를
-                함께 남깁니다.
+                실제 회의에서는 클라우드 Groq Whisper·LLM(또는 로컬 Qwen3-ASR) 전사와 분석으로 후보를
+                추출하고 원본 발화 타임스탬프를 함께 남깁니다.
               </p>
             </article>
             <article className="card demo-lab__card">

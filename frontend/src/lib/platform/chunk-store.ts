@@ -124,6 +124,110 @@ export function openChunkStore(bridge: unknown, sessionId: string): ChunkStore |
   };
 }
 
+interface IndexedChunkRecord {
+  id: string;
+  sessionId: string;
+  seq: number;
+  atMs: number;
+  byteLength: number;
+  bytes: ArrayBuffer;
+}
+
+const IDB_NAME = 'teamflow-recording-chunks-v1';
+const IDB_STORE = 'chunks';
+
+function openIdbDatabase(factory: IDBFactory): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = factory.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        const store = db.createObjectStore(IDB_STORE, { keyPath: 'id' });
+        store.createIndex('by_session', 'sessionId', { unique: false });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error('IndexedDB open failed'));
+  });
+}
+
+/**
+ * 일반 브라우저 환경에서 데스크톱 디스크 다리가 없을 때 쓰는 IndexedDB 보관소.
+ * 오프라인 중 업로드 실패한 오디오 청크가 탭 새로고침/종료 전에 유실되지 않게 붙잡아 둔다.
+ */
+export function openIndexedDbChunkStore(sessionId: string): ChunkStore | null {
+  const factory = typeof globalThis !== 'undefined' ? globalThis.indexedDB : undefined;
+  if (!factory || typeof factory.open !== 'function') return null;
+
+  let dbPromise: Promise<IDBDatabase> | null = null;
+  const db = (): Promise<IDBDatabase> => {
+    if (dbPromise === null) {
+      dbPromise = openIdbDatabase(factory).catch((err) => {
+        dbPromise = null;
+        throw err;
+      });
+    }
+    return dbPromise;
+  };
+
+  return {
+    async put({ seq, atMs, bytes }) {
+      const conn = await db();
+      await new Promise<void>((resolve, reject) => {
+        const tx = conn.transaction(IDB_STORE, 'readwrite');
+        const record: IndexedChunkRecord = {
+          id: `${sessionId}:${seq}`,
+          sessionId,
+          seq,
+          atMs,
+          byteLength: bytes.byteLength,
+          bytes,
+        };
+        tx.objectStore(IDB_STORE).put(record);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB put failed'));
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB put aborted'));
+      });
+    },
+    async list() {
+      const conn = await db();
+      return await new Promise<StoredChunk[]>((resolve, reject) => {
+        const tx = conn.transaction(IDB_STORE, 'readonly');
+        const index = tx.objectStore(IDB_STORE).index('by_session');
+        const req = index.getAll(IDBKeyRange.only(sessionId));
+        req.onsuccess = () => {
+          const rows = (req.result as IndexedChunkRecord[])
+            .map((r) => ({ seq: r.seq, atMs: r.atMs, byteLength: r.byteLength }))
+            .sort((a, b) => a.seq - b.seq);
+          resolve(rows);
+        };
+        req.onerror = () => reject(req.error ?? new Error('IndexedDB list failed'));
+      });
+    },
+    async get(seq) {
+      const conn = await db();
+      return await new Promise<ArrayBuffer | null>((resolve, reject) => {
+        const tx = conn.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).get(`${sessionId}:${seq}`);
+        req.onsuccess = () => {
+          const rec = req.result as IndexedChunkRecord | undefined;
+          resolve(rec && rec.bytes instanceof ArrayBuffer ? rec.bytes : null);
+        };
+        req.onerror = () => reject(req.error ?? new Error('IndexedDB get failed'));
+      });
+    },
+    async drop(seq) {
+      const conn = await db();
+      await new Promise<void>((resolve, reject) => {
+        const tx = conn.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).delete(`${sessionId}:${seq}`);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB drop failed'));
+      });
+    },
+  };
+}
+
 /**
  * 업로드를 포기했을 때 그 청크는 어떻게 되는가.
  *

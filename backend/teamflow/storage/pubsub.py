@@ -64,7 +64,14 @@ class RedisPubSubBus:
         if self._client is None:
             import redis.asyncio as aioredis
 
-            self._client = aioredis.from_url(self._redis_url, decode_responses=True)
+            self._client = aioredis.from_url(
+                self._redis_url,
+                decode_responses=True,
+                socket_timeout=10.0,
+                socket_connect_timeout=5.0,
+                health_check_interval=30,
+                retry_on_timeout=True,
+            )
         return self._client
 
     async def subscribe(self, pattern: str, handler: PubSubHandler) -> None:
@@ -81,17 +88,35 @@ class RedisPubSubBus:
             return
         try:
             client = self._ensure_client()
-            await client.publish(channel, json.dumps(message))
+            await asyncio.wait_for(client.publish(channel, json.dumps(message)), timeout=5.0)
         except Exception as exc:
             logger.warning("Redis Pub/Sub 발행 실패 channel=%s: %s", channel, exc)
 
+    async def _reconnect_pubsub(self) -> None:
+        if self._pubsub is not None:
+            with contextlib.suppress(Exception):
+                await self._pubsub.aclose()
+            self._pubsub = None
+        if self._client is not None:
+            with contextlib.suppress(Exception):
+                await self._client.aclose()
+            self._client = None
+        client = self._ensure_client()
+        self._pubsub = client.pubsub()
+        for pattern in list(self._handlers.keys()):
+            await self._pubsub.psubscribe(pattern)
+
     async def _listen_loop(self) -> None:
-        assert self._pubsub is not None
-        try:
-            while not self._closed:
+        backoff = 1.0
+        while not self._closed:
+            try:
+                if self._pubsub is None:
+                    await self._reconnect_pubsub()
+                assert self._pubsub is not None
                 msg = await self._pubsub.get_message(
                     ignore_subscribe_messages=True, timeout=1.0
                 )
+                backoff = 1.0
                 if not msg or msg.get("type") not in ("pmessage", "message"):
                     await asyncio.sleep(0.02)
                     continue
@@ -116,11 +141,22 @@ class RedisPubSubBus:
                         await handler(channel, payload)
                     except Exception:
                         logger.exception("Redis Pub/Sub 핸들러 처리 실패 channel=%s", channel)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            if not self._closed:
-                logger.warning("Redis Pub/Sub 수신 루프 중단: %s", exc)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if self._closed:
+                    break
+                logger.warning(
+                    "Redis Pub/Sub 연결 끊김 — %.1f초 후 재연결합니다: %s",
+                    backoff,
+                    exc,
+                )
+                if self._pubsub is not None:
+                    with contextlib.suppress(Exception):
+                        await self._pubsub.aclose()
+                    self._pubsub = None
+                await asyncio.sleep(backoff)
+                backoff = min(30.0, backoff * 2.0)
 
     async def close(self) -> None:
         self._closed = True

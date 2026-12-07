@@ -5,8 +5,8 @@
  * `test_repo_integrity.py` 가 두 벌이 갈라지지 않는지 검사합니다.
  */
 
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-export const MAX_FILE_BYTES = 10 * 1024 * 1024;
+export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+export const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
 export interface ChatAttachment {
   id: number;
@@ -65,6 +65,23 @@ export function isImageAttachment(att: ChatAttachment): boolean {
 
 export function attachmentDownloadUrl(apiBase: string, att: ChatAttachment): string {
   const base = apiBase.replace(/\/$/, '');
-  const path = att.url.startsWith('/') ? att.url : `/api/attachments/${att.id}`;
-  return `${base}${path}`;
+  const fallback = `/api/attachments/${att.id}`;
+  const raw = att.url;
+  // 제어문자·백슬래시·프로토콜 상대경로(`//`)를 거부해 오리진 이탈을 차단한다.
+  if (
+    !raw.startsWith('/') ||
+    raw.startsWith('//') ||
+    /[\u0000-\u001f\u007f\\]/.test(raw)
+  ) {
+    return `${base}${fallback}`;
+  }
+  try {
+    const resolved = new URL(raw, 'https://teamflow.invalid');
+    if (resolved.origin !== 'https://teamflow.invalid') {
+      return `${base}${fallback}`;
+    }
+  } catch {
+    return `${base}${fallback}`;
+  }
+  return `${base}${raw}`;
 }

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell.tsx';
 import { TrackRibbon, type RibbonSegment } from '../components/TrackRibbon.tsx';
@@ -43,7 +43,7 @@ import {
 } from '@lib/platform/recording.ts';
 import { Problem } from '../components/Problem.tsx';
 import { describeMeetingStatus } from '@lib/home/next.ts';
-import { describeActionFailure, describeLoadFailure } from '@lib/ui/load.ts';
+import { describeActionFailure, describeLoadFailure, isImeComposing } from '@lib/ui/load.ts';
 import { appSecondaryHref } from '@lib/nav/links.ts';
 import { meetingLabel } from '@lib/ui/naming.ts';
 import { ApiError } from '../api/client.ts';
@@ -71,9 +71,11 @@ export default function Lobby() {
     pollStatus === 'processing';
   const shouldPollProgress = pollStatus === 'queued' || pollStatus === 'processing';
   const meeting = useMeeting(meetingId, shouldPollLive ? 5000 : undefined);
-  if (meeting.data?.status !== pollStatus && meeting.data?.status !== undefined) {
-    setPollStatus(meeting.data.status);
-  }
+  useEffect(() => {
+    if (meeting.data?.status !== undefined && meeting.data.status !== pollStatus) {
+      setPollStatus(meeting.data.status);
+    }
+  }, [meeting.data?.status, pollStatus]);
   const consent = useConsent(meetingId, shouldPollLive ? 5000 : undefined);
   const tracks = useTracks(meetingId, shouldPollLive ? 5000 : undefined);
   const { data: me } = useMe();
@@ -323,6 +325,7 @@ export default function Lobby() {
           <a
             className={`btn btn--primary${!canGoRecord ? ' btn--unmet btn--disabled-link' : ''}`}
             href={canGoRecord ? `/index.html?meeting=${meetingId}` : undefined}
+            role={!canGoRecord ? 'link' : undefined}
             aria-disabled={!canGoRecord}
             tabIndex={0}
             aria-describedby={
@@ -386,7 +389,7 @@ export default function Lobby() {
                     value={titleDraft}
                     onChange={(e) => setTitleDraft(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.nativeEvent.isComposing) return;
+                      if (isImeComposing(e)) return;
                       if (e.key === 'Enter') {
                         e.preventDefault();
                         if (m.rename.isPending || titleProblem !== null) return;
@@ -615,11 +618,24 @@ export default function Lobby() {
               <div className="preflight">
                 <h3 className="preflight__title">시작 전 확인</h3>
                 <ul className="preflight__list">
-                  <li className={`preflight__item${blockers.length === 0 ? ' preflight__item--met' : ''}`}>
-                    <span aria-hidden="true">{blockers.length === 0 ? '●' : '○'}</span>
-                    <span className="preflight__label">전원 동의</span>
-                    {blockers.length > 0 && <Why about="아직 동의하지 않은 사람" lines={blockers} />}
-                  </li>
+                  {isOfflineSingle ? (
+                    <li className={`preflight__item${iAgreed ? ' preflight__item--met' : ''}`}>
+                      <span aria-hidden="true">{iAgreed ? '●' : '○'}</span>
+                      <span className="preflight__label">참석자 안내·본인 동의</span>
+                      {!iAgreed && (
+                        <Why
+                          about="오프라인 1기기 녹음 동의"
+                          lines={['현장 참석자에게 녹음을 안내한 뒤 오른쪽에서 동의해 주세요.']}
+                        />
+                      )}
+                    </li>
+                  ) : (
+                    <li className={`preflight__item${blockers.length === 0 ? ' preflight__item--met' : ''}`}>
+                      <span aria-hidden="true">{blockers.length === 0 ? '●' : '○'}</span>
+                      <span className="preflight__label">전원 동의</span>
+                      {blockers.length > 0 && <Why about="아직 동의하지 않은 사람" lines={blockers} />}
+                    </li>
+                  )}
                   <li className={`preflight__item${risky ? '' : ' preflight__item--met'}`}>
                     <span aria-hidden="true">{risky ? '○' : '●'}</span>
                     <span className="preflight__label">녹음이 안 끊기는 환경</span>
@@ -772,7 +788,7 @@ export default function Lobby() {
                 aria-describedby={consentBlocked !== null ? 'consent-why' : undefined}
                 onClick={() => {
                   if (consentBlocked !== null) return;
-                  void submitConsent(true);
+                  void submitConsent(true).catch(() => undefined);
                 }}
               >
                 {consentAct.label}
@@ -785,7 +801,7 @@ export default function Lobby() {
                 aria-describedby={m.consent.isPending ? 'consent-why' : undefined}
                 onClick={() => {
                   if (m.consent.isPending) return;
-                  void submitConsent(false);
+                  void submitConsent(false).catch(() => undefined);
                 }}
               >
                 {consentAct.refuseLabel}
@@ -806,7 +822,13 @@ export default function Lobby() {
               </p>
             )}
             {m.consent.isError && (
-              <Problem>동의를 남기지 못했습니다 — 잠시 뒤 다시 해 보세요.</Problem>
+              <Problem>
+                {describeActionFailure(
+                  '녹음 동의 저장',
+                  m.consent.error instanceof ApiError ? m.consent.error.status : null,
+                  m.consent.error instanceof ApiError ? m.consent.error.detail : null,
+                )}
+              </Problem>
             )}
             <Disclosure summary="무엇에 동의하는 건가요">
               <p style={{ margin: '0 0 6px' }}>{captureModeView.speakerNote}</p>

@@ -22,7 +22,7 @@ from teamflow.db.models import Base
 
 config = context.config
 
-if config.config_file_name is not None:
+if config.config_file_name is not None and not config.attributes.get("skip_logging_config"):
     # ⚠️ `disable_existing_loggers` 를 반드시 False 로 둔다. 기본값은 True 다.
     #
     # `alembic upgrade` 를 **인프로세스로** 부르는 곳이 있다 (테스트,
@@ -37,10 +37,15 @@ if config.config_file_name is not None:
     # 있었다.
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-# 우선순위: 환경 변수 > 애플리케이션 설정 기본값 (Neon postgres:// URL 자동 정규화)
+# 우선순위: 호출자 attributes(프로세스 전역 env 변조 방지) > 환경 변수 > 설정 기본값
+explicit_url = config.attributes.get("database_url")
 config.set_main_option(
     "sqlalchemy.url",
-    normalize_database_url(os.environ.get("DATABASE_URL") or get_settings().database_url),
+    normalize_database_url(
+        str(explicit_url)
+        if explicit_url
+        else (os.environ.get("DATABASE_URL") or get_settings().database_url)
+    ),
 )
 
 target_metadata = Base.metadata

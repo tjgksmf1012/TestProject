@@ -2,6 +2,7 @@ import { strictEqual } from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { authGate, describeActionFailure, describeLoadFailure,
+  isImeComposing,
   sessionIsOver,
   shouldRetryQuery,
 } from './load.ts';
@@ -215,5 +216,15 @@ describe('shouldRetryQuery', () => {
     strictEqual(shouldRetryQuery(500, 0), true);
     strictEqual(shouldRetryQuery(null, 0), true);
     strictEqual(shouldRetryQuery(500, 1), false);
+  });
+});
+
+describe('isImeComposing', () => {
+  it('표준 isComposing 과 WebKit keyCode 229 를 모두 조합 중으로 판별한다', () => {
+    strictEqual(isImeComposing({ isComposing: true, keyCode: 13 }), true);
+    strictEqual(isImeComposing({ isComposing: false, keyCode: 229 }), true);
+    strictEqual(isImeComposing({ nativeEvent: { isComposing: true, keyCode: 13 } }), true);
+    strictEqual(isImeComposing({ nativeEvent: { isComposing: false, keyCode: 229 } }), true);
+    strictEqual(isImeComposing({ nativeEvent: { isComposing: false, keyCode: 13 } }), false);
   });
 });

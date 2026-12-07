@@ -10,8 +10,8 @@ import { describeLogoutFailure, logoutOutcome } from '@lib/auth/session.ts';
 import { api, ApiError } from '../api/client.ts';
 import { Problem } from './Problem.tsx';
 import { SettingsModal } from './SettingsModal.tsx';
-import { triggerInstantCall } from './CallStageModal.tsx';
-export { triggerInstantCall } from './CallStageModal.tsx';
+import { triggerInstantCall } from '../lib/callStageStore.ts';
+export { triggerInstantCall } from '../lib/callStageStore.ts';
 import { CommandPalette } from './CommandPalette.tsx';
 
 // 앱 셸 — 레일 72px + 헤더 56px + 판. R1: body 는 스크롤하지 않습니다.
@@ -374,6 +374,7 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
             <button
               type="button"
               className={`tf-call-pill${pid === undefined ? ' btn--unmet' : ''}`}
+              aria-label="음성 회의"
               aria-disabled={pid === undefined}
               aria-describedby={pid === undefined ? 'rail-blocked-why' : undefined}
               onClick={() => {
@@ -432,6 +433,7 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
             <button
               type="button"
               className="tf-icon-pill"
+              aria-label="환경 설정"
               onClick={() => openSettingsModal('voice')}
               title="환경 설정"
             >
@@ -503,6 +505,7 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
       <CommandPalette
         open={cmdOpen}
         projectId={pid}
+        returnFocusTo={cmdOpenerRef}
         onClose={() => setCmdOpen(false)}
         onOpenCall={() => {
           triggerInstantCall(pid);

@@ -23,6 +23,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from teamflow.chat.attachments import AttachmentStore, DetectedAttachment
@@ -278,12 +279,22 @@ def set_reaction(
         raise MessageError("그런 반응은 없습니다") from None
 
     if existing is None:
-        session.add(
-            m.MessageReaction(message_id=message.id, user_id=user_id, mark=str(chosen))
-        )
+        try:
+            with session.begin_nested():
+                session.add(
+                    m.MessageReaction(
+                        message_id=message.id, user_id=user_id, mark=str(chosen)
+                    )
+                )
+                session.flush()
+        except IntegrityError:
+            existing = session.get(m.MessageReaction, (message.id, user_id))
+            if existing is not None:
+                existing.mark = str(chosen)
+                session.flush()
     else:
         existing.mark = str(chosen)
-    session.flush()
+        session.flush()
 
 
 def history(

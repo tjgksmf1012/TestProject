@@ -93,9 +93,9 @@ def authenticate(session: Session, *, email: str, password: str) -> m.User:
         select(m.User).where(m.User.email == normalize_email(email))
     ).first()
 
-    if user is None:
-        # ⚠️ 여기서 바로 돌아가면 응답 시간으로 가입 여부가 새어 나갑니다.
-        # 있는 계정과 같은 만큼 시간을 씁니다.
+    if user is None or not user.password_hash:
+        # ⚠️ 여기서 바로 돌아가면 응답 시간으로 가입 여부나 Google 전용 계정 여부가 새어 나갑니다.
+        # 있는 비밀번호 계정과 같은 만큼 시간을 씁니다.
         passwords.waste_time_like_a_real_verification()
         raise AuthError("이메일 또는 비밀번호가 올바르지 않습니다")
 

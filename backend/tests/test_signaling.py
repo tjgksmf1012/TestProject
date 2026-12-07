@@ -154,7 +154,27 @@ def test_only_the_allowed_kinds_are_relayed(kind):
 
 
 def test_the_allowed_kinds_are_exactly_what_webrtc_needs():
-    assert {"offer", "answer", "ice"} == RELAYED_KINDS
+    assert {"offer", "answer", "ice", "meta"} == RELAYED_KINDS
+
+
+def test_meta_payload_is_strictly_bounded_to_control_metadata():
+    """meta 중계는 통화 상태 표지(음소거·카메라·화면공유·손들기) 크기로 제한된다."""
+    from teamflow.call.signaling import MAX_META_CHARS
+
+    state = room(peer(1), peer(2))
+    ok = plan_relay(
+        state,
+        sender=peer(1),
+        message=msg(kind="meta", payload='{"type":"meta","hand":true,"video":false}'),
+    )
+    assert ok.allowed
+    too_big = plan_relay(
+        state,
+        sender=peer(1),
+        message=msg(kind="meta", payload="x" * (MAX_META_CHARS + 1)),
+    )
+    assert not too_big.allowed
+    assert too_big.code == "payload_too_large"
 
 
 def test_you_cannot_target_someone_outside_the_room():

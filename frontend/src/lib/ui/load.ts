@@ -200,3 +200,21 @@ export function authGate(pending: boolean, me: unknown, failed: boolean): AuthGa
   // 답이 없다. 실패로 끝났으면 못 닿은 것이고, 아니면 아직 도는 중입니다.
   return failed ? 'unreachable' : 'checking';
 }
+
+/**
+ * 한국어 등 IME 조합 중 Enter 키를 눌러 조기 전송·글자 중복이 나는 것을 막는다.
+ * Safari/WebKit 은 조합 확정 Enter 의 `isComposing` 이 false 이고 `keyCode === 229` 로
+ * 들어오므로 두 조건을 함께 본다.
+ */
+export function isImeComposing(event: {
+  isComposing?: boolean;
+  keyCode?: number;
+  nativeEvent?: { isComposing?: boolean; keyCode?: number };
+}): boolean {
+  return Boolean(
+    event.nativeEvent?.isComposing ||
+      event.isComposing ||
+      event.nativeEvent?.keyCode === 229 ||
+      event.keyCode === 229,
+  );
+}

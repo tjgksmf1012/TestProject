@@ -106,9 +106,10 @@ function fmtComputedAt(iso: string): string {
 export default function Contributions() {
   const params = useParams();
   const projectId = Number(params['projectId']);
-  const score = useContributions(projectId);
-  const finals = useFinals(projectId);
-  const membersQuery = useMembers(projectId);
+  const validProjectId = Number.isInteger(projectId) && projectId > 0;
+  const score = useContributions(validProjectId ? projectId : undefined);
+  const finals = useFinals(validProjectId ? projectId : undefined);
+  const membersQuery = useMembers(validProjectId ? projectId : undefined);
   const { data: me } = useMe();
 
   const people: Person[] = useMemo(
@@ -267,6 +268,20 @@ export default function Contributions() {
       el.focus();
     }
   };
+
+  if (!validProjectId) {
+    return (
+      <AppShell title="기여도">
+        <div className="panes">
+          <section className="pane">
+            <div className="pane__body">
+              <div className="empty">{describeLoadFailure('프로젝트', 404)}</div>
+            </div>
+          </section>
+        </div>
+      </AppShell>
+    );
+  }
 
   if (score.isPending || membersQuery.isPending) {
     return (

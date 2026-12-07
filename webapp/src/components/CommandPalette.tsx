@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { appRailHref } from '@lib/nav/rail.ts';
 import { appSecondaryHref } from '@lib/nav/links.ts';
+import { isImeComposing } from '@lib/ui/load.ts';
 import {
   appHrefForHit,
   blockedReason,
@@ -23,6 +24,7 @@ import {
 interface CommandPaletteProps {
   open: boolean;
   projectId?: number;
+  returnFocusTo?: { current: HTMLElement | null };
   onClose: () => void;
   onOpenCall: () => void;
   onOpenSettings: (tab: 'voice' | 'account' | 'display') => void;
@@ -42,6 +44,7 @@ interface PaletteItem {
 export function CommandPalette({
   open,
   projectId,
+  returnFocusTo,
   onClose,
   onOpenCall,
   onOpenSettings,
@@ -369,8 +372,14 @@ export function CommandPalette({
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            if (!suppressRestoreRef.current && openerRef.current?.isConnected) {
-              openerRef.current.focus();
+            if (!suppressRestoreRef.current) {
+              const target = returnFocusTo?.current?.isConnected
+                ? returnFocusTo.current
+                : openerRef.current?.isConnected
+                  ? openerRef.current
+                  : null;
+              if (returnFocusTo) returnFocusTo.current = null;
+              target?.focus();
             }
           }}
         >
@@ -394,7 +403,7 @@ export function CommandPalette({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) return;
+              if (isImeComposing(event)) return;
               if (event.key === 'ArrowDown') {
                 event.preventDefault();
                 moveIndex(1);

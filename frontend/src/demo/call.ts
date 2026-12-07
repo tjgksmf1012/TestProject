@@ -72,6 +72,10 @@ let myTrack: TrackHealth | undefined;
 /** 마이크 설정이 권장과 다른 것들. 토글할 때 다시 계산하지 않게 들고 있습니다. */
 let micProblems: string[] = [];
 let socket: WebSocket | null = null;
+let wsClosedIntentionally = false;
+let wsReconnectAttempts = 0;
+let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let trackPollTimer: ReturnType<typeof setInterval> | null = null;
 let localStream: MediaStream | null = null;
 let localCamStream: MediaStream | null = null;
 let localScreenStream: MediaStream | null = null;
@@ -82,11 +86,14 @@ let meterCtx: AudioContext | null = null;
 
 /** user_id → 연결. 메시라 사람 수만큼 있다. */
 const peers = new Map<string, RTCPeerConnection>();
+const peerJoinedAt = new Map<number, string>();
 const states = new Map<number, PeerState>();
 const makingOffer = new Map<number, boolean>();
 const ignoreOffer = new Map<number, boolean>();
 const negotiationReady = new Set<number>();
 const pendingIce = new Map<number, RTCIceCandidateInit[]>();
+const signalChains = new Map<number, Promise<void>>();
+const remoteAudios = new Map<number, HTMLAudioElement>();
 const ctrlChannels = new Map<number, RTCDataChannel>();
 const camSenders = new Map<number, RTCRtpSender>();
 const screenSenders = new Map<number, RTCRtpSender>();
@@ -427,24 +434,28 @@ function syncKindOnPeer(
   pc: RTCPeerConnection,
   kind: 'cam' | 'screen',
   stream: MediaStream | null,
-): void {
+): boolean {
   const senderMap = kind === 'cam' ? camSenders : screenSenders;
   const existing = senderMap.get(userId);
   const track = activeVideoTrack(stream);
   if (track && stream) {
     if (existing) {
       void existing.replaceTrack(track).catch(() => undefined);
-    } else {
-      senderMap.set(userId, pc.addTrack(track, stream));
+      return false;
     }
-  } else if (existing) {
+    senderMap.set(userId, pc.addTrack(track, stream));
+    return true;
+  }
+  if (existing) {
     try {
       pc.removeTrack(existing);
     } catch {
       /* peer already closed */
     }
     senderMap.delete(userId);
+    return true;
   }
+  return false;
 }
 
 function setLocalCameraStream(next: MediaStream | null): void {
@@ -461,8 +472,8 @@ function setLocalCameraStream(next: MediaStream | null): void {
   broadcastCtrlMeta();
   for (const [key, pc] of peers.entries()) {
     const uid = Number(key);
-    syncKindOnPeer(uid, pc, 'cam', localCamStream);
-    if (negotiationReady.has(uid)) void negotiatePeer(uid, pc);
+    const needsNegotiation = syncKindOnPeer(uid, pc, 'cam', localCamStream);
+    if (needsNegotiation && negotiationReady.has(uid)) void negotiatePeer(uid, pc);
   }
   bumpVideoState();
 }
@@ -481,8 +492,8 @@ function setLocalScreenStream(next: MediaStream | null): void {
   broadcastCtrlMeta();
   for (const [key, pc] of peers.entries()) {
     const uid = Number(key);
-    syncKindOnPeer(uid, pc, 'screen', localScreenStream);
-    if (negotiationReady.has(uid)) void negotiatePeer(uid, pc);
+    const needsNegotiation = syncKindOnPeer(uid, pc, 'screen', localScreenStream);
+    if (needsNegotiation && negotiationReady.has(uid)) void negotiatePeer(uid, pc);
   }
   bumpVideoState();
 }
@@ -622,7 +633,12 @@ function render(): void {
 // 마이크
 // ══════════════════════════════════════════════════════════════
 
-async function openMic(): Promise<void> {
+async function openMic(options: { preserveMuted?: boolean } = {}): Promise<void> {
+  const prevMuted = Boolean(options.preserveMuted && micMuted);
+  for (const oldTrack of localStream?.getAudioTracks() ?? []) {
+    oldTrack.stop();
+  }
+  localStream = null;
   try {
     const prefs = readStoredAudioPrefs();
     const audioConstraints: MediaTrackConstraints = {
@@ -648,12 +664,35 @@ async function openMic(): Promise<void> {
   $('mic-retry').hidden = true;
 
   micReady = true;
-  micMuted = false;
+  micMuted = prevMuted;
   // 마이크가 열려야 토글할 것이 생긴다 (v2 F2 — 하단 컨트롤 바).
   // ⚠️ 드러내고 감추는 것은 이제 `paintMic` 한 곳입니다 (결함 277) —
   //    `disabled` 로 남겨 두면 안 열린 마이크에 「마이크 끄기 · 눌림」이
   //    붙은 채 흐려질 뿐입니다.
   const track = localStream.getAudioTracks()[0];
+  if (track) {
+    track.enabled = !micMuted;
+    // 기존 recvonly 피어 연결이나 장치 교체 시 모든 피어에 새 마이크 트랙을 반영한다.
+    for (const [key, pc] of peers.entries()) {
+      const uid = Number(key);
+      if (pc.signalingState === 'closed') continue;
+      const audioTransceiver = pc
+        .getTransceivers()
+        .find((t) => t.receiver.track?.kind === 'audio' || t.sender.track?.kind === 'audio');
+      if (audioTransceiver) {
+        const wasRecvOnly =
+          audioTransceiver.direction === 'recvonly' || audioTransceiver.direction === 'inactive';
+        void audioTransceiver.sender.replaceTrack(track).catch(() => undefined);
+        if (wasRecvOnly) {
+          audioTransceiver.direction = 'sendrecv';
+          if (negotiationReady.has(uid)) void negotiatePeer(uid, pc);
+        }
+      } else {
+        pc.addTrack(track, localStream);
+        if (negotiationReady.has(uid)) void negotiatePeer(uid, pc);
+      }
+    }
+  }
   micProblems = captureProblems((track?.getSettings() ?? {}) as Record<string, unknown>);
   paintMic();
 
@@ -840,11 +879,17 @@ function connectionFor(userId: number, initiate: boolean): RTCPeerConnection {
       bumpVideoState();
       return;
     }
-    // 소리는 화면에 안 보이는 <audio> 로 흘린다.
+    // 소리는 화면에 안 보이는 <audio> 로 흘린다. 피어가 떠나면 정리할 수 있게 보관한다.
     const stream = event.streams[0] ?? new MediaStream([event.track]);
+    const prevAudio = remoteAudios.get(userId);
+    if (prevAudio) {
+      prevAudio.pause();
+      prevAudio.srcObject = null;
+    }
     const audio = new Audio();
     audio.srcObject = stream;
     audio.autoplay = true;
+    remoteAudios.set(userId, audio);
     void audio.play().catch(() => undefined);
     meterPeerFace(userId, stream);
   };
@@ -859,6 +904,34 @@ function connectionFor(userId: number, initiate: boolean): RTCPeerConnection {
   return pc;
 }
 
+function closePeer(userId: number): void {
+  peers.get(String(userId))?.close();
+  peers.delete(String(userId));
+  peerJoinedAt.delete(userId);
+  states.delete(userId);
+  makingOffer.delete(userId);
+  ignoreOffer.delete(userId);
+  negotiationReady.delete(userId);
+  pendingIce.delete(userId);
+  signalChains.delete(userId);
+  ctrlChannels.get(userId)?.close();
+  ctrlChannels.delete(userId);
+  camSenders.delete(userId);
+  screenSenders.delete(userId);
+  peerMediaMeta.delete(userId);
+  peerSpeaking.delete(userId);
+  remoteVideoTracks.delete(userId);
+  const audio = remoteAudios.get(userId);
+  if (audio) {
+    audio.pause();
+    audio.srcObject = null;
+    remoteAudios.delete(userId);
+  }
+  void peerMeters.get(userId)?.close().catch(() => undefined);
+  peerMeters.delete(userId);
+  streamVersion += 1;
+}
+
 function applyRoster(next: Roster): void {
   if (next.ice_servers && Array.isArray(next.ice_servers) && next.ice_servers.length > 0) {
     rtcConfig = { ...rtcConfig, iceServers: next.ice_servers };
@@ -866,29 +939,24 @@ function applyRoster(next: Roster): void {
   roster = next.peers;
   serverWarnings = next.warnings ?? [];
 
+  // 빠른 새로고침(rejoin)으로 같은 user_id 의 joined_at 이 바뀐 경우 기존 PC 를 닫고 다시 협상한다.
+  for (const peer of roster) {
+    if (peer.user_id === me) continue;
+    const prevJoined = peerJoinedAt.get(peer.user_id);
+    if (prevJoined && prevJoined !== peer.joined_at && peers.has(String(peer.user_id))) {
+      closePeer(peer.user_id);
+    }
+  }
+
   const open = new Set([...peers.keys()].map(Number));
   for (const action of planPeers(roster, me, open)) {
     if (action.type === 'open') {
+      const peerInfo = roster.find((p) => p.user_id === action.user_id);
+      if (peerInfo) peerJoinedAt.set(action.user_id, peerInfo.joined_at);
       connectionFor(action.user_id, action.initiate);
       sendCtrlMetaTo(action.user_id);
     } else {
-      peers.get(String(action.user_id))?.close();
-      peers.delete(String(action.user_id));
-      states.delete(action.user_id);
-      makingOffer.delete(action.user_id);
-      ignoreOffer.delete(action.user_id);
-      negotiationReady.delete(action.user_id);
-      pendingIce.delete(action.user_id);
-      ctrlChannels.get(action.user_id)?.close();
-      ctrlChannels.delete(action.user_id);
-      camSenders.delete(action.user_id);
-      screenSenders.delete(action.user_id);
-      peerMediaMeta.delete(action.user_id);
-      peerSpeaking.delete(action.user_id);
-      remoteVideoTracks.delete(action.user_id);
-      void peerMeters.get(action.user_id)?.close().catch(() => undefined);
-      peerMeters.delete(action.user_id);
-      streamVersion += 1;
+      closePeer(action.user_id);
     }
   }
   renderVideoStage();
@@ -904,8 +972,15 @@ async function flushPendingIce(userId: number, pc: RTCPeerConnection): Promise<v
   }
 }
 
-async function onSignal(body: Record<string, unknown>): Promise<void> {
+function enqueueSignal(from: number, task: () => Promise<void>): void {
+  const prev = signalChains.get(from) ?? Promise.resolve();
+  const next = prev.then(task, task).catch(() => undefined);
+  signalChains.set(from, next);
+}
+
+async function handleSignal(body: Record<string, unknown>): Promise<void> {
   const from = Number(body.from);
+  if (!Number.isInteger(from) || from <= 0) return;
   if (body.kind === 'meta') {
     try {
       applyIncomingPeerMeta(from, JSON.parse(String(body.payload)));
@@ -916,8 +991,14 @@ async function onSignal(body: Record<string, unknown>): Promise<void> {
     }
     return;
   }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(String(body.payload));
+  } catch {
+    return;
+  }
   const pc = peers.get(String(from)) ?? connectionFor(from, false);
-  const payload = JSON.parse(String(body.payload));
+  if (pc.signalingState === 'closed') return;
 
   if (body.kind === 'offer') {
     const offerCollision =
@@ -930,7 +1011,7 @@ async function onSignal(body: Record<string, unknown>): Promise<void> {
       if (offerCollision && pc.signalingState === 'have-local-offer') {
         await pc.setLocalDescription({ type: 'rollback' });
       }
-      await pc.setRemoteDescription(payload);
+      await pc.setRemoteDescription(payload as RTCSessionDescriptionInit);
       await flushPendingIce(from, pc);
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
@@ -941,9 +1022,13 @@ async function onSignal(body: Record<string, unknown>): Promise<void> {
     }
   } else if (body.kind === 'answer') {
     if (pc.signalingState !== 'have-local-offer') return;
-    await pc.setRemoteDescription(payload);
-    await flushPendingIce(from, pc);
-    negotiationReady.add(from);
+    try {
+      await pc.setRemoteDescription(payload as RTCSessionDescriptionInit);
+      await flushPendingIce(from, pc);
+      negotiationReady.add(from);
+    } catch {
+      /* stale answer */
+    }
   } else if (body.kind === 'ice') {
     if (ignoreOffer.get(from)) return;
     if (!pc.remoteDescription) {
@@ -952,29 +1037,65 @@ async function onSignal(body: Record<string, unknown>): Promise<void> {
       pendingIce.set(from, queued);
       return;
     }
-    await pc.addIceCandidate(payload).catch(() => undefined);
+    await pc.addIceCandidate(payload as RTCIceCandidateInit).catch(() => undefined);
   }
 }
 
+function onSignal(body: Record<string, unknown>): void {
+  const from = Number(body.from);
+  if (!Number.isInteger(from) || from <= 0) return;
+  if (body.kind === 'meta') {
+    void handleSignal(body);
+    return;
+  }
+  enqueueSignal(from, () => handleSignal(body));
+}
+
 function openSocket(): void {
+  if (wsReconnectTimer !== null) {
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
+  }
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
   const base = apiBase || `${scheme}://${location.host}`;
   const wsBase = base.replace(/^http/, 'ws');
-  socket = new WebSocket(
+  const ws = new WebSocket(
     `${wsBase}/api/meetings/${meetingId}/call?headphones=${headphones ? 'yes' : 'no'}`,
   );
+  socket = ws;
 
-  socket.onmessage = (event) => {
-    const body = JSON.parse(event.data as string) as Record<string, unknown>;
-    if (body.kind === 'roster') return applyRoster(body as unknown as Roster);
-    if (body.kind === 'rejected') return say(String(body.reason ?? '통화에 들어가지 못했습니다'), true);
-    if (body.kind === 'refused') return say(String(body.reason ?? ''), true);
-    void onSignal(body);
+  ws.onopen = () => {
+    if (socket !== ws) return;
+    wsReconnectAttempts = 0;
+    say('', false);
   };
-  socket.onclose = () => {
-    // ⚠️ 조용히 닫히면 화면은 통화 중인 줄 안다.
-    $('summary').textContent = '통화가 끊겼습니다.';
-    say('연결이 닫혔습니다. 새로고침하면 다시 붙습니다.', true);
+
+  ws.onmessage = (event) => {
+    if (socket !== ws) return;
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse(event.data as string) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (body.kind === 'roster') return applyRoster(body as unknown as Roster);
+    if (body.kind === 'rejected') {
+      wsClosedIntentionally = true;
+      return say(String(body.reason ?? '통화에 들어가지 못했습니다'), true);
+    }
+    if (body.kind === 'refused') return say(String(body.reason ?? ''), true);
+    onSignal(body);
+  };
+  ws.onclose = () => {
+    if (socket !== ws || wsClosedIntentionally) return;
+    // ⚠️ 조용히 닫히면 화면은 통화 중인 줄 안다. 지수 백오프로 자동 재연결을 시도한다.
+    wsReconnectAttempts += 1;
+    const delayMs = Math.min(15_000, 1000 * 2 ** (wsReconnectAttempts - 1));
+    $('summary').textContent = '통화 연결이 잠시 끊겼습니다. 다시 연결하는 중…';
+    say(`연결이 닫혔습니다. ${Math.round(delayMs / 1000)}초 뒤 자동으로 다시 붙습니다.`, true);
+    wsReconnectTimer = setTimeout(() => {
+      if (!wsClosedIntentionally) openSocket();
+    }, delayMs);
   };
 }
 
@@ -984,7 +1105,7 @@ function openSocket(): void {
 
 if (isEmbedded) {
   window.addEventListener('message', (event: MessageEvent) => {
-    if (event.origin !== location.origin) return;
+    if (event.origin !== location.origin || event.source !== window.parent) return;
     const data = event.data as { type?: string; action?: string; value?: boolean } | null;
     if (!data || data.type !== 'teamflow-call-cmd') return;
     if (data.action === 'toggle-mic') {
@@ -1019,19 +1140,7 @@ if (isEmbedded) {
       return;
     }
     if (data.action === 'reload-mic') {
-      for (const track of localStream?.getAudioTracks() ?? []) track.stop();
-      localStream = null;
-      void openMic().then(() => {
-        const nextTrack = localStream?.getAudioTracks()[0] ?? null;
-        if (!nextTrack) return;
-        for (const pc of peers.values()) {
-          for (const sender of pc.getSenders()) {
-            if (sender.track?.kind === 'audio') {
-              void sender.replaceTrack(nextTrack).catch(() => undefined);
-            }
-          }
-        }
-      });
+      void openMic({ preserveMuted: true });
     }
   });
 }
@@ -1062,13 +1171,29 @@ $('mic-toggle').addEventListener('click', () => {
 });
 
 function cleanupAllCallMedia(): void {
+  wsClosedIntentionally = true;
+  if (wsReconnectTimer !== null) {
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
+  }
+  if (trackPollTimer !== null) {
+    clearInterval(trackPollTimer);
+    trackPollTimer = null;
+  }
   socket?.close();
-  for (const pc of peers.values()) pc.close();
+  socket = null;
+  for (const key of [...peers.keys()]) closePeer(Number(key));
   for (const ctx of peerMeters.values()) void ctx.close().catch(() => undefined);
   peerMeters.clear();
+  for (const audio of remoteAudios.values()) {
+    audio.pause();
+    audio.srcObject = null;
+  }
+  remoteAudios.clear();
   void meterCtx?.close().catch(() => undefined);
   meterCtx = null;
   for (const track of localStream?.getAudioTracks() ?? []) track.stop();
+  localStream = null;
   for (const track of localCamStream?.getTracks() ?? []) track.stop();
   localCamStream = null;
   for (const track of localScreenStream?.getTracks() ?? []) track.stop();
@@ -1152,7 +1277,7 @@ async function pollMyTrack(): Promise<void> {
 }
 
 // ⚠️ `me` 가 정해진 뒤에야 뜻이 있습니다. `start()` 가 채웁니다.
-setInterval(() => void pollMyTrack(), 5000);
+trackPollTimer = setInterval(() => void pollMyTrack(), 5000);
 
 // v2 F2 — 컨텍스트 바와 레일을 회의로 잇는다 (index.html 의 짝과 같은 역할).
 async function fillShellContext(): Promise<void> {

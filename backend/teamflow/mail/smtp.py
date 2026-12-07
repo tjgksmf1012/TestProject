@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import smtplib
+import ssl
 from email.message import EmailMessage
 
 from teamflow.config import Settings
@@ -81,16 +82,17 @@ def send_email(
     user = (settings.smtp_user or "").strip()
     password = (settings.smtp_password or "").strip()
 
+    tls_context = ssl.create_default_context()
     try:
         if port == 465:
-            with smtplib.SMTP_SSL(host, port, timeout=timeout) as server:
+            with smtplib.SMTP_SSL(host, port, timeout=timeout, context=tls_context) as server:
                 if user and password:
                     server.login(user, password)
                 server.send_message(msg)
         else:
             with smtplib.SMTP(host, port, timeout=timeout) as server:
                 if settings.smtp_use_tls:
-                    server.starttls()
+                    server.starttls(context=tls_context)
                 if user and password:
                     server.login(user, password)
                 server.send_message(msg)

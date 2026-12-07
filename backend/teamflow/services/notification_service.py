@@ -103,20 +103,32 @@ def record(
 
 
 def record_mentions(
-    session: Session, message: m.Message, *, project_id: int, author_id: int
+    session: Session,
+    message: m.Message | None = None,
+    *,
+    project_id: int,
+    author_id: int,
+    message_id: int | None = None,
+    mentioned_ids: list[int] | set[int] | tuple[int, ...] | None = None,
 ) -> int:
     """NOTIFICATION-001 — 이 메시지가 부른 사람들에게.
 
     ⚠️ **자기가 자기를 부른 것은 안 알립니다.** `@내이름` 을 적어 자기
     알림을 만드는 것은 뜻이 없고, 목록만 지저분해집니다.
     """
-    user_ids = list(
-        session.scalars(
-            select(m.MessageMention.user_id).where(
-                m.MessageMention.message_id == message.id
-            )
-        ).all()
-    )
+    target_message_id = message.id if message is not None else message_id
+    if target_message_id is None:
+        return 0
+    if mentioned_ids is not None:
+        user_ids = list(dict.fromkeys(int(uid) for uid in mentioned_ids))
+    else:
+        user_ids = list(
+            session.scalars(
+                select(m.MessageMention.user_id).where(
+                    m.MessageMention.message_id == target_message_id
+                )
+            ).all()
+        )
     made = 0
     for user_id in user_ids:
         if user_id == author_id:
@@ -126,7 +138,7 @@ def record_mentions(
             user_id=user_id,
             project_id=project_id,
             kind=NotificationKind.MENTION,
-            message_id=message.id,
+            message_id=target_message_id,
         )
         made += 1
     return made

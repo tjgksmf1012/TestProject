@@ -37,6 +37,11 @@ class LoadedTrack:
     # False 면 이 사람의 발화량을 **측정할 수 없다**는 뜻이다.
     # 0으로 처리하면 안 된다 — 0과 "모름"은 다르다.
     usable: bool = True
+    # ffmpeg 이 없는 서버리스 환경(Vercel + Groq/OpenAI STT)에서 원시 인코딩
+    # 청크(WebM/Opus·MP4 등)를 외부 STT API 로 직접 전달할 때 채운다.
+    raw_audio_bytes: bytes | None = None
+    raw_audio_mime: str | None = None
+    raw_audio_chunks: tuple[bytes, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

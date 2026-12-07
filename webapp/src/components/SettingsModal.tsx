@@ -21,6 +21,7 @@ import {
   useSettingsMutations,
   useVoiceprint,
 } from '../api/hooks.ts';
+import { readAutoConsent, writeAutoConsent } from '../lib/consentPrefs.ts';
 import { Problem } from './Problem.tsx';
 
 export interface SelectOption {
@@ -150,6 +151,9 @@ export function SettingsModal({
   });
 
   const [prefs, setPrefs] = useState<AudioPrefs>(() => loadAudioPrefs());
+  const [autoConsent, setAutoConsent] = useState<boolean>(() => readAutoConsent());
+  const micGainRef = useRef(prefs.micGain);
+  micGainRef.current = prefs.micGain;
   const [name, setName] = useState('');
   const [editingPw, setEditingPw] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -204,6 +208,8 @@ export function SettingsModal({
     setTab(initialTab);
     setNote(null);
     setError(null);
+    setPrefs(loadAudioPrefs());
+    setAutoConsent(readAutoConsent());
     setTheme(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
     void refreshDevices();
     const md = navigator.mediaDevices;
@@ -295,7 +301,7 @@ export function SettingsModal({
       const draw = () => {
         if (ticket !== generationRef.current) return;
         analyser.getFloatTimeDomainData(samples);
-        setLevel(scaleMicLevel(samples, prefs.micGain));
+        setLevel(scaleMicLevel(samples, micGainRef.current));
         frameRef.current = requestAnimationFrame(draw);
       };
       setTesting(true);
@@ -617,6 +623,31 @@ export function SettingsModal({
                         onClick={() => {
                           stopMicCheck();
                           updatePref('echoCancellation', !prefs.echoCancellation);
+                        }}
+                      />
+                    </div>
+                    <div className="dc-toggle-row">
+                      <div>
+                        <div className="dc-r-title">회의 녹음 자동 동의</div>
+                        <div className="dc-r-sub">
+                          켜면 회의실 입장 시 녹음·전사 동의를 자동으로 제출합니다 (언제든 끌 수 있습니다)
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-label="회의 녹음 자동 동의"
+                        aria-checked={autoConsent}
+                        className={`dc-switch ${autoConsent ? 'dc-switch--on' : ''}`}
+                        onClick={() => {
+                          const next = !autoConsent;
+                          setAutoConsent(next);
+                          writeAutoConsent(next);
+                          setNote(
+                            next
+                              ? '다음 회의부터 녹음 동의를 자동으로 제출합니다.'
+                              : '회의 녹음 자동 동의를 해제했습니다. 다음 회의부터 직접 확인합니다.',
+                          );
                         }}
                       />
                     </div>

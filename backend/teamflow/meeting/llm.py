@@ -319,6 +319,7 @@ class OpenAICompatibleLLMClient:
         self.timeout = timeout
         self.max_tokens = max_tokens
         self._transport = transport
+        self._prefer_json_object = False
 
     def analyze_meeting(
         self,
@@ -327,13 +328,47 @@ class OpenAICompatibleLLMClient:
         prior_decisions: list[str] | None = None,
         open_tasks: list[str] | None = None,
     ) -> MeetingAnalysis:
+        import logging
+        import time
+
         import httpx
+
+        log = logging.getLogger(__name__)
+        # 장시간 회의(30~60분)가 Groq/OpenAI 컨텍스트·TPM 상한을 초과하지 않도록 안전하게 절단한다.
+        max_transcript_chars = 80_000
+        safe_transcript = (
+            transcript[:max_transcript_chars] + "\n... (이후 발화는 길이 제한으로 생략됨)"
+            if len(transcript) > max_transcript_chars
+            else transcript
+        )
 
         schema = json_schema()
         user_content = build_user_prompt(
-            transcript, prior_decisions=prior_decisions, open_tasks=open_tasks
+            safe_transcript, prior_decisions=prior_decisions, open_tasks=open_tasks
         )
-        payload = {
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        schema_str = json.dumps(schema, ensure_ascii=False)
+        json_object_payload = {
+            "model": self.model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        f"{SYSTEM_PROMPT}\n\n"
+                        "반드시 아래 JSON Schema 에 맞는 유효한 JSON 객체만 출력하세요:\n"
+                        f"{schema_str}"
+                    ),
+                },
+                {"role": "user", "content": user_content},
+            ],
+            "temperature": 0.1,
+            "max_tokens": self.max_tokens,
+            "response_format": {"type": "json_object"},
+        }
+        strict_schema_payload = {
             "model": self.model,
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
@@ -350,51 +385,99 @@ class OpenAICompatibleLLMClient:
                 },
             },
         }
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
+        retryable_status = {408, 429, 500, 502, 503, 504}
         client_kwargs: dict[str, object] = {"timeout": self.timeout}
         if self._transport is not None:
             client_kwargs["transport"] = self._transport
+
+        def _post_with_retry(client: httpx.Client, body: dict[str, object]) -> httpx.Response:
+            for attempt in range(3):
+                try:
+                    resp = client.post(
+                        f"{self.base_url}/chat/completions",
+                        json=body,
+                        headers=headers,
+                    )
+                except httpx.TransportError as exc:
+                    if attempt == 2:
+                        raise
+                    log.warning("LLM API 네트워크 오류 — 재시도 (%d/3): %s", attempt + 1, exc)
+                    time.sleep(1.0 * (2**attempt))
+                    continue
+                if resp.status_code in retryable_status and attempt < 2:
+                    retry_after = resp.headers.get("retry-after")
+                    delay = 1.0 * (2**attempt)
+                    if retry_after and retry_after.isdigit():
+                        delay = min(15.0, max(delay, float(retry_after)))
+                    log.warning(
+                        "LLM API 일시 오류(%s) — %.1f초 후 재시도 (%d/3)",
+                        resp.status_code,
+                        delay,
+                        attempt + 1,
+                    )
+                    time.sleep(delay)
+                    continue
+                return resp
+            raise RuntimeError("LLM API 요청에 실패했습니다")
+
         with httpx.Client(**client_kwargs) as client:
-            response = client.post(
-                f"{self.base_url}/chat/completions",
-                json=payload,
-                headers=headers,
-            )
-            if response.status_code == 400:
-                # Groq llama-3.3-70b-versatile 등 strict json_schema 미지원 모델 폴백
-                schema_str = json.dumps(schema, ensure_ascii=False)
-                fallback_payload = {
-                    "model": self.model,
-                    "messages": [
-                        {
-                            "role": "system",
-                            "content": (
-                                f"{SYSTEM_PROMPT}\n\n"
-                                "반드시 아래 JSON Schema 에 맞는 유효한 JSON 객체만 출력하세요:\n"
-                                f"{schema_str}"
-                            ),
-                        },
-                        {"role": "user", "content": user_content},
-                    ],
-                    "temperature": 0.1,
-                    "max_tokens": self.max_tokens,
-                    "response_format": {"type": "json_object"},
-                }
-                response = client.post(
-                    f"{self.base_url}/chat/completions",
-                    json=fallback_payload,
-                    headers=headers,
-                )
+            if self._prefer_json_object:
+                response = _post_with_retry(client, json_object_payload)
+            else:
+                response = _post_with_retry(client, strict_schema_payload)
+                if response.status_code == 400:
+                    self._prefer_json_object = True
+                    response = _post_with_retry(client, json_object_payload)
         response.raise_for_status()
-        content = str(response.json()["choices"][0]["message"]["content"]).strip()
+        body_json = response.json()
+        choices = body_json.get("choices") if isinstance(body_json, dict) else None
+        raw_content = None
+        if isinstance(choices, list) and choices:
+            msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+            if isinstance(msg, dict):
+                raw_content = msg.get("content")
+        if not isinstance(raw_content, str) or not raw_content.strip():
+            log.warning("LLM 응답 본문이 비어 있어 안전한 빈 요약으로 폴백합니다")
+            return MeetingAnalysis(
+                summary=(
+                    "AI 요약 응답이 비어 있어 자동 초안을 생성하지 못했습니다. "
+                    "발화 원문을 직접 확인해 주세요."
+                ),
+                decisions=[],
+                tasks=[],
+                next_agenda=[],
+                open_questions=[],
+            )
+        content = raw_content.strip()
         if "```json" in content:
             content = content.split("```json", 1)[-1].split("```", 1)[0].strip()
         elif "```" in content:
             content = content.split("```", 1)[-1].split("```", 1)[0].strip()
-        return MeetingAnalysis.model_validate_json(content)
+        try:
+            return MeetingAnalysis.model_validate_json(content)
+        except Exception as exc:
+            # 앞뒤 잡설이 붙은 경우 첫 `{` ~ 마지막 `}` 구간만 추출해 1회 재파싱 시도
+            start = content.find("{")
+            end = content.rfind("}")
+            if start != -1 and end > start:
+                try:
+                    return MeetingAnalysis.model_validate_json(content[start : end + 1])
+                except Exception:
+                    pass
+            log.warning(
+                "LLM JSON 검증 실패 — 발화 원문을 보존하고 안전한 빈 요약으로 폴백합니다: %s",
+                exc,
+            )
+            return MeetingAnalysis(
+                summary=(
+                    "AI 요약 형식 검증에 실패해 자동 초안을 생략했습니다. "
+                    "발화 원문을 확인하거나 재처리를 시도해 주세요."
+                ),
+                decisions=[],
+                tasks=[],
+                next_agenda=[],
+                open_questions=[],
+            )
 
 
 def export_schema(path: str) -> None:

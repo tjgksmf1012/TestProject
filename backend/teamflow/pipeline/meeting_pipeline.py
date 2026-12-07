@@ -145,11 +145,19 @@ def process_meeting(
         result.track_ids = [t.track_id for t in tracks]
 
         # ── 2 & 3. 정렬/화자 분리 · ASR ────────────────────
+        raw_direct = (
+            all(t.raw_audio_bytes is not None for t in tracks)
+            and hasattr(transcriber, "transcribe_raw")
+        )
         if capture_mode == "single":
             step(Stage.ALIGN, "오프라인 단일 녹음 화자 분리 준비")
             room_track = tracks[0]
             step(Stage.TRANSCRIBE)
-            if lock_backend is not None:
+            if raw_direct:
+                result.segments = _transcribe_raw_single_track(
+                    room_track, transcriber, reporter, meeting_id
+                )
+            elif lock_backend is not None:
                 with gpu_lease(lock_backend, job_id=f"meeting:{meeting_id}", ttl=gpu_ttl) as lease:
                     result.segments = _transcribe_single_track(
                         room_track, transcriber, diarizer, reporter, meeting_id, lease=lease
@@ -160,6 +168,12 @@ def process_meeting(
                 result.segments = _transcribe_single_track(
                     room_track, transcriber, diarizer, reporter, meeting_id
                 )
+        elif raw_direct:
+            step(Stage.ALIGN, f"서버리스 원시 트랙 {len(tracks)}개")
+            step(Stage.TRANSCRIBE)
+            result.segments = _transcribe_raw_tracks(
+                tracks, transcriber, reporter, meeting_id
+            )
         else:
             step(Stage.ALIGN, f"트랙 {len(tracks)}개")
             aligned, analysis, offsets = _align_and_analyze(tracks)
@@ -397,6 +411,86 @@ def _transcribe_single_track(
             )
         )
 
+    segments.sort(key=lambda s: (s.start_ms, s.end_ms))
+    return segments
+
+
+def _transcribe_raw_tracks(
+    tracks: list[LoadedTrack],
+    transcriber: Transcriber,
+    reporter: ProgressReporter,
+    meeting_id: int,
+) -> list[TranscribedSegment]:
+    """`ffmpeg` 이 없는 서버리스 환경에서 트랙별 원시 오디오(WebM/Opus 등)를 직접 전사한다."""
+    segments: list[TranscribedSegment] = []
+    transcribe_raw = transcriber.transcribe_raw  # type: ignore[attr-defined]
+    total = max(1, len(tracks))
+    for index, track in enumerate(tracks):
+        if not track.usable or not track.raw_audio_bytes:
+            continue
+        pct = _STAGE_START[Stage.TRANSCRIBE] + int((index / total) * 65)
+        reporter.report(meeting_id, Stage.TRANSCRIBE, pct, f"트랙 {index + 1}/{total}")
+        offset_ms = max(0, round(track.started_at_offset_sec * 1000))
+        raw_segments = transcribe_raw(
+            track.raw_audio_bytes,
+            mime_type=track.raw_audio_mime,
+            raw_chunks=track.raw_audio_chunks,
+        )
+        for start_ms, end_ms, text, confidence in raw_segments:
+            cleaned = text.strip()
+            if not cleaned:
+                continue
+            segments.append(
+                TranscribedSegment(
+                    user_id=track.user_id,
+                    track_id=track.track_id,
+                    start_ms=offset_ms + start_ms,
+                    end_ms=offset_ms + end_ms,
+                    text=cleaned,
+                    confidence=confidence,
+                    is_overlap=False,
+                    speaker_source="track",
+                    speaker_label=None,
+                )
+            )
+    segments.sort(key=lambda s: (s.start_ms, s.end_ms))
+    return segments
+
+
+def _transcribe_raw_single_track(
+    track: LoadedTrack,
+    transcriber: Transcriber,
+    reporter: ProgressReporter,
+    meeting_id: int,
+) -> list[TranscribedSegment]:
+    """`ffmpeg` 이 없는 서버리스 환경의 오프라인 단일 기기 녹음 전사."""
+    if not track.usable or not track.raw_audio_bytes:
+        return []
+    reporter.report(meeting_id, Stage.TRANSCRIBE, 45, "대화 내용 전사 중")
+    transcribe_raw = transcriber.transcribe_raw  # type: ignore[attr-defined]
+    raw_segments = transcribe_raw(
+        track.raw_audio_bytes,
+        mime_type=track.raw_audio_mime,
+        raw_chunks=track.raw_audio_chunks,
+    )
+    segments: list[TranscribedSegment] = []
+    for start_ms, end_ms, text, confidence in raw_segments:
+        cleaned = text.strip()
+        if not cleaned:
+            continue
+        segments.append(
+            TranscribedSegment(
+                user_id=None,
+                track_id=track.track_id,
+                start_ms=start_ms,
+                end_ms=end_ms,
+                text=cleaned,
+                confidence=confidence,
+                is_overlap=False,
+                speaker_source="diarization",
+                speaker_label="사람 1",
+            )
+        )
     segments.sort(key=lambda s: (s.start_ms, s.end_ms))
     return segments
 

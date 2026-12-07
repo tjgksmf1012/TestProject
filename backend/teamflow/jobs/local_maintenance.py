@@ -37,12 +37,14 @@ def run_once() -> dict[str, int]:
             revoked += len(retention.revoke_project_voiceprints(
                 session, project_id, now=now,
             ).revoked_voiceprints)
+        recovered = retention.recover_stale_processing_meetings(session, now=now)
         notices = notification_service.announce_upcoming_meetings(session, now=now)
     result = {
         "deleted": len(purged.deleted_assets),
         "deleted_attachments": len(purged_att.deleted_assets),
         "failed": len(purged.failed) + len(purged_att.failed),
         "revoked": revoked,
+        "recovered_meetings": len(recovered),
         "notices": notices,
     }
     logger.info("로컬 보존기간 점검: %s", result)

@@ -464,13 +464,16 @@ def purge_expired_attachments(
         )
     ).all()
 
+    from teamflow.chat.attachments import AttachmentStore
+
+    store = AttachmentStore(storage_root)
     for att in expired:
         if dry_run:
             report.deleted_assets.append(att.id)
             report.freed_bytes += att.size_bytes
             continue
 
-        removed, size, error = _safe_remove(storage_root, att.storage_key)
+        removed, size, error = store.remove(att.storage_key)
         if error:
             report.failed[att.id] = error
             logger.error("채팅 첨부 삭제 실패 attachment=%s: %s", att.id, error)
@@ -498,3 +501,37 @@ def purge_expired_attachments(
     if not dry_run:
         session.flush()
     return report
+
+
+def recover_stale_processing_meetings(
+    session: Session,
+    *,
+    stale_minutes: int = 15,
+    now: datetime | None = None,
+) -> list[int]:
+    """서버리스 타임아웃/강제 종료로 `"processing"` 에 영구 고착된 회의를 `"failed"` 로 회수한다."""
+    from datetime import timedelta
+
+    from sqlalchemy import func
+
+    from teamflow.clock import as_utc
+
+    now = now or datetime.now(UTC)
+    cutoff = now - timedelta(minutes=max(1, stale_minutes))
+    stuck = session.scalars(
+        select(m.Meeting).where(m.Meeting.status == m.MeetingStatus.PROCESSING.value)
+    ).all()
+    recovered: list[int] = []
+    for meeting in stuck:
+        latest_track_end = session.scalar(
+            select(func.max(m.MeetingTrack.ended_at)).where(
+                m.MeetingTrack.meeting_id == meeting.id
+            )
+        )
+        ref_time = latest_track_end or meeting.started_at or meeting.created_at
+        if ref_time is None or as_utc(ref_time) <= as_utc(cutoff):
+            meeting.status = m.MeetingStatus.FAILED.value
+            recovered.append(meeting.id)
+    if recovered:
+        session.flush()
+    return recovered

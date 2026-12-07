@@ -11,6 +11,7 @@ Vercel Serverless / Fluid Compute 환경은 로컬 디스크(`/tmp` 외)가 비�
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from urllib.parse import quote
@@ -22,13 +23,21 @@ from teamflow.config import Settings, get_settings
 BLOB_API_VERSION = "13"
 DEFAULT_BLOB_API_URL = "https://vercel.com/api/blob"
 _LEGACY_BLOB_API_URL = "https://blob.vercel-storage.com"
+_RETRYABLE_STATUS = frozenset({408, 429, 500, 502, 503, 504})
+_DELETE_BATCH_SIZE = 100
 
 
 def _extract_store_id(token: str) -> str:
-    """`vercel_blob_rw_<storeId>_<secret>` 형식 토큰에서 storeId 를 추출한다."""
+    """`vercel_blob_rw_[store_]<storeId>_<secret>` 토큰에서 storeId 를 추출한다."""
+    prefix = "vercel_blob_rw_"
+    if token.startswith(prefix):
+        rest = token[len(prefix) :]
+        if rest.startswith("store_"):
+            rest = rest[len("store_") :]
+        parts = rest.split("_")
+        return parts[0] if len(parts) >= 2 else ""
     parts = token.split("_")
-    raw = parts[3] if len(parts) > 3 else ""
-    return raw[6:] if raw.startswith("store_") else raw
+    return parts[3] if len(parts) > 3 else ""
 
 
 class BlobStorageError(RuntimeError):
@@ -91,6 +100,25 @@ class VercelBlobStorage:
             headers.update(extra)
         return headers
 
+    def _request_with_retry(self, method: str, url: str, **kwargs: object) -> httpx.Response:
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                response = self._shared_client.request(method, url, **kwargs)
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                if attempt < 2:
+                    time.sleep(0.25 * (2**attempt))
+                    continue
+                raise
+            if response.status_code in _RETRYABLE_STATUS and attempt < 2:
+                time.sleep(0.25 * (2**attempt))
+                continue
+            return response
+        if last_exc is not None:
+            raise last_exc
+        raise BlobStorageError("Vercel Blob 요청에 실패했습니다")
+
     def put_bytes(
         self,
         pathname: str,
@@ -111,7 +139,8 @@ class VercelBlobStorage:
             }
         )
         try:
-            response = self._shared_client.put(
+            response = self._request_with_retry(
+                "PUT",
                 url,
                 params={"pathname": safe_key},
                 content=data,
@@ -141,7 +170,8 @@ class VercelBlobStorage:
                 params: dict[str, str | int] = {"prefix": query_prefix, "limit": 1000}
                 if cursor:
                     params["cursor"] = cursor
-                response = self._shared_client.get(
+                response = self._request_with_retry(
+                    "GET",
                     self._base_url,
                     params=params,
                     headers=self._headers(),
@@ -178,7 +208,8 @@ class VercelBlobStorage:
                 raise FileNotFoundError(safe_key)
             target_url = matches[0].url
         try:
-            response = self._shared_client.get(
+            response = self._request_with_retry(
+                "GET",
                 target_url,
                 headers={"Authorization": f"Bearer {self._token}"},
                 follow_redirects=True,
@@ -194,16 +225,19 @@ class VercelBlobStorage:
     def delete_urls(self, urls: list[str]) -> None:
         if not urls:
             return
-        try:
-            response = self._shared_client.post(
-                f"{self._base_url}/delete",
-                json={"urls": urls},
-                headers=self._headers({"Content-Type": "application/json"}),
-            )
-        except httpx.HTTPError as exc:
-            raise BlobStorageError(f"Vercel Blob 삭제 실패: {exc}") from exc
-        if response.status_code >= 400:
-            raise BlobStorageError(f"Vercel Blob 삭제 오류 ({response.status_code})")
+        for start in range(0, len(urls), _DELETE_BATCH_SIZE):
+            batch = urls[start : start + _DELETE_BATCH_SIZE]
+            try:
+                response = self._request_with_retry(
+                    "POST",
+                    f"{self._base_url}/delete",
+                    json={"urls": batch},
+                    headers=self._headers({"Content-Type": "application/json"}),
+                )
+            except httpx.HTTPError as exc:
+                raise BlobStorageError(f"Vercel Blob 삭제 실패: {exc}") from exc
+            if response.status_code >= 400:
+                raise BlobStorageError(f"Vercel Blob 삭제 오류 ({response.status_code})")
 
     def delete_prefix(self, prefix: str) -> tuple[int, int]:
         """접두사·단일 키와 일치하는 Blob 을 삭제하고 `(건수, 해제 바이트)` 를 반환한다."""

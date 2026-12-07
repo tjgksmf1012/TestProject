@@ -217,7 +217,7 @@ def _people(
                 select(m.User.id, m.User.name).where(m.User.id.in_(former_ids))
             ).all()
         ]
-        departed_shares = scoring_service._departed_role_shares(session, project_id)
+        departed_shares = scoring_service._remembered_role_shares(session, project_id)
         for uid, dep_share in departed_shares.items():
             if uid not in shares:
                 shares[uid] = {role.value: weight for role, weight in dep_share.items()}

@@ -97,6 +97,9 @@ describe('safeRedirect', () => {
       'http://evil.example',
       '//evil.example',
       '/\\evil.example',
+      '/\t/evil.example',
+      '/\n/evil.example',
+      '/\r/evil.example',
       'javascript:alert(1)',
       'evil.example',
     ]) {
@@ -214,6 +217,12 @@ describe('safeApiBase', () => {
   it('끝의 슬래시를 걷어낸다 — 붙이면 //api 가 된다', () => {
     strictEqual(safeApiBase('http://localhost:8000/', LOCAL), 'http://localhost:8000');
     strictEqual(safeApiBase('/proxy/', REAL), '/proxy');
+  });
+
+  it('제어문자·역슬래시로 같은 오리진 경로를 위장하면 차단한다', () => {
+    strictEqual(safeApiBase('/\t/evil.example', REAL), '');
+    strictEqual(safeApiBase('/\\evil.example', REAL), '');
+    strictEqual(safeApiBase('/proxy\r\nHost:evil', REAL), '');
   });
 });
 

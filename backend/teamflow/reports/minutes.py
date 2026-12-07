@@ -155,7 +155,10 @@ _EMPTY_NOTE_BY_STATE: dict[str, str | None] = {
 #:
 #: ⚠️ 모르는 값은 **그대로 돌려줍니다.** 이 저장소의 `describeMeetingStatus`
 #: 가 쓰는 것과 같은 규칙입니다 — 없는 이름을 지어내는 것보다 낫습니다.
-_CAPTURE_LABEL = {"multitrack": "사람마다 따로 녹음 (트랙이 곧 사람)"}
+_CAPTURE_LABEL = {
+    "multitrack": "사람마다 따로 녹음 (트랙이 곧 사람)",
+    "single": "대면 1기기 녹음 (익명 화자 분리)",
+}
 
 
 def meeting_when(

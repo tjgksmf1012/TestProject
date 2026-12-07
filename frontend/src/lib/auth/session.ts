@@ -93,13 +93,22 @@ export function validateSignup(
  * `//` 는 아닌 것" 이다. `//evil.example` 은 프로토콜 상대 URL 이라
  * 브라우저가 외부 주소로 읽는다.
  */
+const UNSAFE_URL_CONTROL_RE = /[\u0000-\u001f\u007f\\]/;
+
+function isSameOriginRelativePath(raw: string): boolean {
+  if (!raw.startsWith('/')) return false;
+  if (raw.startsWith('//') || UNSAFE_URL_CONTROL_RE.test(raw)) return false;
+  try {
+    const resolved = new URL(raw, 'https://teamflow.invalid');
+    return resolved.origin === 'https://teamflow.invalid';
+  } catch {
+    return false;
+  }
+}
+
 export function safeRedirect(next: string | null, fallback = '/home.html'): string {
   if (!next) return fallback;
-  if (!next.startsWith('/')) return fallback;
-  if (next.startsWith('//')) return fallback;
-  // `/\evil.example` 를 외부로 읽는 브라우저가 있다.
-  if (next.startsWith('/\\')) return fallback;
-  return next;
+  return isSameOriginRelativePath(next) ? next : fallback;
 }
 
 /** 지금 있는 화면으로 돌아오도록 로그인 주소를 만든다. */
@@ -134,11 +143,11 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
 export function safeApiBase(raw: string | null, pageOrigin: string): string {
   if (!raw) return '';
+  if (UNSAFE_URL_CONTROL_RE.test(raw)) return '';
 
-  // 같은 오리진의 경로. `//evil.example` 과 `/\evil.example` 은 브라우저가
-  // 외부 주소로 읽으므로 safeRedirect 와 같은 기준으로 걸러낸다.
+  // 같은 오리진의 경로. `//evil.example`, `/\evil.example`, `/%09/evil.example` 제어문자 우회를 차단한다.
   if (raw.startsWith('/')) {
-    if (raw.startsWith('//') || raw.startsWith('/\\')) return '';
+    if (!isSameOriginRelativePath(raw)) return '';
     return raw.replace(/\/+$/, '');
   }
 

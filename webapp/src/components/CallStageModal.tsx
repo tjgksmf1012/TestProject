@@ -21,8 +21,18 @@ import {
 import { describeMeetingWhen } from '@lib/home/next.ts';
 import { describeCaptureMode, EXTRA_CONSENTS } from '@lib/lobby/room.ts';
 import { meetingLabel } from '@lib/ui/naming.ts';
+import {
+  getCallLaunch,
+  publishCallLaunch as publish,
+  subscribeCallLaunch as subscribe,
+  triggerInstantCall,
+  type CallLaunch as Launch,
+} from '../lib/callStageStore.ts';
+import { readAutoConsent, writeAutoConsent } from '../lib/consentPrefs.ts';
 import { ChatWorkspace } from './ChatWorkspace.tsx';
 import { Problem } from './Problem.tsx';
+
+export { triggerInstantCall };
 
 function readAudioPrefs(): AudioPrefs {
   try {
@@ -40,51 +50,13 @@ function writeAudioPrefs(prefs: AudioPrefs): void {
   }
 }
 
-type Launch = {
-  projectId: number;
-  minimized: boolean;
-  opener: HTMLElement | null;
-  initialMode?: 'multitrack' | 'single';
-} | null;
-let launch: Launch = null;
-const listeners = new Set<() => void>();
-const publish = (next: Launch) => {
-  launch = next;
-  listeners.forEach((notify) => notify());
-};
-const subscribe = (notify: () => void) => {
-  listeners.add(notify);
-  return () => {
-    listeners.delete(notify);
-  };
-};
-
-/** 현재 프로젝트를 명시해야 회의 창을 열 수 있습니다. */
-export function triggerInstantCall(
-  projectId: number | undefined,
-  initialMode?: 'multitrack' | 'single',
-): void {
-  if (projectId !== undefined && Number.isSafeInteger(projectId) && projectId > 0) {
-    publish(
-      launch
-        ? { ...launch, minimized: false, ...(initialMode ? { initialMode } : {}) }
-        : {
-            projectId,
-            minimized: false,
-            opener: document.activeElement instanceof HTMLElement ? document.activeElement : null,
-            initialMode,
-          },
-    );
-  }
-}
-
 /** 라우터 바깥에 한 번만 마운트해 화면 이동으로 장치가 끊기지 않게 합니다. */
 export function CallStageModal({
   onNavigate,
 }: {
   onNavigate?: (to: string) => void;
 } = {}) {
-  const state = useSyncExternalStore(subscribe, () => launch);
+  const state = useSyncExternalStore(subscribe, getCallLaunch);
   const { data: me } = useMe();
   useEffect(() => {
     if (me === null) publish(null);
@@ -148,25 +120,6 @@ function StreamVideo({
   return <video ref={ref} autoPlay playsInline muted={muted} className={className} />;
 }
 
-const AUTO_CONSENT_KEY = 'teamflow.autoConsent.v1';
-
-function readAutoConsent(): boolean {
-  try {
-    return window.localStorage.getItem(AUTO_CONSENT_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function writeAutoConsent(enabled: boolean): void {
-  try {
-    if (enabled) window.localStorage.setItem(AUTO_CONSENT_KEY, '1');
-    else window.localStorage.removeItem(AUTO_CONSENT_KEY);
-  } catch {
-    /* ignore storage quota failures */
-  }
-}
-
 function consentBadge(recording: boolean | null): { text: string; tone: string } {
   if (recording === true) return { text: '동의', tone: 'dc-badge dc-badge--ok' };
   if (recording === false) return { text: '거부', tone: 'dc-badge dc-badge--live' };
@@ -227,8 +180,12 @@ function MeetingRoom({
 
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const callFrameRef = useRef<HTMLIFrameElement | null>(null);
+  const recordFrameRef = useRef<HTMLIFrameElement | null>(null);
   const camStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const mediaGenRef = useRef(0);
+  const micGainRef = useRef(audioPrefs.micGain);
+  micGainRef.current = audioPrefs.micGain;
   const micTestStreamRef = useRef<MediaStream | null>(null);
   const micTestCtxRef = useRef<AudioContext | null>(null);
   const micTestRafRef = useRef(0);
@@ -258,6 +215,7 @@ function MeetingRoom({
   }, []);
 
   const stopAllMedia = useCallback(() => {
+    mediaGenRef.current += 1;
     const bridge = getCallBridge();
     bridge?.setLocalCameraStream(null);
     bridge?.setLocalScreenStream(null);
@@ -357,7 +315,7 @@ function MeetingRoom({
       const tick = () => {
         if (micTestGenRef.current !== gen) return;
         analyser.getFloatTimeDomainData(buf);
-        setMicLevel(scaleMicLevel(buf, audioPrefs.micGain));
+        setMicLevel(scaleMicLevel(buf, micGainRef.current));
         micTestRafRef.current = requestAnimationFrame(tick);
       };
       tick();
@@ -380,11 +338,16 @@ function MeetingRoom({
       setMediaNote('이 브라우저에서는 카메라를 지원하지 않습니다.');
       return;
     }
+    const gen = mediaGenRef.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
         audio: false,
       });
+      if (mediaGenRef.current !== gen) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       camStreamRef.current = stream;
       stream.getVideoTracks()[0]?.addEventListener('ended', () => {
         if (camStreamRef.current === stream) {
@@ -414,11 +377,16 @@ function MeetingRoom({
       setMediaNote('현재 기기(모바일 브라우저 등)에서는 화면 공유를 지원하지 않습니다.');
       return;
     }
+    const gen = mediaGenRef.current;
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: true,
         audio: false,
       });
+      if (mediaGenRef.current !== gen) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       screenStreamRef.current = stream;
       stream.getVideoTracks()[0]?.addEventListener('ended', () => {
         if (screenStreamRef.current === stream) {
@@ -524,6 +492,15 @@ function MeetingRoom({
     if (!started) return;
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
+      const fromCallFrame =
+        callFrameRef.current?.contentWindow !== null &&
+        callFrameRef.current?.contentWindow !== undefined &&
+        event.source === callFrameRef.current.contentWindow;
+      const fromRecordFrame =
+        recordFrameRef.current?.contentWindow !== null &&
+        recordFrameRef.current?.contentWindow !== undefined &&
+        event.source === recordFrameRef.current.contentWindow;
+      if (!fromCallFrame && !fromRecordFrame) return;
       const data = event.data as {
         type?: string;
         action?: string;
@@ -541,6 +518,7 @@ function MeetingRoom({
       } | null;
       if (!data) return;
       if (data.type === 'teamflow-call-state') {
+        if (!fromCallFrame) return;
         const bridge = getCallBridge();
         if (bridge) {
           if (camStreamRef.current && data.camOn === false) {
@@ -572,7 +550,11 @@ function MeetingRoom({
       }
       if (data.action === 'leave' || data.action === 'go-lobby') {
         stopAllMedia();
-        const targetId = data.meetingId ?? meetingId;
+        const rawTarget = data.meetingId ?? meetingId;
+        const targetId =
+          typeof rawTarget === 'number' && Number.isSafeInteger(rawTarget) && rawTarget > 0
+            ? rawTarget
+            : undefined;
         void queryClient.invalidateQueries({ queryKey: ['projects'] });
         void queryClient.invalidateQueries({ queryKey: ['meetings'] });
         publish(null);
@@ -585,7 +567,7 @@ function MeetingRoom({
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [started, meetingId, onNavigate, queryClient, stopAllMedia]);
+  }, [started, meetingId, onNavigate, queryClient, stopAllMedia, getCallBridge]);
 
   const close = () => {
     const needsConfirm = started && myTrack?.status === 'recording';
@@ -613,7 +595,7 @@ function MeetingRoom({
       });
       setDraftTitle('');
       setMeetingId(created.meeting_id);
-      if (draftMode === 'single') setTab('record');
+      setTab(draftMode === 'single' ? 'record' : 'call');
     } catch (error) {
       setProblem(apiFailureText(error));
     }
@@ -634,7 +616,7 @@ function MeetingRoom({
     setJoining(true);
     try {
       await mutations.consent.mutateAsync({ consent_type: 'recording', consented: true });
-      if (isOfflineSingle) setTab('record');
+      setTab(isOfflineSingle ? 'record' : 'call');
       setStarted(true);
     } catch (error) {
       setProblem(apiFailureText(error));
@@ -745,6 +727,16 @@ function MeetingRoom({
                 )}
               </div>
               <div className="dc-call-top__actions">
+                {started && autoConsent && (
+                  <button
+                    type="button"
+                    className="dc-btn dc-btn--ghost"
+                    onClick={() => toggleAutoConsent(false)}
+                    title="다음 회의부터는 매번 직접 동의를 확인합니다"
+                  >
+                    자동 동의 해제
+                  </button>
+                )}
                 {started && (
                   <>
                     <button
@@ -990,22 +982,35 @@ function MeetingRoom({
                           {captureModeView.speakerNote}
                         </p>
                         {mine &&
-                          EXTRA_CONSENTS.map((item) => (
-                            <label key={item.key} className="dc-consent-check dc-consent-check--extra">
-                              <input
-                                type="checkbox"
-                                checked={mine.raw_audio_retention === true}
-                                disabled={mutations.consent.isPending || joining}
-                                onChange={(event) =>
-                                  void giveConsent('raw_audio_retention', event.target.checked)
-                                }
-                              />
-                              <span className="dc-consent-copy">
-                                <span>{item.label}</span>
-                                <span className="dc-r-sub">{item.hint}</span>
-                              </span>
-                            </label>
-                          ))}
+                          EXTRA_CONSENTS.map((item) => {
+                            const apiConsentType: Record<typeof item.key, string> = {
+                              rawAudio: 'raw_audio_retention',
+                            };
+                            const checked =
+                              item.key === 'rawAudio' ? mine.raw_audio_retention === true : false;
+                            return (
+                              <label
+                                key={item.key}
+                                className="dc-consent-check dc-consent-check--extra"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={mutations.consent.isPending || joining}
+                                  onChange={(event) =>
+                                    void giveConsent(
+                                      apiConsentType[item.key],
+                                      event.target.checked,
+                                    )
+                                  }
+                                />
+                                <span className="dc-consent-copy">
+                                  <span>{item.label}</span>
+                                  <span className="dc-r-sub">{item.hint}</span>
+                                </span>
+                              </label>
+                            );
+                          })}
                       </div>
                     </details>
 
@@ -1050,7 +1055,7 @@ function MeetingRoom({
                               return;
                             }
                             setProblem(null);
-                            if (isOfflineSingle) setTab('record');
+                            setTab(isOfflineSingle ? 'record' : 'call');
                             setStarted(true);
                           }}
                         >
@@ -1124,6 +1129,7 @@ function MeetingRoom({
                       />
                     ) : key === 'record' ? (
                       <iframe
+                        ref={recordFrameRef}
                         title="개별 트랙 녹음"
                         src={`/index.html?meeting=${meetingId}&embedded=1`}
                         allow="microphone; autoplay"

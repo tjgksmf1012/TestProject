@@ -30,6 +30,8 @@ import {
   attachmentProblem,
   formatFileSize,
   isImageAttachment,
+  MAX_FILE_BYTES,
+  MAX_IMAGE_BYTES,
 } from '@lib/chat/attachments.ts';
 import {
   canEdit,
@@ -62,7 +64,7 @@ import {
 import { PRIORITY_DEFAULT } from '@lib/kanban/priority.ts';
 import { labelInList } from '@lib/people/labels.ts';
 import { blockedReason, canSearch, excerpt } from '@lib/search/view.ts';
-import { describeActionFailure, describeLoadFailure } from '@lib/ui/load.ts';
+import { describeActionFailure, describeLoadFailure, isImeComposing } from '@lib/ui/load.ts';
 
 interface StreamFrame {
   kind?: string;
@@ -267,6 +269,8 @@ export function ChatWorkspace({
   const initialSelectedRef = useRef<number | null>(null);
   const loadSeqRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
+  const activeChannelIdRef = useRef<number | null>(null);
+  const reactionBusyRef = useRef<Set<number>>(new Set());
 
   useEffect(() => () => loadAbortRef.current?.abort(), []);
 
@@ -351,6 +355,9 @@ export function ChatWorkspace({
   useEffect(() => {
     if (showCreateChannel) {
       requestAnimationFrame(() => newChannelInputRef.current?.focus());
+    } else {
+      setNewChannelName('');
+      setNewChannelKind('text');
     }
   }, [showCreateChannel]);
 
@@ -365,6 +372,7 @@ export function ChatWorkspace({
     [channels, openId],
   );
   const activeChannelId = activeChannel?.id ?? null;
+  activeChannelIdRef.current = activeChannelId;
   const activeIsText = activeChannel !== null && carriesMessages(activeChannel);
 
   useEffect(() => {
@@ -433,55 +441,97 @@ export function ChatWorkspace({
     }
   }, [messages]);
 
-  // 실시간 WebSocket 스트림 — 서버는 `{ kind: "message"|"edit"|"delete"|"reaction", message }` 형태로 전송합니다.
+  // 실시간 WebSocket 스트림 — 자동 지수 백오프 재연결 + 연결 끊김 시 가시성 기반 폴링 폴백
   useEffect(() => {
     if (activeChannelId === null || !activeIsText) return;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/api/channels/${activeChannelId}/stream`);
+    const url = `${proto}//${window.location.host}/api/channels/${activeChannelId}/stream`;
     let onPurpose = false;
     let openedOnce = false;
+    let wsOpen = false;
+    let attempts = 0;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-    ws.onopen = () => {
-      openedOnce = true;
-      setStreamWarning(null);
+    const connect = () => {
+      if (onPurpose) return;
+      const sock = new WebSocket(url);
+      ws = sock;
+      sock.onopen = () => {
+        if (ws !== sock) return;
+        openedOnce = true;
+        wsOpen = true;
+        attempts = 0;
+        setStreamWarning(null);
+      };
+      sock.onmessage = (ev) => {
+        if (ws !== sock) return;
+        try {
+          const frame = JSON.parse(String(ev.data)) as StreamFrame;
+          const incoming = frame.message;
+          if (!incoming || typeof incoming.id !== 'number') return;
+          setMessages((prev) => {
+            const exists = prev.some((m) => m.id === incoming.id);
+            if (exists) {
+              return prev.map((m) =>
+                m.id === incoming.id
+                  ? {
+                      ...incoming,
+                      my_reaction: incoming.my_reaction ?? m.my_reaction,
+                    }
+                  : m,
+              );
+            }
+            if (frame.kind === 'message' || frame.kind === undefined) {
+              return [...prev, incoming];
+            }
+            return prev;
+          });
+        } catch {
+          // ignore invalid frames
+        }
+      };
+      sock.onclose = () => {
+        if (ws !== sock) return;
+        wsOpen = false;
+        if (onPurpose) return;
+        attempts += 1;
+        if (openedOnce || attempts >= 2) {
+          setStreamWarning(streamClosedNote(false));
+        }
+        const delayMs = Math.min(15_000, 1000 * 2 ** (attempts - 1));
+        reconnectTimer = setTimeout(connect, delayMs);
+      };
     };
-    ws.onmessage = (ev) => {
-      try {
-        const frame = JSON.parse(String(ev.data)) as StreamFrame;
-        const incoming = frame.message;
-        if (!incoming || typeof incoming.id !== 'number') return;
-        setMessages((prev) => {
-          const exists = prev.some((m) => m.id === incoming.id);
-          if (exists) {
-            return prev.map((m) =>
-              m.id === incoming.id
-                ? {
-                    ...incoming,
-                    // `_for_everyone` 은 브로드캐스트 시 `my_reaction: null` 로 비웁니다.
-                    // 내가 방금 누른 내 반응 상태는 HTTP 응답이 관리하므로 기존 값을 보존합니다.
-                    my_reaction: incoming.my_reaction ?? m.my_reaction,
-                  }
-                : m,
-            );
-          }
-          if (frame.kind === 'message' || frame.kind === undefined) {
-            return [...prev, incoming];
-          }
-          return prev;
-        });
-      } catch {
-        // ignore invalid frames
-      }
-    };
-    ws.onclose = () => {
-      if (openedOnce) {
-        setStreamWarning(streamClosedNote(onPurpose));
-      }
-    };
+
+    connect();
+
+    // WS 가 닫혀 있는 동안 탭이 보이면 8초마다 최신 메시지를 동기화합니다.
+    const pollTimer = setInterval(() => {
+      if (onPurpose || wsOpen || document.visibilityState !== 'visible') return;
+      const channelAtPoll = activeChannelId;
+      void api
+        .get<ChatMessage[]>(`/api/channels/${channelAtPoll}/messages?limit=${MESSAGE_PAGE}`)
+        .then((rows) => {
+          if (onPurpose || activeChannelIdRef.current !== channelAtPoll) return;
+          setMessages((prev) => {
+            if (prev.length === 0) return rows;
+            const byId = new Map(prev.map((m) => [m.id, m]));
+            for (const row of rows) {
+              const existing = byId.get(row.id);
+              byId.set(row.id, existing ? { ...row, my_reaction: row.my_reaction ?? existing.my_reaction } : row);
+            }
+            return [...byId.values()].sort((a, b) => a.id - b.id);
+          });
+        })
+        .catch(() => undefined);
+    }, 8000);
 
     return () => {
       onPurpose = true;
-      ws.close();
+      if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+      clearInterval(pollTimer);
+      ws?.close();
     };
   }, [activeChannelId, activeIsText, wsNonce]);
 
@@ -662,6 +712,7 @@ export function ChatWorkspace({
           body: trimmed,
           replyToId: prevReply?.id ?? null,
         });
+        if (activeChannelIdRef.current !== targetChannelId) return;
         setMessages((prev) => {
           const withoutTemp = prev.filter((m) => m.id !== tempId);
           return withoutTemp.some((m) => m.id === created.id)
@@ -669,6 +720,7 @@ export function ChatWorkspace({
             : [...withoutTemp, created];
         });
       } catch (err) {
+        if (activeChannelIdRef.current !== targetChannelId) return;
         setMessages((prev) => prev.filter((m) => m.id !== tempId));
         setDraft((cur) => (cur === '' ? trimmed : cur));
         setReplyTarget((cur) => cur ?? prevReply);
@@ -677,40 +729,44 @@ export function ChatWorkspace({
       return;
     }
 
+    const targetChannelId = activeChannel.id;
     setSending(true);
     let created: ChatMessage;
     try {
       if (pendingFile !== null) {
         created = await chatMutations.uploadAttachment.mutateAsync({
-          channelId: activeChannel.id,
+          channelId: targetChannelId,
           file: pendingFile,
           body: draft.trim(),
           replyToId: replyTarget?.id ?? null,
         });
       } else {
         created = await chatMutations.sendMessage.mutateAsync({
-          channelId: activeChannel.id,
+          channelId: targetChannelId,
           body: draft.trim(),
           replyToId: replyTarget?.id ?? null,
         });
       }
     } catch (err) {
-      setProblem(
-        describeActionFailure(
-          pendingFile !== null ? '첨부 파일 보내기' : '메시지 보내기',
-          statusOf(err),
-          detailOf(err),
-        ),
-      );
+      if (activeChannelIdRef.current === targetChannelId) {
+        setProblem(
+          describeActionFailure(
+            pendingFile !== null ? '첨부 파일 보내기' : '메시지 보내기',
+            statusOf(err),
+            detailOf(err),
+          ),
+        );
+      }
       setSending(false);
       return;
     }
+    setSending(false);
+    if (activeChannelIdRef.current !== targetChannelId) return;
     setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
     setDraft('');
     setPendingFile(null);
     setReplyTarget(null);
     setShowMentionBar(false);
-    setSending(false);
     composerRef.current?.focus();
   };
 
@@ -769,6 +825,8 @@ export function ChatWorkspace({
   };
 
   const handleToggleReaction = async (message: ChatMessage, mark: string) => {
+    if (reactionBusyRef.current.has(message.id)) return;
+    reactionBusyRef.current.add(message.id);
     setProblem(null);
     setOpenReactionPickerFor(null);
     const prevMessage = message;
@@ -817,6 +875,8 @@ export function ChatWorkspace({
     } catch (err) {
       setMessages((prev) => prev.map((m) => (m.id === prevMessage.id ? prevMessage : m)));
       setProblem(describeActionFailure('반응 남기기', statusOf(err), detailOf(err)));
+    } finally {
+      reactionBusyRef.current.delete(message.id);
     }
   };
 
@@ -1123,7 +1183,7 @@ export function ChatWorkspace({
                   value={newChannelName}
                   onChange={(e) => setNewChannelName(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing) return;
+                    if (isImeComposing(e)) return;
                     if (e.key === 'Enter') {
                       e.preventDefault();
                       void quickCreateChannel(newChannelName, newChannelKind);
@@ -1153,7 +1213,11 @@ export function ChatWorkspace({
                     type="button"
                     className="btn btn--primary btn--sm"
                     aria-disabled={createChannelBlocked}
-                    aria-describedby={createChannelBlocked ? createChannelReasonId : undefined}
+                    aria-describedby={
+                      createChannelBlocked && newChannelName !== ''
+                        ? createChannelReasonId
+                        : undefined
+                    }
                     onClick={() => void quickCreateChannel(newChannelName, newChannelKind)}
                   >
                     {creatingChannel ? '만드는 중…' : '만들기'}
@@ -1196,7 +1260,7 @@ export function ChatWorkspace({
                           value={renameChannelDraft}
                           onChange={(e) => setRenameChannelDraft(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.nativeEvent.isComposing) return;
+                            if (isImeComposing(e)) return;
                             if (e.key === 'Enter') {
                               e.preventDefault();
                               void handleRenameChannel(ch.id);
@@ -1208,6 +1272,7 @@ export function ChatWorkspace({
                         <button
                           type="button"
                           className="btn btn--primary btn--sm"
+                          disabled={chatMutations.renameChannel.isPending}
                           onClick={() => void handleRenameChannel(ch.id)}
                         >
                           저장
@@ -1311,11 +1376,12 @@ export function ChatWorkspace({
                     id="tf-chat-search-input"
                     type="search"
                     className="input"
+                    aria-label="채널 메시지 검색"
                     placeholder="이 프로젝트의 대화 검색 (두 글자 이상)"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.nativeEvent.isComposing) return;
+                      if (isImeComposing(e)) return;
                       if (e.key === 'Enter') {
                         e.preventDefault();
                         void handleSearch();
@@ -1527,7 +1593,7 @@ export function ChatWorkspace({
                                     value={editDraft}
                                     onChange={(e) => setEditDraft(e.target.value)}
                                     onKeyDown={(e) => {
-                                      if (e.nativeEvent.isComposing) return;
+                                      if (isImeComposing(e)) return;
                                       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                                         e.preventDefault();
                                         void handleSaveEdit(msg.id);
@@ -1542,6 +1608,7 @@ export function ChatWorkspace({
                                     <button
                                       type="button"
                                       className="btn btn--primary btn--sm"
+                                      disabled={chatMutations.editMessage.isPending}
                                       onClick={() => void handleSaveEdit(msg.id)}
                                     >
                                       저장
@@ -1867,7 +1934,12 @@ export function ChatWorkspace({
                   )}
 
                   {mentionBarVisible && (
-                    <div className="tf-chat-mention-chips" role="listbox" aria-label="팀원 빠른 멘션">
+                    <div
+                      id="tf-chat-mention-listbox"
+                      className="tf-chat-mention-chips"
+                      role="listbox"
+                      aria-label="팀원 빠른 멘션"
+                    >
                       <span className="t11 muted">언급하기 (↑↓·Enter):</span>
                       {filteredMentionMembers.map((m, idx) => {
                         const label = labelInList(m, members);
@@ -1875,6 +1947,7 @@ export function ChatWorkspace({
                         return (
                           <button
                             key={m.user_id}
+                            id={`tf-mention-opt-${m.user_id}`}
                             type="button"
                             role="option"
                             aria-selected={highlighted}
@@ -1904,7 +1977,7 @@ export function ChatWorkspace({
                     <button
                       type="button"
                       className="btn btn--ghost btn--sm tf-chat-mention-btn"
-                      title="이미지(최대 5MB) 또는 파일(최대 10MB) 첨부"
+                      title={`이미지(최대 ${Math.round(MAX_IMAGE_BYTES / (1024 * 1024))}MB) 또는 파일(최대 ${Math.round(MAX_FILE_BYTES / (1024 * 1024))}MB) 첨부`}
                       aria-label="이미지 또는 파일 첨부"
                       onClick={() => fileInputRef.current?.click()}
                     >
@@ -1929,6 +2002,12 @@ export function ChatWorkspace({
                       className="input tf-chat-composer__input"
                       rows={2}
                       aria-label={`${channelTitle(activeChannel)}에 메시지 쓰기`}
+                      aria-controls={mentionBarVisible ? 'tf-chat-mention-listbox' : undefined}
+                      aria-activedescendant={
+                        mentionBarVisible && filteredMentionMembers[mentionIndex]
+                          ? `tf-mention-opt-${filteredMentionMembers[mentionIndex]!.user_id}`
+                          : undefined
+                      }
                       placeholder={`${channelTitle(activeChannel)}에 메시지 보내기 (Enter 전송 · @ 멘션 · 파일 붙여넣기)`}
                       value={draft}
                       onPaste={handleComposerPaste}
@@ -1941,7 +2020,7 @@ export function ChatWorkspace({
                       onKeyUp={(e) => setCursorPos(e.currentTarget.selectionStart ?? draft.length)}
                       onSelect={(e) => setCursorPos(e.currentTarget.selectionStart ?? draft.length)}
                       onKeyDown={(e) => {
-                        if (e.nativeEvent.isComposing) return;
+                        if (isImeComposing(e)) return;
                         if (mentionBarVisible) {
                           if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
                             e.preventDefault();

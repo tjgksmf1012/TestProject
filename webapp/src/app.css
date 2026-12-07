@@ -1685,6 +1685,13 @@ details.disc > .disc__body {
    창에서** 옳습니다. 좁아지면 한 줄을 두 줄로 접습니다: 위는 사람이 먼저
    찾는 것(상태·제목·행동), 아래는 값(날짜·리본·%). 우측 정렬은 두 줄
    모두에서 유지되므로 세로 스캔도 살아 있습니다. */
+@media (max-width: 84rem) and (min-width: 64rem) {
+  .tf-home-panes .mrow {
+    grid-template-columns: 6.25rem minmax(9rem, 1.5fr) minmax(5rem, 0.8fr) 9.5rem 3rem 6.25rem;
+    gap: var(--sp-3);
+  }
+}
+
 @media (max-width: 63.97rem) {
   .mrow {
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -1712,7 +1719,7 @@ details.disc > .disc__body {
   position: fixed;
   inset: 0;
   background: rgba(21, 23, 30, 0.4);
-  z-index: 50;
+  z-index: 150;
 }
 .dialog {
   position: fixed;
@@ -1720,7 +1727,7 @@ details.disc > .disc__body {
   top: 50%;
   transform: translate(-50%, -50%);
   /* 덮개 **위**에 섭니다. 같은 층이면 나중에 그려진 덮개가 이깁니다. */
-  z-index: 51;
+  z-index: 151;
   max-height: calc(100vh - 2rem);
   overflow-y: auto;
   background: var(--c-surface);
@@ -6809,12 +6816,22 @@ input[type="checkbox"] {
   flex-wrap: wrap;
 }
 @media (max-width: 30rem) {
+  .tf-cal-grid {
+    gap: 2px;
+  }
   .tf-cal-cell {
     min-height: 52px;
-    padding: 4px;
+    padding: 3px 2px;
+    align-items: stretch;
   }
   .tf-cal-cell__today {
     font-size: 9px;
+  }
+  .tf-cal-cell__badge {
+    font-size: 10px;
+    padding: 1px 2px;
+    letter-spacing: -0.04em;
+    text-align: center;
   }
 }
 
@@ -7152,7 +7169,8 @@ body {
 .textarea:focus-visible,
 .picker__trigger:focus-visible,
 .dp__trigger:focus-visible {
-  outline: none;
+  outline: 2px solid transparent;
+  outline-offset: 2px;
   border-color: var(--c-evidence);
   box-shadow: 0 0 0 3px var(--c-evidence-tint);
 }
@@ -8488,6 +8506,9 @@ body {
     padding: 0 12px;
     font-size: var(--fs-12);
   }
+  .meeting-mini {
+    bottom: calc(74px + env(safe-area-inset-bottom));
+  }
 }
 
 @media (max-width: 54rem) {
@@ -8503,6 +8524,28 @@ body {
   }
   .tf-health-pane > .pane__head {
     padding: 10px 14px;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .tf-subnav__item,
+  .tf-health-mobile-toggle,
+  .tf-lounge-ch-pill,
+  .tf-search-pill,
+  .tf-call-pill,
+  .tf-icon-pill,
+  .btn--sm,
+  .kboard-filter-chip,
+  .mobile-col-pill {
+    min-height: var(--tap);
+  }
+  .why,
+  .col__add-btn,
+  .kcard__menu-btn,
+  .tf-icon-pill--square,
+  .dc-close-btn {
+    min-width: var(--tap);
+    min-height: var(--tap);
   }
 }
 

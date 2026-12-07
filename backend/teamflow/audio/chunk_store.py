@@ -40,7 +40,9 @@ from teamflow.storage.blob import VercelBlobStorage, get_vercel_blob_storage
 # 상한이 없으면 디스크가 찰 때까지 아무나 밀어넣을 수 있다.
 MAX_CHUNK_BYTES = 2 * 1024 * 1024
 _ENC_MAGIC = b"TFGCM1:"
+_ENC_OVERHEAD = len(_ENC_MAGIC) + 12 + 16  # 7B magic + 12B nonce + 16B GCM tag
 _REPLACE_LOCKS = tuple(Lock() for _ in range(64))
+_WARNED_UNENCRYPTED_PROD = False
 
 
 def _atomic_replace(source: Path, target: Path) -> None:
@@ -62,8 +64,18 @@ def _derive_key(secret: str) -> bytes:
 
 
 def _maybe_encrypt(data: bytes) -> bytes:
-    secret = (get_settings().audio_encryption_secret or "").strip()
+    global _WARNED_UNENCRYPTED_PROD
+    settings = get_settings()
+    secret = (settings.audio_encryption_secret or "").strip()
     if not secret:
+        if settings.is_production and not _WARNED_UNENCRYPTED_PROD:
+            import logging
+
+            _WARNED_UNENCRYPTED_PROD = True
+            logging.getLogger(__name__).warning(
+                "운영 환경(ENVIRONMENT=production)에 AUDIO_ENCRYPTION_SECRET 이 미설정되어 "
+                "오디오 청크가 평문으로 저장됩니다 — 즉시 암호화 키를 설정하세요"
+            )
         return data
     key = _derive_key(secret)
     aesgcm = AESGCM(key)
@@ -237,6 +249,34 @@ class ChunkStore:
         if not directory.is_dir():
             return 0
         return sum(p.stat().st_size for p in directory.glob("*.chunk"))
+
+    def total_plaintext_bytes(self, meeting_id: int, track_id: int) -> int:
+        """복호화 후 스트리밍되는 평문 총 바이트 수 (`Content-Length` / `Range` 용).
+
+        암호화(`TFGCM1:`) 저장 시 청크마다 +35B(헤더+nonce+tag)가 붙으므로
+        저장 크기를 그대로 HTTP `Content-Length` 로 보내면 브라우저가
+        `ERR_CONTENT_LENGTH_MISMATCH` 로 재생을 끊는다.
+        """
+        blob = self._active_blob()
+        if blob is not None:
+            return sum(
+                len(self.read(meeting_id, track_id, seq))
+                for seq in self.stored_seqs(meeting_id, track_id)
+            )
+        directory = self.track_dir(meeting_id, track_id)
+        if not directory.is_dir():
+            return 0
+        total = 0
+        for p in directory.glob("*.chunk"):
+            size = p.stat().st_size
+            if size >= _ENC_OVERHEAD:
+                with p.open("rb") as fh:
+                    head = fh.read(len(_ENC_MAGIC))
+                if head == _ENC_MAGIC:
+                    total += size - _ENC_OVERHEAD
+                    continue
+            total += size
+        return total
 
     def concatenate(self, meeting_id: int, track_id: int, target: Path) -> int:
         """청크를 seq 순서로 이어 붙인다.

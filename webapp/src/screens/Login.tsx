@@ -78,8 +78,10 @@ export default function Login() {
       setError('Google 인증 정보를 받아오지 못했습니다. 다시 시도해 주세요.');
     } else if (oauthError === 'unverified_email') {
       setError('이메일 인증이 완료되지 않은 Google 계정입니다. Google 계정 설정을 확인해 주세요.');
+    } else if (oauthError === 'token_exchange_failed' || oauthError === 'userinfo_failed') {
+      setError('Google 인증 서버와 통신하지 못했습니다. 잠시 후 다시 시도해 주세요.');
     } else {
-      setError(`Google 로그인 오류 (${oauthError})`);
+      setError('Google 로그인을 완료하지 못했습니다. 다시 시도하거나 이메일로 로그인해 주세요.');
     }
     params.delete('oauth_error');
     const cleanSearch = params.toString();
@@ -88,6 +90,7 @@ export default function Login() {
   }, []);
 
   const submit = async () => {
+    if (busy) return;
     const problems =
       mode === 'login'
         ? validateLogin(email, password)

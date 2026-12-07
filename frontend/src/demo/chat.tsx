@@ -71,6 +71,7 @@ import { tryGet, trySend, unreachableText } from '../lib/http/send.ts';
 import { iconSvg } from '../lib/nav/icons.ts';
 import { emptyHtml } from '../lib/ui/empty.ts';
 import { describeHttpStatus, failureHtml } from '../lib/ui/failure.ts';
+import { isImeComposing } from '../lib/ui/load.ts';
 import { whileLoading } from '../lib/ui/pending.ts';
 import { rows as rowSkeleton } from '../lib/ui/skeleton.ts';
 import { NoteLine, RawHtml, type Note } from './parts.tsx';
@@ -1437,7 +1438,7 @@ function App() {
                 placeholder="@이름으로 팀원을 부를 수 있습니다"
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  if (event.key === 'Enter' && !event.shiftKey && !isImeComposing(event)) {
                     event.preventDefault();
                     if (canSend(draft, open) && !sending) {
                       void submit();

@@ -124,7 +124,7 @@ function Login() {
       <header className="head">
         <h1 id="title">{signup ? '가입' : '로그인'}</h1>
         <p className="lede">
-          TeamFlow는 회의에서 정한 일이 칸반과 GitHub을 거쳐 기여 기록까지 이어지게 하는
+          TeamFlow는 회의에서 정한 일이 칸반을 거쳐 기여 기록까지 이어지게 하는
           도구입니다. 회의 녹음과 기여도는 팀 내부 자료라 로그인이 필요합니다.
         </p>
       </header>

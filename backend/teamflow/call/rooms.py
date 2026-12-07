@@ -140,9 +140,19 @@ class CallRooms:
                         continue
                     synced = _peer_from_dict(raw_peer)
                     existing = state.find(synced.user_id)
-                    if existing is None or existing.connection_id != synced.connection_id:
-                        state = join(state, synced)
-                        changed = True
+                    # 살아 있는 로컬 소켓을 지연된 원격 peer_sync 가 덮어쓰지 못하게 막는다.
+                    if existing is not None:
+                        if existing.connection_id == synced.connection_id:
+                            continue
+                        if (
+                            existing.connection_id in self._senders
+                            and existing.joined_at >= synced.joined_at
+                        ):
+                            continue
+                        if synced.joined_at <= existing.joined_at:
+                            continue
+                    state = join(state, synced)
+                    changed = True
                 if changed:
                     self._states[meeting_id] = state
             if changed:
@@ -268,17 +278,21 @@ class CallRooms:
 
         state = self.state(meeting_id)
         view = describe(state)
-        body = {
+        settings = get_settings()
+        base_body = {
             "kind": "roster",
             "meeting_id": view.meeting_id,
             "peers": view.peers,
             "warnings": view.warnings,
-            "ice_servers": get_settings().parse_ice_servers(),
         }
         for peer in state.peers:
             send = self._senders.get(peer.connection_id)
             if send is None:
                 continue
+            body = {
+                **base_body,
+                "ice_servers": settings.parse_ice_servers(user_id=peer.user_id),
+            }
             try:
                 await send(body)
             except Exception:

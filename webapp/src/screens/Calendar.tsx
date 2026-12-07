@@ -90,6 +90,7 @@ export default function Calendar() {
   const [notice, setNotice] = useState<string | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const cellRefs = useRef(new Map<string, HTMLButtonElement>());
+  const pendingFocusEdgeRef = useRef<'first' | 'last' | null>(null);
 
   useEffect(() => {
     setPicked(null);
@@ -219,6 +220,17 @@ export default function Calendar() {
     });
   };
 
+  useEffect(() => {
+    const edge = pendingFocusEdgeRef.current;
+    if (edge === null) return;
+    const inMonthCells = cells.filter((c) => c.inMonth);
+    const target = edge === 'first' ? inMonthCells[0] : inMonthCells[inMonthCells.length - 1];
+    if (!target) return;
+    pendingFocusEdgeRef.current = null;
+    setFocusedDate(target.date);
+    requestAnimationFrame(() => cellRefs.current.get(target.date)?.focus());
+  }, [at.year, at.month, cells]);
+
   const handleCellKeyDown = (e: React.KeyboardEvent, cellIndex: number) => {
     let targetIndex: number | null = null;
     if (e.key === 'ArrowRight') targetIndex = cellIndex + 1;
@@ -229,11 +241,13 @@ export default function Calendar() {
     else if (e.key === 'End') targetIndex = cellIndex + (6 - (cellIndex % 7));
     else if (e.key === 'PageUp') {
       e.preventDefault();
+      pendingFocusEdgeRef.current = 'first';
       setMonth(shiftMonth(at.year, at.month, -1));
       setPicked(null);
       return;
     } else if (e.key === 'PageDown') {
       e.preventDefault();
+      pendingFocusEdgeRef.current = 'first';
       setMonth(shiftMonth(at.year, at.month, 1));
       setPicked(null);
       return;
@@ -241,11 +255,13 @@ export default function Calendar() {
     if (targetIndex === null) return;
     e.preventDefault();
     if (targetIndex < 0) {
+      pendingFocusEdgeRef.current = 'last';
       setMonth(shiftMonth(at.year, at.month, -1));
       setPicked(null);
       return;
     }
     if (targetIndex >= cells.length) {
+      pendingFocusEdgeRef.current = 'first';
       setMonth(shiftMonth(at.year, at.month, 1));
       setPicked(null);
       return;
@@ -439,11 +455,12 @@ export default function Calendar() {
                       const target = validProjectId !== undefined ? appHrefFor(thing, validProjectId) : null;
                       const late = isOverdue(thing, today);
                       const isMeeting = thing.kind === 'meeting_planned' || thing.kind === 'meeting_held';
+                      const showDone = !isMeeting && thing.done;
                       const meetingTime = isMeeting ? timePartOf(thing.at) : null;
                       return (
                         <li
                           key={`${thing.kind}-${thing.task_id ?? 0}-${thing.meeting_id ?? 0}-${idx}`}
-                          className={`tf-cal-item${late ? ' is-late' : ''}${thing.done ? ' is-done' : ''}`}
+                          className={`tf-cal-item${late ? ' is-late' : ''}${showDone ? ' is-done' : ''}`}
                         >
                           <div className="tf-cal-item__meta">
                             <span className="num t12 muted">
@@ -453,7 +470,7 @@ export default function Calendar() {
                             <span className={`tf-notice-kind${late ? ' is-urgent' : ''}`}>
                               {describeKind(thing.kind)}
                             </span>
-                            {thing.done && <span className="dc-badge dc-badge--ok">완료</span>}
+                            {showDone && <span className="dc-badge dc-badge--ok">완료</span>}
                             {late && <span className="tf-cal-late-tag">지연</span>}
                             {thing.channel_name && (
                               <span className="t12 muted">음성 · {thing.channel_name}</span>

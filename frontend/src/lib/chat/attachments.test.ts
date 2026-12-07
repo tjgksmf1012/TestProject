@@ -52,4 +52,27 @@ describe('채팅 첨부 파일 판단 (CHAT-006·007)', () => {
       true,
     );
   });
+
+  it('위험한 스킴·프로토콜 상대 경로·제어문자 다운로드 URL 은 안전한 기본 경로로 폴백한다', () => {
+    for (const badUrl of [
+      '//evil.example/a.png',
+      '/\\evil.example/a.png',
+      'https://evil.example/a.png',
+      'javascript:alert(1)',
+      '/api/attachments/7\r\nX-Inject:1',
+    ]) {
+      strictEqual(
+        attachmentDownloadUrl('https://teamflow-ai.stream', {
+          id: 7,
+          kind: 'file',
+          filename: 'a.pdf',
+          mime_type: 'application/pdf',
+          size_bytes: 120,
+          url: badUrl,
+        }),
+        'https://teamflow-ai.stream/api/attachments/7',
+        badUrl,
+      );
+    }
+  });
 });

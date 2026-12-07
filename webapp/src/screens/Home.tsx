@@ -407,6 +407,9 @@ function StartDialog({
           }}
         >
           <Dialog.Title className="sec__title">프로젝트 시작하기</Dialog.Title>
+          <Dialog.Description className="visually-hidden">
+            새 프로젝트 이름을 입력해 만들거나, 팀 초대 코드로 기존 프로젝트에 참가합니다.
+          </Dialog.Description>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -592,7 +595,7 @@ export default function Home() {
                       <Link
                         key={ch.id}
                         className={`tf-lounge-ch-pill${ch.kind === 'voice' ? ' tf-lounge-ch-pill--voice' : ''}`}
-                        to={appSecondaryHref('chat', project.project_id)}
+                        to={`${appSecondaryHref('chat', project.project_id)}?channel=${ch.id}`}
                       >
                         {ch.kind === 'voice' ? (
                           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">

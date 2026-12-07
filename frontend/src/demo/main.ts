@@ -54,7 +54,12 @@ import {
   recordingSafety,
 } from '../lib/platform/recording.ts';
 import { awakeBridge, shouldHoldAwake } from '../lib/platform/awake.ts';
-import { describeGiveUp, describeReupload, openChunkStore } from '../lib/platform/chunk-store.ts';
+import {
+  describeGiveUp,
+  describeReupload,
+  openChunkStore,
+  openIndexedDbChunkStore,
+} from '../lib/platform/chunk-store.ts';
 import { describeGapReason, describeTimeline } from '../lib/recording/timeline.ts';
 import { describeCaptureCheck } from '../lib/recording/capture.ts';
 import { isSessionExpired, loginUrlFor, safeApiBase, type Me } from '../lib/auth/session.ts';
@@ -131,7 +136,9 @@ const httpUpload = new HttpUploadTransport('');
  * ⚠️ **브라우저에서는 `null` 입니다.** 붙잡아 둘 곳이 없으니까요 — 그때
  * 큐는 예전과 똑같이 동작합니다. 데스크톱 앱에서만 값이 생깁니다.
  */
-const chunkStore = openChunkStore(window.teamflowDesktop?.chunks, meetingId ?? 'local');
+const chunkStore =
+  openChunkStore(window.teamflowDesktop?.chunks, meetingId ?? 'local') ??
+  openIndexedDbChunkStore(meetingId ?? 'local');
 
 /** 디스크에 못 적은 것. **조용히 넘어가면 "보관 중" 이 거짓말이 됩니다.** */
 const storeErrors: string[] = [];
@@ -543,7 +550,19 @@ async function startMicVolumeMeter(): Promise<void> {
   }
 }
 
-window.addEventListener('pagehide', stopMicVolumeMeter);
+window.addEventListener('pagehide', () => {
+  if (resyncTimer) {
+    clearInterval(resyncTimer);
+    resyncTimer = null;
+  }
+  if (elapsedTimer) {
+    clearInterval(elapsedTimer);
+    elapsedTimer = null;
+  }
+  wakeLock?.release();
+  wakeLock = null;
+  stopMicVolumeMeter();
+});
 
 const isMicGranted = (): boolean => client.state.permission === 'granted';
 
@@ -589,43 +608,53 @@ if (typeof navigator !== 'undefined' && navigator.mediaDevices?.addEventListener
   });
 }
 
+let starting = false;
 $('start').addEventListener('click', async () => {
-  // 사용자가 실제로 "녹음 시작"을 누른 시점에 서버 트랙을 열어 시작 시각(00:00)과 상태를 맞춥니다.
-  if (meetingId && !trackUrl && sessionBlockers(client.state).length === 0) {
-    await joinMeeting(meetingId);
-  }
-  // ⚠️ **잠금을 잡기 전에 막힌 국면부터 봅니다.** 순서가 반대였을 때는
-  //    시작하지 못하는데도 화면 잠금을 잡고 끝났습니다 — 버튼이
-  //    `aria-disabled` 라 눌리기 시작하면서 그 자리가 자주 지나갑니다.
-  if (!client.start()) {
-    // 사유는 `#blockers` 에 이미 서 있습니다 — 거기로 데려다 줍니다.
-    $('blockers').scrollIntoView({ block: 'center' });
-    alert('시작할 수 없습니다. 위 목록을 확인하세요.');
-    return;
-  }
-  if (($('wakelock') as HTMLInputElement).checked) {
-    wakeLock = await keepScreenAwake();
-  }
+  if (starting) return;
+  starting = true;
+  try {
+    // 사용자가 실제로 "녹음 시작"을 누른 시점에 서버 트랙을 열어 시작 시각(00:00)과 상태를 맞춥니다.
+    if (meetingId && !trackUrl && sessionBlockers(client.state).length === 0) {
+      await joinMeeting(meetingId);
+    }
+    // ⚠️ **잠금을 잡기 전에 막힌 국면부터 봅니다.** 순서가 반대였을 때는
+    //    시작하지 못하는데도 화면 잠금을 잡고 끝났습니다 — 버튼이
+    //    `aria-disabled` 라 눌리기 시작하면서 그 자리가 자주 지나갑니다.
+    if (!client.start()) {
+      // 사유는 `#blockers` 에 이미 서 있습니다 — 차단 `alert()` 대신 안내 문구와 초점으로 데려다 줍니다.
+      const blockersEl = $('blockers');
+      blockersEl.setAttribute('tabindex', '-1');
+      blockersEl.scrollIntoView({ block: 'center' });
+      blockersEl.focus();
+      showNote($('join-note'), '아직 녹음을 시작할 수 없습니다. 위 준비 목록을 확인하세요.', 'plain');
+      return;
+    }
+    if (($('wakelock') as HTMLInputElement).checked) {
+      wakeLock = await keepScreenAwake();
+    }
 
-  // ⚠️ **여기가 데스크톱 셸에게 "지금부터 녹음" 이라고 말할 자리입니다**
-  //    (`docs/21` Phase 2). 셸은 마이크가 열린 것을 모릅니다 — 그건 창
-  //    안에서 일어나는 일입니다. 알려 줘야 `powerSaveBlocker` 를 켜고,
-  //    그래야 화면이 잠겨도 녹음이 안 끊깁니다.
-  //
-  //    지금은 **비어 있습니다.** 안드로이드 셸에게 말하던 코드가 있었는데
-  //    그 셸을 접으면서 같이 걷어냈고, 데스크톱 쪽은 아직 받을 준비가
-  //    안 됐습니다(preload 의 `keepsAwake` 가 거짓인 이유). 없는 것을
-  //    부르는 척하지 않고 자리만 표시해 둡니다.
-  // 회의 중 시계 드리프트를 흡수한다 (clock.ts: ±50ppm → 1시간에 180ms)
-  resyncTimer = setInterval(() => void client.syncClock(), 5 * 60_000);
-  const startedAt = Date.now();
-  elapsedTimer = setInterval(() => {
-    const sec = Math.floor((Date.now() - startedAt) / 1000);
-    $('elapsed').textContent = `${Math.floor(sec / 60)}분 ${sec % 60}초`;
-    // 트랙 리본 LG — 40분 축 위에서 채움이 자란다 (design/redesign §녹음).
-    // 40분을 넘겨도 100% 에서 멈춘다 — 축 밖을 그리면 축이 거짓이 된다.
-    $('ribbon-fill').style.width = `${Math.min((sec / 2400) * 100, 100)}%`;
-  }, 1000);
+    // ⚠️ **여기가 데스크톱 셸에게 "지금부터 녹음" 이라고 말할 자리입니다**
+    //    (`docs/21` Phase 2). 셸은 마이크가 열린 것을 모릅니다 — 그건 창
+    //    안에서 일어나는 일입니다. 알려 줘야 `powerSaveBlocker` 를 켜고,
+    //    그래야 화면이 잠겨도 녹음이 안 끊깁니다.
+    //
+    //    지금은 **비어 있습니다.** 안드로이드 셸에게 말하던 코드가 있었는데
+    //    그 셸을 접으면서 같이 걷어냈고, 데스크톱 쪽은 아직 받을 준비가
+    //    안 됐습니다(preload 의 `keepsAwake` 가 거짓인 이유). 없는 것을
+    //    부르는 척하지 않고 자리만 표시해 둡니다.
+    // 회의 중 시계 드리프트를 흡수한다 (clock.ts: ±50ppm → 1시간에 180ms)
+    resyncTimer = setInterval(() => void client.syncClock(), 5 * 60_000);
+    const startedAt = Date.now();
+    elapsedTimer = setInterval(() => {
+      const sec = Math.floor((Date.now() - startedAt) / 1000);
+      $('elapsed').textContent = `${Math.floor(sec / 60)}분 ${sec % 60}초`;
+      // 트랙 리본 LG — 40분 축 위에서 채움이 자란다 (design/redesign §녹음).
+      // 40분을 넘겨도 100% 에서 멈춘다 — 축 밖을 그리면 축이 거짓이 된다.
+      $('ribbon-fill').style.width = `${Math.min((sec / 2400) * 100, 100)}%`;
+    }, 1000);
+  } finally {
+    starting = false;
+  }
 });
 
 /**

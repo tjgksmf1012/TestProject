@@ -13,51 +13,17 @@
     <link rel="icon" href="/app/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/app/icon-180.png" />
     <title>TeamFlow</title>
-    <script>
-      try {
-        var t = localStorage.getItem('tf_theme');
-        document.documentElement.dataset.theme = t === 'light' ? 'light' : 'dark';
-      } catch (e) {
-        document.documentElement.dataset.theme = 'dark';
-      }
-    </script>
-    <script type="module" crossorigin src="/app/assets/index-L2a9vy4b.js"></script>
-    <link rel="stylesheet" crossorigin href="/app/assets/index-Dl2noAVZ.css">
+    <script src="/app/theme-boot.js"></script>
+    <script type="module" crossorigin src="/app/assets/index-Bzytt5ef.js"></script>
+    <link rel="modulepreload" crossorigin href="/app/assets/rolldown-runtime-Dl_DZoUm.js">
+    <link rel="modulepreload" crossorigin href="/app/assets/vendor-query-Dhu2Rwsd.js">
+    <link rel="modulepreload" crossorigin href="/app/assets/vendor-radix-guOCnGe2.js">
+    <link rel="modulepreload" crossorigin href="/app/assets/vendor-react-STvVyIY2.js">
+    <link rel="modulepreload" crossorigin href="/app/assets/vendor-router-CSsSByc3.js">
+    <link rel="stylesheet" crossorigin href="/app/assets/index-cj_AnCQ0.css">
   </head>
   <body>
-    <style>
-      #boot {
-        position: fixed;
-        inset: 0;
-        display: flex;
-        background: #1A1B1F;
-      }
-      #boot .boot__rail {
-        width: 72px; border-right: 1px solid #31333D; background: #121317;
-        padding-top: 20px; text-align: center;
-        font: 700 11px/1 ui-sans-serif, system-ui, sans-serif;
-        letter-spacing: .08em; color: #818799;
-      }
-      #boot .boot__main { flex: 1; }
-      #boot .boot__bar { height: 56px; border-bottom: 1px solid #31333D; background: #23242A; }
-      #boot .boot__say {
-        position: absolute;
-        width: 1px; height: 1px; overflow: hidden;
-        clip-path: inset(50%); white-space: nowrap;
-      }
-      @media (max-width: 63.97rem) {
-        #boot { flex-direction: column-reverse; }
-        #boot .boot__rail {
-          width: 100%; height: 60px; border-right: 0;
-          border-top: 1px solid #31333D; padding-top: 0;
-          display: flex; align-items: center; justify-content: center;
-        }
-      }
-      :root[data-theme="light"] #boot { background: #F4F6FA; }
-      :root[data-theme="light"] #boot .boot__rail,
-      :root[data-theme="light"] #boot .boot__bar { background: #FFFFFF; border-color: #E2E6F0; }
-      :root[data-theme="light"] #boot .boot__rail { color: #7D8599; }
-    </style>
+    <style>#boot{background:#1a1b1f;display:flex;position:fixed;inset:0}#boot .boot__rail{text-align:center;letter-spacing:.08em;color:#818799;background:#121317;border-right:1px solid #31333d;width:72px;padding-top:20px;font:700 11px/1 ui-sans-serif,system-ui,sans-serif}#boot .boot__main{flex:1}#boot .boot__bar{background:#23242a;border-bottom:1px solid #31333d;height:56px}#boot .boot__say{clip-path:inset(50%);white-space:nowrap;width:1px;height:1px;position:absolute;overflow:hidden}@media (width<=63.97rem){#boot{flex-direction:column-reverse}#boot .boot__rail{border-top:1px solid #31333d;border-right:0;justify-content:center;align-items:center;width:100%;height:60px;padding-top:0;display:flex}}:root[data-theme=light] #boot{background:#f4f6fa}:root[data-theme=light] #boot .boot__rail,:root[data-theme=light] #boot .boot__bar{background:#fff;border-color:#e2e6f0}:root[data-theme=light] #boot .boot__rail{color:#7d8599}</style>
     <div id="boot">
       <p class="boot__say" role="status">불러오는 중입니다</p>
       <div class="boot__rail" aria-hidden="true">TF</div>

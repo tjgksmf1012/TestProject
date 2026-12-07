@@ -44,12 +44,15 @@ def _to_domain(row: m.MeetingTaskCandidate) -> StoredCandidate:
     )
 
 
-def load_candidates(session: Session, meeting_id: int) -> dict[int, StoredCandidate]:
-    rows = session.scalars(
-        select(m.MeetingTaskCandidate).where(
-            m.MeetingTaskCandidate.meeting_id == meeting_id
-        )
-    ).all()
+def load_candidates(
+    session: Session, meeting_id: int, *, for_update: bool = False
+) -> dict[int, StoredCandidate]:
+    stmt = select(m.MeetingTaskCandidate).where(
+        m.MeetingTaskCandidate.meeting_id == meeting_id
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+    rows = session.scalars(stmt).all()
     return {row.id: _to_domain(row) for row in rows}
 
 
@@ -84,7 +87,7 @@ def review_candidates(
             else local_date(now)
         )
 
-    candidates = load_candidates(session, meeting_id)
+    candidates = load_candidates(session, meeting_id, for_update=True)
     members = project_member_ids(session, project_id)
 
     outcome = apply_batch(

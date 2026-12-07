@@ -45,6 +45,7 @@ export default function Activity() {
   const [filter, setFilter] = useState<'all' | 'contribution' | 'general'>('all');
   const [keyword, setKeyword] = useState('');
   const [olderEntries, setOlderEntries] = useState<ActivityEntry[]>([]);
+  const [lastOlderPageSize, setLastOlderPageSize] = useState<number>(0);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderExhausted, setOlderExhausted] = useState(false);
   const [olderError, setOlderError] = useState<string | null>(null);
@@ -53,6 +54,7 @@ export default function Activity() {
     setFilter('all');
     setKeyword('');
     setOlderEntries([]);
+    setLastOlderPageSize(0);
     setOlderExhausted(false);
     setOlderError(null);
   }, [validProjectId]);
@@ -70,7 +72,7 @@ export default function Activity() {
   const mayHaveMore =
     !olderExhausted &&
     ((olderEntries.length === 0 && (activity.data?.length ?? 0) >= PAGE_LIMIT) ||
-      (olderEntries.length > 0 && olderEntries.length % PAGE_LIMIT === 0));
+      (olderEntries.length > 0 && lastOlderPageSize >= PAGE_LIMIT));
 
   const loadOlder = async () => {
     if (validProjectId === undefined || loadingOlder || entries.length === 0) return;
@@ -81,6 +83,7 @@ export default function Activity() {
       const page = await api.get<ActivityEntry[]>(
         `/api/projects/${validProjectId}/activity?limit=${PAGE_LIMIT}&before_id=${lastId}`,
       );
+      setLastOlderPageSize(page.length);
       if (page.length < PAGE_LIMIT) setOlderExhausted(true);
       if (page.length > 0) {
         setOlderEntries((prev) => {

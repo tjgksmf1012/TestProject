@@ -1,0 +1,13 @@
+# 빌드 산출물 텍스트 파일은 Windows(core.autocrlf=true)에서도 LF 줄바꿈을 유지해
+# CI의 git diff --exit-code 및 guards.test.ts 정규식 검사가 흔들리지 않게 합니다.
+frontend/public/*.js text eol=lf
+frontend/public/*.css text eol=lf
+frontend/public/*.html text eol=lf
+webapp/dist/*.html text eol=lf
+webapp/dist/*.js text eol=lf
+webapp/dist/assets/*.js text eol=lf
+webapp/dist/assets/*.css text eol=lf
+webapp/public/*.js text eol=lf
+*.woff2 binary
+*.png binary
+*.ico binary

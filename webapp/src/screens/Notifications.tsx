@@ -83,7 +83,9 @@ export default function Notifications() {
       };
     }
     const legacy = hrefFor(notice, validProjectId);
-    return legacy !== null ? { external: legacy } : null;
+    if (legacy === null) return null;
+    if (legacy.startsWith('/app/')) return { internal: legacy.slice('/app'.length) };
+    return { internal: `/?project=${validProjectId}` };
   };
 
   return (

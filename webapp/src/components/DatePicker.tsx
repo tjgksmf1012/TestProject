@@ -126,7 +126,11 @@ export function DatePicker({ value, onChange, ariaLabel, id, clearLabel = '날�
               type="button"
               className="cal__nav"
               aria-label="이전 달"
-              onClick={() => setMonth(shiftMonth(month, -1))}
+              onClick={() => {
+                const next = shiftMonth(month, -1);
+                setMonth(next);
+                setCursor(`${next}-01`);
+              }}
             >
               ‹
             </button>
@@ -139,7 +143,11 @@ export function DatePicker({ value, onChange, ariaLabel, id, clearLabel = '날�
               type="button"
               className="cal__nav"
               aria-label="다음 달"
-              onClick={() => setMonth(shiftMonth(month, 1))}
+              onClick={() => {
+                const next = shiftMonth(month, 1);
+                setMonth(next);
+                setCursor(`${next}-01`);
+              }}
             >
               ›
             </button>
@@ -151,40 +159,55 @@ export function DatePicker({ value, onChange, ariaLabel, id, clearLabel = '날�
             ref={gridRef}
             onKeyDown={onGridKey}
           >
-            {WEEKDAY_LABELS.map((w) => (
-              <span className="cal__wd" key={w} aria-hidden="true">
-                {w}
-              </span>
-            ))}
-            {monthGrid(month).map((cell) => {
-              const picked = cell.date === value;
-              return (
-                <button
-                  type="button"
-                  key={cell.date}
-                  className={[
-                    'cal__day',
-                    cell.inMonth ? '' : 'cal__day--out',
-                    cell.date === today ? 'cal__day--today' : '',
-                    picked ? 'cal__day--picked' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                  aria-pressed={picked}
-                  aria-label={cell.date}
-                  data-date={cell.date}
-                  // 격자에서 **한 칸만** 탭 정지점입니다 (roving tabindex).
-                  tabIndex={cell.date === cursor ? 0 : -1}
-                  onFocus={() => setCursor(cell.date)}
-                  onClick={() => {
-                    onChange(cell.date);
-                    setOpen(false);
-                  }}
-                >
-                  {Number(cell.date.slice(8))}
-                </button>
-              );
-            })}
+            <div role="row" style={{ display: 'contents' }}>
+              {WEEKDAY_LABELS.map((w) => (
+                <span className="cal__wd" key={w} role="columnheader">
+                  {w}
+                </span>
+              ))}
+            </div>
+            {(() => {
+              const all = monthGrid(month);
+              const rows: (typeof all)[] = [];
+              for (let i = 0; i < all.length; i += 7) rows.push(all.slice(i, i + 7));
+              const activeInGrid = all.some((c) => c.date === cursor)
+                ? cursor
+                : (all.find((c) => c.inMonth)?.date ?? all[0]?.date ?? today);
+              return rows.map((week, wIdx) => (
+                <div key={week[0]?.date ?? wIdx} role="row" style={{ display: 'contents' }}>
+                  {week.map((cell) => {
+                    const picked = cell.date === value;
+                    return (
+                      <div key={cell.date} role="gridcell" style={{ display: 'contents' }}>
+                        <button
+                          type="button"
+                          className={[
+                            'cal__day',
+                            cell.inMonth ? '' : 'cal__day--out',
+                            cell.date === today ? 'cal__day--today' : '',
+                            picked ? 'cal__day--picked' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ')}
+                          aria-pressed={picked}
+                          aria-label={cell.date}
+                          data-date={cell.date}
+                          // 격자에서 **한 칸만** 탭 정지점입니다 (roving tabindex).
+                          tabIndex={cell.date === activeInGrid ? 0 : -1}
+                          onFocus={() => setCursor(cell.date)}
+                          onClick={() => {
+                            onChange(cell.date);
+                            setOpen(false);
+                          }}
+                        >
+                          {Number(cell.date.slice(8))}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              ));
+            })()}
           </div>
           {/* 지우는 길이 없으면 한 번 고른 마감을 못 되돌립니다 —
               네이티브 입력은 글자를 지우면 됐지만 여기는 버튼뿐입니다. */}

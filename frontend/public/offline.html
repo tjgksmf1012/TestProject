@@ -46,14 +46,12 @@
        있었습니다. `role` 은 배치를 한 픽셀도 안 바꿉니다. -->
   <div class="actionbar" role="region" aria-label="다시 시도">
     <div class="inner">
-      <button type="button" class="primary" onclick="location.reload()">
-        다시 시도
-      </button>
+      <form method="get">
+        <button type="submit" class="primary">
+          다시 시도
+        </button>
+      </form>
     </div>
   </div>
-  <script>
-    // 연결이 돌아오면 사람이 누르기 전에 알아서 돌아간다.
-    addEventListener('online', () => location.reload());
-  </script>
 </body>
 </html>

@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from teamflow.audio import assembly, playback
@@ -336,21 +337,37 @@ def submit_consent(
     ).one_or_none()
 
     if row is None:
-        row = m.RecordingConsent(
-            meeting_id=meeting_id,
-            user_id=user_id,
-            consent_type=consent_type,
-            consented=consented,
-            ip_address=ip_address,
-        )
-        session.add(row)
+        try:
+            with session.begin_nested():
+                row = m.RecordingConsent(
+                    meeting_id=meeting_id,
+                    user_id=user_id,
+                    consent_type=consent_type,
+                    consented=consented,
+                    ip_address=ip_address,
+                )
+                session.add(row)
+                session.flush()
+        except IntegrityError:
+            row = session.scalars(
+                select(m.RecordingConsent).where(
+                    m.RecordingConsent.meeting_id == meeting_id,
+                    m.RecordingConsent.user_id == user_id,
+                    m.RecordingConsent.consent_type == consent_type,
+                )
+            ).one()
+            row.consented = consented
+            row.consented_at = datetime.now(UTC)
+            if ip_address:
+                row.ip_address = ip_address
+            session.flush()
     else:
         row.consented = consented
         row.consented_at = datetime.now(UTC)
         if ip_address:
             row.ip_address = ip_address
+        session.flush()
 
-    session.flush()
     return row
 
 
@@ -421,6 +438,11 @@ def join_track(
     meeting = session.get(m.Meeting, meeting_id)
     if meeting is None or meeting.capture_mode != "single":
         require_consent(session, meeting_id)
+    else:
+        # 오프라인 1기기 대면 모드라도 명시적으로 녹음을 거부한 팀원이 있으면 차단한다.
+        single_status = consent_status(session, meeting_id)
+        if single_status.refused > 0:
+            raise ConsentError(single_status.describe())
     if meeting is not None and meeting.status in _MEETING_AUDIO_FROZEN:
         raise TrackError(
             "이 회의는 이미 처리에 들어가 새로 녹음에 참여할 수 없습니다 — "
@@ -444,18 +466,31 @@ def join_track(
             )
         return track
 
-    track = m.MeetingTrack(
-        meeting_id=meeting_id,
-        user_id=user_id,
-        device_label=device_label,
-        started_at=started_at,
-        sample_rate=sample_rate,
-        status="recording",
-        gaps=[],
-        capture_warnings=[],
-    )
-    session.add(track)
-    session.flush()
+    try:
+        with session.begin_nested():
+            track = m.MeetingTrack(
+                meeting_id=meeting_id,
+                user_id=user_id,
+                device_label=device_label,
+                started_at=started_at,
+                sample_rate=sample_rate,
+                status="recording",
+                gaps=[],
+                capture_warnings=[],
+            )
+            session.add(track)
+            session.flush()
+    except IntegrityError:
+        track = session.scalars(
+            select(m.MeetingTrack).where(
+                m.MeetingTrack.meeting_id == meeting_id,
+                m.MeetingTrack.user_id == user_id,
+            )
+        ).one()
+        if track.status != "recording":
+            raise TrackError(
+                f"{describe_track_state(track.status)} — 로비에서 회의 상태를 확인하세요."
+            ) from None
     return track
 
 
@@ -496,13 +531,15 @@ def store_chunk(
             "처리 전에 올려야 합니다."
         )
 
-    # 매 청크마다 확인한다. 회의 도중에 철회할 수 있기 때문이다.
-    # 본인 동의를 먼저 본다 — 혼자 철회한 경우 전체 검사만으로는 막히지 않는다
-    # (철회하면 granted 가 줄지만 total 도 그대로라 "아직 동의하지 않았습니다"
-    # 로 걸리기는 한다. 그래도 이유가 정확해야 화면이 옳은 말을 한다).
+    # 매 청크마다 프로젝트 구성원 자격 및 동의를 재확인한다 (추방된 전 팀원 및 도중 철회 차단).
+    require_project_member(session, meeting_id, track.user_id)
     require_own_consent(session, meeting_id, track.user_id)
     if meeting is None or meeting.capture_mode != "single":
         require_consent(session, meeting_id)
+    else:
+        single_status = consent_status(session, meeting_id)
+        if single_status.refused > 0:
+            raise ConsentError(single_status.describe())
 
     store.write(meeting_id, track_id, seq, data)
 
@@ -513,11 +550,22 @@ def store_chunk(
     ).one_or_none()
 
     if chunk is None:
-        chunk = m.TrackChunk(
-            track_id=track_id, seq=seq, bytes=len(data), client_at_ms=client_at_ms
-        )
-        session.add(chunk)
-        session.flush()
+        try:
+            with session.begin_nested():
+                chunk = m.TrackChunk(
+                    track_id=track_id, seq=seq, bytes=len(data), client_at_ms=client_at_ms
+                )
+                session.add(chunk)
+                session.flush()
+        except IntegrityError:
+            chunk = session.scalars(
+                select(m.TrackChunk).where(
+                    m.TrackChunk.track_id == track_id, m.TrackChunk.seq == seq
+                )
+            ).one()
+            chunk.bytes = len(data)
+            chunk.client_at_ms = client_at_ms
+            session.flush()
     else:
         chunk.bytes = len(data)
         chunk.client_at_ms = client_at_ms

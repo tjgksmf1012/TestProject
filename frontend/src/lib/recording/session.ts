@@ -642,7 +642,7 @@ export function toTimelineInput(state: SessionState): TimelineInputFromSession {
  * 녹음 화면의 **다른** `track_id` 가 로비 것으로 잘못 세어집니다.
  */
 export function consentStateFrom(
-  body: { roster?: readonly RosterEntry[] } | null | undefined,
+  body: { roster?: readonly RosterEntry[]; capture_mode?: string } | null | undefined,
   myUserId: number | null,
 ): ConsentState {
   // 명부를 못 받았으면 **모르는 것**입니다. 모르는 것을 동의로 읽지 않습니다.
@@ -654,6 +654,9 @@ export function consentStateFrom(
 
   const mine = myUserId === null ? undefined : states.find(({ entry }) => entry.user_id === myUserId);
   if (mine === undefined || mine.state !== 'granted') return 'pending';
+
+  // 오프라인 대면 1기기(single) 모드는 명시적 거부가 없고 녹음자 본인이 동의했으면 시작 가능하다.
+  if (body?.capture_mode === 'single') return 'all_confirmed';
 
   return states.every(({ state }) => state === 'granted') ? 'all_confirmed' : 'self_granted';
 }

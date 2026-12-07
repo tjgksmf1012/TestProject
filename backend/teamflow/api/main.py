@@ -6,6 +6,8 @@ docs/03-시스템-아키텍처.md §1 — Spring Boot 없이 FastAPI 단일 백�
 from __future__ import annotations
 
 import hmac
+import ipaddress
+import json
 import logging
 import re
 import time
@@ -14,7 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlparse
 from uuid import uuid4
 
 from fastapi import (
@@ -144,11 +146,15 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             await pubsub_bus.close()
 
 
+_INITIAL_PROD = get_settings().is_production
 app = FastAPI(
     title="TeamFlow AI",
     description="회의에서 나온 결정을 실제 업무와 코드 활동까지 연결한다",
     version="0.1.0",
     lifespan=lifespan,
+    docs_url=None if _INITIAL_PROD else "/docs",
+    redoc_url=None if _INITIAL_PROD else "/redoc",
+    openapi_url=None if _INITIAL_PROD else "/openapi.json",
 )
 
 
@@ -235,6 +241,197 @@ class _NoCompressionForAudio:
 
 app.add_middleware(_NoCompressionForAudio)
 
+# ══════════════════════════════════════════════════════════════
+# 전역 HTTP 보안 헤더 미들웨어
+# ══════════════════════════════════════════════════════════════
+#
+# SPA(`/app/`)가 동일 오리진 iframe(`/call.html?embedded=1`, `/index.html?embedded=1`)을
+# 임베드하고 WebRTC·MediaDevices·Blob·Google OAuth 를 사용하는 구조를 유지하면서
+# 클릭재킹·MIME 스니핑·인라인 스크립트 XSS·권한 오남용을 차단한다.
+_DEFAULT_CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "media-src 'self' blob:; "
+    "font-src 'self'; "
+    "connect-src 'self' ws: wss:; "
+    "frame-src 'self'; "
+    "frame-ancestors 'self'; "
+    "worker-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+_PERMISSIONS_POLICY = "camera=(self), microphone=(self), display-capture=(self), geolocation=()"
+
+
+class _SecurityHeadersMiddleware:
+    """모든 HTTP 응답에 기본 보안 헤더를 보강한다 (이미 더 엄격한 헤더가 있으면 유지)."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        req_headers = {
+            k.decode("latin-1").lower(): v.decode("latin-1")
+            for k, v in scope.get("headers", [])
+        }
+        forwarded_proto = req_headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        is_https = (
+            scope.get("scheme") == "https"
+            or forwarded_proto == "https"
+            or get_settings().is_production
+        )
+
+        async def _send_with_security_headers(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                present = {k.lower() for k, _ in headers}
+                defaults: list[tuple[bytes, bytes]] = [
+                    (b"x-content-type-options", b"nosniff"),
+                    (b"x-frame-options", b"SAMEORIGIN"),
+                    (b"referrer-policy", b"strict-origin-when-cross-origin"),
+                    (b"permissions-policy", _PERMISSIONS_POLICY.encode("ascii")),
+                    (b"content-security-policy", _DEFAULT_CSP.encode("ascii")),
+                ]
+                if is_https:
+                    defaults.append(
+                        (b"strict-transport-security", b"max-age=63072000; includeSubDomains")
+                    )
+                for key, value in defaults:
+                    if key not in present:
+                        headers.append((key, value))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, _send_with_security_headers)
+
+
+app.add_middleware(_SecurityHeadersMiddleware)
+
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _sanitize_log_text(raw: str, *, allow_newlines: bool = False) -> str:
+    cleaned = _ANSI_ESCAPE_RE.sub("", raw)
+    if allow_newlines:
+        cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
+        return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", " ", cleaned)
+    return _CONTROL_CHAR_RE.sub(" ", cleaned)
+
+
+def _client_ip(request: Request) -> str:
+    """Vercel/Cloudflare 신뢰 프록시 헤더 우선, 없으면 소켓 피어 IP 반환."""
+    for header_name in ("x-vercel-forwarded-for", "cf-connecting-ip"):
+        raw = (request.headers.get(header_name) or "").split(",")[0].strip()
+        if raw:
+            return raw
+    return request.client.host if request.client else "unknown"
+
+
+def _valid_ip_or_none(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    try:
+        return str(ipaddress.ip_address(raw.strip()))
+    except ValueError:
+        return None
+
+
+async def _read_bounded_body(
+    request: Request,
+    max_bytes: int,
+    *,
+    too_large_detail: str,
+    status_code: int = status.HTTP_413_CONTENT_TOO_LARGE,
+) -> bytes:
+    """상한을 초과하는 요청 본문을 메모리에 쌓기 전에 즉시 차단한다."""
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > max_bytes:
+        raise HTTPException(status_code, too_large_detail)
+    chunks: list[bytes] = []
+    total = 0
+    async for part in request.stream():
+        total += len(part)
+        if total > max_bytes:
+            raise HTTPException(status_code, too_large_detail)
+        chunks.append(part)
+    return b"".join(chunks)
+
+
+def _verify_ws_origin(websocket: WebSocket, settings: Settings) -> bool:
+    """Cross-Site WebSocket Hijacking(CSWSH) 방어용 Origin 헤더 검증."""
+    origin = websocket.headers.get("origin")
+    if not origin:
+        # 브라우저는 RFC 6455 에 따라 항상 Origin 을 보낸다. 비브라우저/테스트 호환 유지.
+        return True
+    parsed = urlparse(origin.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False
+    allowed_hosts: set[str] = set()
+    req_host = (websocket.headers.get("host") or websocket.url.netloc or "").strip().lower()
+    if req_host:
+        allowed_hosts.add(req_host)
+    pub_host = urlparse(settings.app_public_url).netloc.strip().lower()
+    if pub_host:
+        allowed_hosts.add(pub_host)
+    return parsed.netloc.lower() in allowed_hosts
+
+
+_ACTION_RATE_WINDOWS: dict[str, list[float]] = {}
+
+
+def _enforce_rate_limit(
+    *,
+    bucket: str,
+    key: str,
+    limit: int,
+    window_sec: float,
+    settings: Settings,
+    detail: str,
+) -> None:
+    """Redis(분산) 우선, 미연결 시 인메모리 슬라이딩 윈도우 레이트 리밋."""
+    # 단위/통합 테스트(`testclient` / `environment == "test"`)의 다수 계정 생성은 예외 처리한다.
+    if settings.environment == "test" and key in ("testclient", "unknown"):
+        return
+    redis_key = f"rate:{bucket}:{key}"
+    try:
+        redis = progress_service.progress_client(settings.redis_url)
+        if redis is not None:
+            count = int(redis.incr(redis_key))
+            if count == 1:
+                redis.expire(redis_key, int(window_sec))
+            if count > limit:
+                raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail)
+            return
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+
+    now_mono = time.monotonic()
+    mem_key = f"{bucket}:{key}"
+    if len(_ACTION_RATE_WINDOWS) > 4000:
+        expired = [
+            k
+            for k, ts in _ACTION_RATE_WINDOWS.items()
+            if not ts or (now_mono - ts[-1] >= window_sec)
+        ]
+        for k in expired:
+            _ACTION_RATE_WINDOWS.pop(k, None)
+    recent = [t for t in _ACTION_RATE_WINDOWS.get(mem_key, []) if now_mono - t < window_sec]
+    if len(recent) >= limit:
+        _ACTION_RATE_WINDOWS[mem_key] = recent
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail)
+    recent.append(now_mono)
+    _ACTION_RATE_WINDOWS[mem_key] = recent
+
 DbSession = Annotated[Session, Depends(get_db)]
 AppSettings = Annotated[Settings, Depends(get_settings)]
 
@@ -287,27 +484,28 @@ def _run_alembic_upgrade_head(settings: Settings) -> str:
         or os.environ.get("POSTGRES_URL_NON_POOLING")
         or settings.resolved_database_url()
     )
-    prev_db_url = os.environ.get("DATABASE_URL")
-    os.environ["DATABASE_URL"] = target_url
-    try:
-        alembic_command.upgrade(cfg, "head")
-    finally:
-        if prev_db_url is None:
-            os.environ.pop("DATABASE_URL", None)
-        else:
-            os.environ["DATABASE_URL"] = prev_db_url
+    # 프로세스 전역 os.environ 을 변조하지 않고 Alembic config attributes 로 전달한다.
+    cfg.attributes["database_url"] = target_url
+    cfg.attributes["skip_logging_config"] = True
+    alembic_command.upgrade(cfg, "head")
     return "alembic upgrade head 완료"
 
 
 @app.get("/api/internal/cron/maintenance")
 @app.post("/api/internal/cron/maintenance")
 async def run_cron_maintenance(
+    request: Request,
     settings: AppSettings,
     authorization: Annotated[str | None, Header()] = None,
     migrate: bool = False,
 ) -> dict[str, Any]:
     """Vercel Cron / 외부 스케줄러용 보존기간 삭제·만료 알림 유지보수 실행 갈래."""
     _verify_cron_bearer(authorization, settings)
+    if migrate and request.method.upper() != "POST":
+        raise HTTPException(
+            status.HTTP_405_METHOD_NOT_ALLOWED,
+            "스키마 마이그레이션(?migrate=true)은 POST 요청으로만 실행할 수 있습니다",
+        )
     from teamflow.jobs import local_maintenance
 
     migrated: str | None = None
@@ -368,12 +566,21 @@ def report_client_error(payload: ClientErrorIn) -> Response:
         _client_error_window.append(now)
         # ⚠️ WARNING 이다. INFO 면 요청 로그에 묻히고, ERROR 면 서버가
         #    고장 난 것처럼 보인다 — 고장 난 것은 화면이다.
+        # CWE-117 로그 인젝션 방어: 단일행 필드의 CR/LF/제어문자 및 ANSI 이스케이프 제거.
+        safe_kind = _sanitize_log_text(payload.kind)
+        safe_route = _sanitize_log_text(payload.route)
+        safe_message = _sanitize_log_text(payload.message)
+        safe_stack = (
+            _sanitize_log_text(payload.stack, allow_newlines=True)
+            if payload.stack
+            else ""
+        )
         logger.warning(
             "client %s at %s: %s%s",
-            payload.kind,
-            payload.route,
-            payload.message,
-            f"\n{payload.stack}" if payload.stack else "",
+            safe_kind,
+            safe_route,
+            safe_message,
+            f"\n{safe_stack}" if safe_stack else "",
         )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -526,6 +733,14 @@ def signup(
     settings: AppSettings,
 ) -> MeOut:
     """가입하고 곧바로 로그인 상태가 됩니다."""
+    _enforce_rate_limit(
+        bucket="signup",
+        key=_client_ip(request),
+        limit=15,
+        window_sec=60.0,
+        settings=settings,
+        detail="가입 시도가 너무 많습니다 — 잠시 뒤 다시 시도해 주세요",
+    )
     try:
         user = auth_service.register(
             session, name=payload.name, email=payload.email, password=payload.password
@@ -535,6 +750,10 @@ def signup(
     except passwords.WeakPassword as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
+    # 기존 브라우저에 다른 세션 쿠키가 있었다면 즉시 폐기한다.
+    prior_cookie = request.cookies.get(auth_service.COOKIE_NAME)
+    if prior_cookie:
+        auth_service.revoke(session, prior_cookie)
     token, _ = auth_service.issue_session(
         session, user_id=user.id, user_agent=request.headers.get("user-agent")
     )
@@ -640,7 +859,7 @@ def login(
     session: DbSession,
     settings: AppSettings,
 ) -> MeOut:
-    client_host = request.client.host if request.client else "unknown"
+    client_host = _client_ip(request)
     normalized_email = payload.email.strip().lower()
     _check_login_rate_limit(client_host, normalized_email, settings)
 
@@ -655,6 +874,9 @@ def login(
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc)) from exc
 
     _clear_login_failure(normalized_email, settings)
+    prior_cookie = request.cookies.get(auth_service.COOKIE_NAME)
+    if prior_cookie:
+        auth_service.revoke(session, prior_cookie)
     token, _ = auth_service.issue_session(
         session, user_id=user.id, user_agent=request.headers.get("user-agent")
     )
@@ -663,14 +885,26 @@ def login(
 
 
 @app.post("/api/auth/logout")
-def logout(request: Request, response: Response, session: DbSession) -> dict[str, str]:
+def logout(
+    request: Request, response: Response, session: DbSession, settings: AppSettings
+) -> dict[str, str]:
     """세션을 **서버에서** 끊습니다.
 
     쿠키만 지우면 토큰은 살아 있습니다. 그 토큰이 어딘가에 복사돼 있으면
     로그아웃한 줄 알고 있는 동안 남이 그 계정으로 들어옵니다.
     """
     auth_service.revoke(session, request.cookies.get(auth_service.COOKIE_NAME))
-    response.delete_cookie(auth_service.COOKIE_NAME, path="/")
+    response.delete_cookie(
+        auth_service.COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=should_mark_cookie_secure(
+            is_production=settings.is_production,
+            scheme=request.url.scheme,
+            forwarded_proto=request.headers.get("x-forwarded-proto"),
+        ),
+    )
     return {"status": "logged_out"}
 
 # Retired prototype endpoints remain explicit failures for older clients.
@@ -718,8 +952,8 @@ def google_oauth_login(request: Request, settings: AppSettings) -> Response:
 
     from fastapi.responses import RedirectResponse
 
-    if not settings.google_client_id:
-        return RedirectResponse("/app/login?oauth_error=no_client_id", status_code=303)
+    if not settings.google_client_id or not settings.google_client_secret:
+        return RedirectResponse("/app/login?oauth_error=no_credentials", status_code=303)
     state = secrets.token_urlsafe(32)
     params = {
         "client_id": settings.google_client_id,
@@ -808,6 +1042,16 @@ def google_oauth_callback(
                             or "Google 사용자"), email=email, password_hash=None)
         session.add(user)
         session.flush()
+    elif user.password_hash is not None:
+        # 사전 계정 탈취(Pre-Account Takeover) 방어:
+        # 이메일 미인증 비밀번호 가입으로 선점된 계정에 실제 이메일 소유자가 Google OAuth 로
+        # 로그인하면, 선점된 비밀번호와 기존 세션을 모두 폐기해 공격자의 재진입을 차단한다.
+        user.password_hash = None
+        auth_service.revoke_all_for_user(session, user.id)
+        session.flush()
+    prior_cookie = request.cookies.get(auth_service.COOKIE_NAME)
+    if prior_cookie:
+        auth_service.revoke(session, prior_cookie)
     token, _ = auth_service.issue_session(
         session, user_id=user.id, user_agent=request.headers.get("user-agent")
     )
@@ -861,7 +1105,11 @@ class ProfileIn(BaseModel):
 
 @app.patch("/api/auth/me/profile", response_model=MeOut)
 def set_my_profile(
-    payload: ProfileIn, request: Request, session: DbSession, user: CurrentUser
+    payload: ProfileIn,
+    request: Request,
+    session: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
 ) -> MeOut:
     """내 프로필 이미지·자기소개·이름·비밀번호를 적는다 (`USER-004`).
 
@@ -892,6 +1140,14 @@ def set_my_profile(
                 raise ValueError("이름은 1~80자로 적어 주세요")
             user.name = cleaned_name
         if payload.new_password is not None:
+            _enforce_rate_limit(
+                bucket="profile_pw",
+                key=f"{user.id}:{_client_ip(request)}",
+                limit=10,
+                window_sec=60.0,
+                settings=settings,
+                detail="비밀번호 변경 시도가 너무 많습니다 — 잠시 뒤 다시 시도해 주세요",
+            )
             if not passwords.verify_password(payload.current_password or "", user.password_hash):
                 raise ValueError("지금 비밀번호가 올바르지 않습니다")
             user.password_hash = passwords.hash_password(payload.new_password)
@@ -1472,13 +1728,27 @@ class JoinOut(BaseModel):
 
 
 @app.post("/api/projects/join", response_model=JoinOut)
-def join_project(payload: JoinIn, session: DbSession, user: CurrentUser) -> JoinOut:
+def join_project(
+    payload: JoinIn,
+    request: Request,
+    session: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+) -> JoinOut:
     """초대 코드로 팀에 들어간다.
 
     형식이 틀린 코드와 없는 코드를 **다르게** 답합니다. 사람이 고쳐야 할
     것이 다르기 때문입니다 — 앞은 오타이고 뒤는 상대에게 다시 물어야
     합니다. 둘 다 "코드가 없습니다" 로 답하면 사람은 상대를 의심합니다.
     """
+    _enforce_rate_limit(
+        bucket="join_project",
+        key=f"{user.id}:{_client_ip(request)}",
+        limit=20,
+        window_sec=60.0,
+        settings=settings,
+        detail="초대 코드 시도가 너무 많습니다 — 잠시 뒤 다시 시도해 주세요",
+    )
     code = invites.normalize_code(payload.invite_code)
     if not invites.looks_like_code(code):
         raise HTTPException(
@@ -1558,6 +1828,14 @@ def send_email_invite(
     if project is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "프로젝트를 찾을 수 없습니다")
     _require_can(session, project_id, user, permissions.Action.SEND_INVITE_EMAIL)
+    _enforce_rate_limit(
+        bucket="invite_email",
+        key=f"{project_id}:{user.id}",
+        limit=10,
+        window_sec=60.0,
+        settings=settings,
+        detail="이메일 초대 발송 요청이 너무 많습니다 — 잠시 뒤 다시 시도해 주세요",
+    )
 
     try:
         recipient = mail_smtp.validate_email(payload.email)
@@ -1782,7 +2060,7 @@ def start_github_backfill(
     project = session.get(m.Project, project_id)
     if project is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "프로젝트를 찾을 수 없습니다")
-    _require_project_member(session, project_id, user)
+    _require_can(session, project_id, user, permissions.Action.EDIT_PROJECT)
 
     # 자격 증명이 없으면 워커가 아무것도 못 합니다. 202 로 받아 두고
     # 조용히 아무 일도 안 일어나면, 사람은 화면만 보고 기다립니다.
@@ -1836,31 +2114,35 @@ async def call_signaling(websocket: WebSocket, meeting_id: int) -> None:
     나중에 끊으면 그 사이에 명단이 이미 샙니다 — 이 소켓이 붙자마자
     받는 첫 메시지가 "지금 누가 회의에 있는가" 입니다.
     """
-    with db_session.session_scope() as session:
-        user = auth_service.resolve_session(
-            session, websocket.cookies.get(auth_service.COOKIE_NAME)
-        )
-        if user is None:
-            # 1008 = policy violation. WS 에는 401 이 없습니다.
-            await websocket.close(code=1008, reason="로그인이 필요합니다")
-            return
+    if not _verify_ws_origin(websocket, get_settings()):
+        await websocket.close(code=1008, reason="허용되지 않은 Origin 입니다")
+        return
 
-        meeting = session.get(m.Meeting, meeting_id)
-        if meeting is None:
-            await websocket.close(code=1008, reason="회의를 찾을 수 없습니다")
-            return
+    cookie_token = websocket.cookies.get(auth_service.COOKIE_NAME)
 
-        member = session.scalar(
-            select(m.Member.id).where(
-                m.Member.project_id == meeting.project_id,
-                m.Member.user_id == user.id,
+    def _auth_ws() -> tuple[int, str] | str:
+        with db_session.session_scope() as session:
+            user = auth_service.resolve_session(session, cookie_token)
+            if user is None:
+                return "로그인이 필요합니다"
+            meeting = session.get(m.Meeting, meeting_id)
+            if meeting is None:
+                return "회의를 찾을 수 없습니다"
+            member = session.scalar(
+                select(m.Member.id).where(
+                    m.Member.project_id == meeting.project_id,
+                    m.Member.user_id == user.id,
+                )
             )
-        )
-        if member is None:
-            await websocket.close(code=1008, reason="이 프로젝트의 구성원이 아닙니다")
-            return
+            if member is None:
+                return "이 프로젝트의 구성원이 아닙니다"
+            return (user.id, user.name)
 
-        user_id, user_name = user.id, user.name
+    auth_result = await run_in_threadpool(_auth_ws)
+    if isinstance(auth_result, str):
+        await websocket.close(code=1008, reason=auth_result)
+        return
+    user_id, user_name = auth_result
 
     # 헤드폰은 **자기 신고**입니다(docs/15 §2.3). 브라우저가 확인할 방법이
     # 없어서 막지는 못하고, 대신 방에 있는 전원이 지금 보게 합니다.
@@ -1889,7 +2171,17 @@ async def call_signaling(websocket: WebSocket, meeting_id: int) -> None:
     await call_rooms.rooms.announce(meeting_id)
     try:
         while True:
-            message = await websocket.receive_json()
+            try:
+                message = await websocket.receive_json()
+            except (json.JSONDecodeError, ValueError):
+                await websocket.send_json(
+                    {
+                        "kind": "refused",
+                        "code": "bad_json",
+                        "reason": "JSON 형식이 올바르지 않습니다",
+                    }
+                )
+                continue
             if not isinstance(message, dict):
                 continue
             current = call_rooms.rooms.state(meeting_id).by_connection(
@@ -2016,6 +2308,7 @@ class ConsentOut(BaseModel):
     roster: list[dict[str, Any]]
     all_confirmed: bool
     message: str
+    capture_mode: str = "multitrack"
 
 
 @app.post("/api/meetings/{meeting_id}/consent", response_model=ConsentOut)
@@ -2039,7 +2332,7 @@ def submit_consent(
             user_id=user.id,
             consent_type=payload.consent_type,
             consented=payload.consented,
-            ip_address=request.client.host if request.client else None,
+            ip_address=_valid_ip_or_none(_client_ip(request)),
         )
     except recording_service.ConsentError as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
@@ -2054,6 +2347,7 @@ def submit_consent(
         roster=recording_service.consent_roster(session, meeting_id),
         all_confirmed=status_.all_confirmed,
         message=recording_service.describe_consent(status_, meeting.status),
+        capture_mode=meeting.capture_mode,
     )
 
 
@@ -2070,6 +2364,7 @@ def read_consent(meeting_id: int, session: DbSession, user: CurrentUser) -> Cons
         roster=recording_service.consent_roster(session, meeting_id),
         all_confirmed=status_.all_confirmed,
         message=recording_service.describe_consent(status_, meeting.status),
+        capture_mode=meeting.capture_mode,
     )
 
 
@@ -2192,7 +2487,14 @@ async def put_chunk(
             "X-Client-At-Ms 헤더가 필요합니다 (동기화된 청크 도착 시각)",
         )
 
-    data = await request.body()
+    from teamflow.audio.chunk_store import MAX_CHUNK_BYTES
+
+    data = await _read_bounded_body(
+        request,
+        MAX_CHUNK_BYTES,
+        too_large_detail=f"청크가 너무 큽니다 (최대 {MAX_CHUNK_BYTES // (1024 * 1024)}MB)",
+        status_code=status.HTTP_400_BAD_REQUEST,
+    )
 
     # ⛔ **여기부터는 이벤트 루프에서 돌리면 안 됩니다** (결함 279).
     #
@@ -2208,6 +2510,7 @@ async def put_chunk(
     #    사람 둘이 같이 녹음하는 것이 이 제품의 기본 상황입니다. 청크가
     #    못 올라가면 그 구간의 소리는 영영 못 잽니다.
     def _store() -> m.TrackChunk:
+        _load_meeting_for(session, meeting_id, user)
         _own_track(session, meeting_id, track_id, user)
         return recording_service.store_chunk(
             session,
@@ -2490,7 +2793,7 @@ def finish_meeting(
     계산한 적이 없는데 정상 종료로 보이고, 그 사람의 발언량을 측정한 것처럼
     취급된다 (docs/05 §4.1.1).
     """
-    _load_meeting_for(session, meeting_id, user)
+    meeting = _load_meeting_for(session, meeting_id, user)
     aborted = recording_service.force_finish_tracks(
         session,
         meeting_id,
@@ -2499,6 +2802,18 @@ def finish_meeting(
         # 등록해야 삭제 잡이 닿는다.
         store=_chunk_store(settings),
     )
+    if aborted:
+        session.add(
+            m.AuditLog(
+                project_id=meeting.project_id,
+                actor_id=user.id,
+                action="meeting_force_finished",
+                target=f"meetings/{meeting_id}",
+                before={"aborted_track_ids": aborted},
+                after={"status": "aborted"},
+                at=datetime.now(UTC),
+            )
+        )
     # force=True — 참가하지 않은 사람을 더 기다리지 않는다. 그게 이 엔드포인트의 존재 이유다.
     finalize = recording_service.try_finalize_meeting(session, meeting_id, force=True)
     if finalize.should_enqueue:
@@ -3040,7 +3355,18 @@ def reprocess_meeting(
     """
     meeting = _load_meeting_for(session, meeting_id, user)
 
-    if meeting.status not in ("failed", "queued"):
+    stale_processing = False
+    if meeting.status == m.MeetingStatus.PROCESSING.value:
+        latest_track_end = session.scalar(
+            select(func.max(m.MeetingTrack.ended_at)).where(
+                m.MeetingTrack.meeting_id == meeting.id
+            )
+        )
+        ref_time = latest_track_end or meeting.started_at or meeting.created_at
+        if ref_time is not None and (datetime.now(UTC) - as_utc(ref_time)) >= timedelta(minutes=10):
+            stale_processing = True
+
+    if meeting.status not in ("failed", "queued") and not stale_processing:
         # ⚠️ 문구에 `meeting.status` 를 넣지 않습니다. 그건 내부 enum 이고,
         # 그대로 띄우면 결함 78·86 이 반복됩니다. 한국어 어휘표는 화면이
         # 들고 있으므로(`lib/home/next.ts`), 서버는 **조건**만 말합니다.
@@ -3992,6 +4318,15 @@ def patch_utterance_speaker(
     else:
         targets = [utterance]
 
+    # 멀티트랙(개별 기기)으로 화자가 이미 확정된 발화를 덮어쓰는 것은 기여도 수치를
+    # 직접 변경할 수 있으므로 관리자 이상 권한만 허용한다.
+    if any(t.speaker_source == "track" for t in targets):
+        _require_can(session, meeting.project_id, user, permissions.Action.EDIT_PROJECT)
+
+    before_map = [
+        {"id": t.id, "speaker_id": t.speaker_id, "speaker_source": t.speaker_source}
+        for t in targets
+    ]
     for target in targets:
         if payload.speaker_id is not None:
             target.speaker_id = payload.speaker_id
@@ -4002,6 +4337,21 @@ def patch_utterance_speaker(
             target.speaker_source = "diarization" if target.speaker_label else "manual"
             target.speaker_confidence = None
 
+    session.add(
+        m.AuditLog(
+            project_id=meeting.project_id,
+            actor_id=user.id,
+            action="ai_output_corrected",
+            target=f"meetings/{meeting_id}/utterances/{utterance_id}",
+            before={"utterances": before_map},
+            after={
+                "speaker_id": payload.speaker_id,
+                "apply_to_label": bool(payload.apply_to_label),
+                "count": len(targets),
+            },
+            at=datetime.now(UTC),
+        )
+    )
     session.flush()
     for target in targets:
         meeting_contribution_service.sync_utterance_speaker_event(
@@ -4116,7 +4466,17 @@ def track_audio(
             status.HTTP_404_NOT_FOUND, "이 트랙은 소리가 보관돼 있지 않습니다"
         )
 
-    total = store.total_bytes(meeting_id, track_id)
+    # 암호화(`TFGCM1:`) 저장 시 디스크/Blob 크기가 청크당 +35B 크므로 평문 총 바이트를 산출한다.
+    if store._active_blob() is not None:
+        db_plain = session.scalar(
+            select(func.coalesce(func.sum(m.TrackChunk.bytes), 0)).where(
+                m.TrackChunk.track_id == track_id,
+                m.TrackChunk.seq.in_(seqs),
+            )
+        )
+        total = int(db_plain or 0) or store.total_plaintext_bytes(meeting_id, track_id)
+    else:
+        total = store.total_plaintext_bytes(meeting_id, track_id)
     range_header = request.headers.get("range")
     if range_header and total > 0:
         match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
@@ -4463,7 +4823,11 @@ async def github_webhook(
     서명 검증이 첫 번째 관문이다. 이게 없으면 누구나
     "내가 PR 50개를 병합했다"고 POST 할 수 있다.
     """
-    body = await request.body()
+    body = await _read_bounded_body(
+        request,
+        5 * 1024 * 1024,
+        too_large_detail="웹훅 본문이 너무 큽니다 (최대 5MB)",
+    )
 
     try:
         gh.verify_signature(body, x_hub_signature_256, settings.require_webhook_secret())
@@ -4478,7 +4842,10 @@ async def github_webhook(
     if not x_github_event or not x_github_delivery:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "필수 헤더가 없습니다")
 
-    payload = await request.json()
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "올바른 JSON 본문이 아닙니다") from exc
 
     # ── 연결 기록 ──────────────────────────────────────────────
     #
@@ -4731,8 +5098,8 @@ class TaskCreateIn(BaseModel):
     priority: int = Field(default=int(vocab.TASK_PRIORITY_DEFAULT))
     start_date: date | None = None
     deadline: date | None = None
-    assignee_ids: list[int] = Field(default_factory=list)
-    blocked_by: list[int] = Field(default_factory=list)
+    assignee_ids: list[int] = Field(default_factory=list, max_length=50)
+    blocked_by: list[int] = Field(default_factory=list, max_length=50)
 
 
 @app.post(
@@ -4769,7 +5136,7 @@ def create_task(
 
     if payload.assignee_ids:
         notification_service.record_assignment(
-            session, task, list(payload.assignee_ids), actor_id=user.id
+            session, task, list(dict.fromkeys(payload.assignee_ids)), actor_id=user.id
         )
 
     created = task_service.get_task_dict(session, project_id, task.id)
@@ -5212,10 +5579,14 @@ def confirm_contributions(
                 f"받은 값={final_value})",
             )
 
-        if abs(final_value - system_value) > 1e-9 and not (item.reason or "").strip():
+        unmeasured = score is None or not score.categories
+        if (unmeasured or abs(final_value - system_value) > 1e-9) and not (
+            item.reason or ""
+        ).strip():
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
-                f"시스템 값과 다르게 확정하려면 이유가 필요합니다 (user_id={item.user_id})",
+                "시스템 값과 다르게 확정하거나 미측정 팀원을 확정하려면 "
+                f"이유가 필요합니다 (user_id={item.user_id})",
             )
 
         row = existing.get(item.user_id)
@@ -5799,6 +6170,7 @@ def archive_channel(
 ) -> ChannelOut:
     """CHANNEL-004 — **행을 지우지 않습니다.** 메시지가 딸려 있습니다."""
     channel = _load_channel_for(session, channel_id, user)
+    _require_can(session, channel.project_id, user, permissions.Action.EDIT_PROJECT)
     channel_service.archive_channel(session, channel)
     session.commit()
     return _channel_out(channel)
@@ -5845,26 +6217,28 @@ async def send_message(
     channel_id: int, payload: MessageIn, session: DbSession, user: CurrentUser
 ) -> MessageOut:
     """CHAT-001·004·005 — 쓰고, **저장된 뒤에** 보고 있는 사람들에게 흘린다."""
-    _load_channel_for(session, channel_id, user)
-    try:
-        channel = channel_service.load_for_message(session, channel_id)
-        message = message_service.send_message(
-            session,
-            channel,
-            author_id=user.id,
-            body=payload.body,
-            reply_to_id=payload.reply_to_id,
-        )
-    except (channel_service.ChannelError, message_service.MessageError) as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    def _write() -> MessageOut:
+        _load_channel_for(session, channel_id, user)
+        try:
+            channel = channel_service.load_for_message(session, channel_id)
+            message = message_service.send_message(
+                session,
+                channel,
+                author_id=user.id,
+                body=payload.body,
+                reply_to_id=payload.reply_to_id,
+            )
+        except (channel_service.ChannelError, message_service.MessageError) as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
-    # NOTIFICATION-001 — 부른 사람들에게. ⚠️ 누구를 불렀는지는 서버가
-    # 본문에서 뽑아 이미 저장했습니다. 여기서 다시 뽑지 않습니다.
-    notification_service.record_mentions(
-        session, message, project_id=channel.project_id, author_id=user.id
-    )
-    out = _messages_out(session, [message], user.id)[0]
-    session.commit()
+        notification_service.record_mentions(
+            session, message, project_id=channel.project_id, author_id=user.id
+        )
+        result = _messages_out(session, [message], user.id)[0]
+        session.commit()
+        return result
+
+    out = await run_in_threadpool(_write)
     # ⚠️ 커밋 **뒤에** 흘립니다. 앞에서 흘리면 롤백된 메시지가 남의 화면에
     #    남고, 그 사람이 새로고침하기 전까지는 있는 말로 보입니다.
     await chat_hub.hub.publish(
@@ -5889,37 +6263,56 @@ async def upload_attachment(
     x_reply_to_id: Annotated[int | None, Header(alias="X-Reply-To-Id")] = None,
 ) -> MessageOut:
     """CHAT-006·007 — 이미지·파일을 매직 바이트 검증 후 원자적으로 저장한다."""
-    _load_channel_for(session, channel_id, user)
-    raw_bytes = await request.body()
+    raw_bytes = await _read_bounded_body(
+        request,
+        chat_attachments.MAX_FILE_BYTES,
+        too_large_detail=(
+            f"파일은 {chat_attachments.MAX_FILE_BYTES // (1024 * 1024)}MB까지 올릴 수 있습니다"
+        ),
+    )
     filename = unquote(x_file_name or "attachment")
     caption = unquote(x_message_body or "")
-    try:
-        channel = channel_service.load_for_message(session, channel_id)
-        detected = chat_attachments.sniff_attachment(raw_bytes, filename)
-        store = chat_attachments.AttachmentStore(settings.resolved_chat_attachment_root())
-        message, _attachment = message_service.send_attachment_message(
-            session,
-            channel,
-            author_id=user.id,
-            detected=detected,
-            raw_bytes=raw_bytes,
-            store=store,
-            retention_days=settings.chat_attachment_retention_days,
-            body=caption,
-            reply_to_id=x_reply_to_id,
-        )
-    except (
-        channel_service.ChannelError,
-        message_service.MessageError,
-        chat_attachments.AttachmentError,
-    ) as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
-    notification_service.record_mentions(
-        session, message, project_id=channel.project_id, author_id=user.id
-    )
-    out = _messages_out(session, [message], user.id)[0]
-    session.commit()
+    def _write_attachment() -> MessageOut:
+        _load_channel_for(session, channel_id, user)
+        store = chat_attachments.AttachmentStore(settings.resolved_chat_attachment_root())
+        written_key: str | None = None
+        try:
+            channel = channel_service.load_for_message(session, channel_id)
+            detected = chat_attachments.sniff_attachment(raw_bytes, filename)
+            message, attachment = message_service.send_attachment_message(
+                session,
+                channel,
+                author_id=user.id,
+                detected=detected,
+                raw_bytes=raw_bytes,
+                store=store,
+                retention_days=settings.chat_attachment_retention_days,
+                body=caption,
+                reply_to_id=x_reply_to_id,
+            )
+            written_key = attachment.storage_key
+        except (
+            channel_service.ChannelError,
+            message_service.MessageError,
+            chat_attachments.AttachmentError,
+        ) as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+        try:
+            notification_service.record_mentions(
+                session, message, project_id=channel.project_id, author_id=user.id
+            )
+            result = _messages_out(session, [message], user.id)[0]
+            session.commit()
+            return result
+        except Exception:
+            session.rollback()
+            if written_key:
+                store.remove(written_key)
+            raise
+
+    out = await run_in_threadpool(_write_attachment)
     await chat_hub.hub.publish(
         channel_id, {"kind": "message", "message": _for_everyone(out)}
     )
@@ -5957,8 +6350,12 @@ def download_attachment(
     except (FileNotFoundError, chat_attachments.AttachmentError):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "첨부 파일을 찾을 수 없습니다") from None
 
-    disposition = (
-        "inline" if att.mime_type in chat_attachments.INLINE_IMAGE_MIMES else "attachment"
+    is_inline = att.mime_type in chat_attachments.INLINE_IMAGE_MIMES
+    disposition = "inline" if is_inline else "attachment"
+    att_csp = (
+        "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'"
+        if is_inline
+        else "default-src 'none'; sandbox"
     )
     encoded_name = quote(att.filename)
     return Response(
@@ -5966,6 +6363,7 @@ def download_attachment(
         media_type=att.mime_type,
         headers={
             "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": att_csp,
             "Cache-Control": "private, no-store",
             "Content-Disposition": f"{disposition}; filename*=UTF-8''{encoded_name}",
         },
@@ -5977,55 +6375,59 @@ async def edit_message(
     message_id: int, payload: MessageEditIn, session: DbSession, user: CurrentUser
 ) -> MessageOut:
     """CHAT-002 — 쓴 사람만. `edited_at` 이 반드시 남습니다."""
-    try:
-        message = message_service.load_message(session, message_id)
-    except message_service.MessageError as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-    channel = _load_channel_for(session, message.channel_id, user)
-    if channel.archived_at is not None:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST, "보관된 채널의 메시지는 고칠 수 없습니다"
-        )
-    before_mentions = set(
-        session.scalars(
-            select(m.MessageMention.user_id).where(
-                m.MessageMention.message_id == message.id
+    def _edit() -> tuple[int, MessageOut]:
+        try:
+            message = message_service.load_message(session, message_id)
+        except message_service.MessageError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+        channel = _load_channel_for(session, message.channel_id, user)
+        if channel.archived_at is not None:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, "보관된 채널의 메시지는 고칠 수 없습니다"
             )
-        ).all()
-    )
-    try:
-        message_service.edit_message(
-            session, message, editor_id=user.id, body=payload.body
+        before_mentions = set(
+            session.scalars(
+                select(m.MessageMention.user_id).where(
+                    m.MessageMention.message_id == message.id
+                )
+            ).all()
         )
-    except message_service.MessageError as exc:
-        code = (
-            status.HTTP_403_FORBIDDEN
-            if "자기가 쓴" in str(exc)
-            else status.HTTP_400_BAD_REQUEST
-        )
-        raise HTTPException(code, str(exc)) from exc
-
-    after_mentions = set(
-        session.scalars(
-            select(m.MessageMention.user_id).where(
-                m.MessageMention.message_id == message.id
+        try:
+            message_service.edit_message(
+                session, message, editor_id=user.id, body=payload.body
             )
-        ).all()
-    )
-    added_mentions = sorted(after_mentions - before_mentions)
-    if added_mentions:
-        notification_service.record_mentions(
-            session,
-            project_id=channel.project_id,
-            message_id=message.id,
-            mentioned_ids=added_mentions,
-            author_id=user.id,
-        )
+        except message_service.MessageError as exc:
+            code = (
+                status.HTTP_403_FORBIDDEN
+                if "자기가 쓴" in str(exc)
+                else status.HTTP_400_BAD_REQUEST
+            )
+            raise HTTPException(code, str(exc)) from exc
 
-    out = _messages_out(session, [message], user.id)[0]
-    session.commit()
+        after_mentions = set(
+            session.scalars(
+                select(m.MessageMention.user_id).where(
+                    m.MessageMention.message_id == message.id
+                )
+            ).all()
+        )
+        added_mentions = sorted(after_mentions - before_mentions)
+        if added_mentions:
+            notification_service.record_mentions(
+                session,
+                project_id=channel.project_id,
+                message_id=message.id,
+                mentioned_ids=added_mentions,
+                author_id=user.id,
+            )
+
+        result = _messages_out(session, [message], user.id)[0]
+        session.commit()
+        return message.channel_id, result
+
+    ch_id, out = await run_in_threadpool(_edit)
     await chat_hub.hub.publish(
-        message.channel_id, {"kind": "edit", "message": _for_everyone(out)}
+        ch_id, {"kind": "edit", "message": _for_everyone(out)}
     )
     return out
 
@@ -6035,37 +6437,41 @@ async def delete_message(
     message_id: int, session: DbSession, user: CurrentUser, settings: AppSettings
 ) -> MessageOut:
     """CHAT-003 — **행을 지우지 않습니다.** 답글이 가리킬 자리는 남습니다."""
-    try:
-        message = message_service.load_message(session, message_id)
-    except message_service.MessageError as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-    channel = _load_channel_for(session, message.channel_id, user)
-    if channel.archived_at is not None:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST, "보관된 채널의 메시지는 지울 수 없습니다"
-        )
-    keys_to_remove = [
-        att.storage_key
-        for att in session.scalars(
-            select(m.ChatAttachment).where(
-                m.ChatAttachment.message_id == message.id,
-                m.ChatAttachment.deleted_at.is_(None),
+    def _delete() -> tuple[int, MessageOut]:
+        try:
+            message = message_service.load_message(session, message_id)
+        except message_service.MessageError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+        channel = _load_channel_for(session, message.channel_id, user)
+        if channel.archived_at is not None:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, "보관된 채널의 메시지는 지울 수 없습니다"
             )
-        ).all()
-    ]
-    try:
-        message_service.delete_message(session, message, actor_id=user.id)
-    except message_service.MessageError as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
+        keys_to_remove = [
+            att.storage_key
+            for att in session.scalars(
+                select(m.ChatAttachment).where(
+                    m.ChatAttachment.message_id == message.id,
+                    m.ChatAttachment.deleted_at.is_(None),
+                )
+            ).all()
+        ]
+        try:
+            message_service.delete_message(session, message, actor_id=user.id)
+        except message_service.MessageError as exc:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
 
-    out = _messages_out(session, [message], user.id)[0]
-    session.commit()
-    if keys_to_remove:
-        store = chat_attachments.AttachmentStore(settings.resolved_chat_attachment_root())
-        for key in keys_to_remove:
-            store.remove(key)
+        result = _messages_out(session, [message], user.id)[0]
+        session.commit()
+        if keys_to_remove:
+            store = chat_attachments.AttachmentStore(settings.resolved_chat_attachment_root())
+            for key in keys_to_remove:
+                store.remove(key)
+        return message.channel_id, result
+
+    ch_id, out = await run_in_threadpool(_delete)
     await chat_hub.hub.publish(
-        message.channel_id, {"kind": "delete", "message": _for_everyone(out)}
+        ch_id, {"kind": "delete", "message": _for_everyone(out)}
     )
     return out
 
@@ -6075,29 +6481,33 @@ async def set_reaction(
     message_id: int, payload: ReactionIn, session: DbSession, user: CurrentUser
 ) -> MessageOut:
     """CHAT-008 — **한 사람당 하나.** `mark: null` 이면 뗍니다."""
-    try:
-        message = message_service.load_message(session, message_id)
-    except message_service.MessageError as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-    channel = _load_channel_for(session, message.channel_id, user)
-    if channel.archived_at is not None:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST, "보관된 채널에서는 반응할 수 없습니다"
-        )
-    try:
-        message_service.set_reaction(
-            session, message, user_id=user.id, mark=payload.mark
-        )
-    except message_service.MessageError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    def _react() -> tuple[int, MessageOut]:
+        try:
+            message = message_service.load_message(session, message_id)
+        except message_service.MessageError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+        channel = _load_channel_for(session, message.channel_id, user)
+        if channel.archived_at is not None:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, "보관된 채널에서는 반응할 수 없습니다"
+            )
+        try:
+            message_service.set_reaction(
+                session, message, user_id=user.id, mark=payload.mark
+            )
+        except message_service.MessageError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
-    out = _messages_out(session, [message], user.id)[0]
-    session.commit()
+        result = _messages_out(session, [message], user.id)[0]
+        session.commit()
+        return message.channel_id, result
+
+    ch_id, out = await run_in_threadpool(_react)
     # ⚠️ 남에게 보낼 때 `my_reaction` 은 **내 것**입니다 — `_for_everyone`
     #    이 뺍니다. 예전에는 이 갈래만 손으로 뺐고 고치기·지우기는 안
     #    뺐습니다(결함 415).
     await chat_hub.hub.publish(
-        message.channel_id, {"kind": "reaction", "message": _for_everyone(out)}
+        ch_id, {"kind": "reaction", "message": _for_everyone(out)}
     )
     return out
 
@@ -6153,30 +6563,34 @@ async def channel_stream(websocket: WebSocket, channel_id: int) -> None:
     ⚠️ **읽기 전용입니다.** 소켓으로 오는 것은 전부 버립니다 — 글을 여기로
     받으면 저장 안 된 메시지가 남의 화면에만 뜹니다.
     """
-    with db_session.session_scope() as session:
-        user = auth_service.resolve_session(
-            session, websocket.cookies.get(auth_service.COOKIE_NAME)
-        )
-        if user is None:
-            # 1008 = policy violation. WS 에는 401 이 없습니다.
-            await websocket.close(code=1008, reason="로그인이 필요합니다")
-            return
+    if not _verify_ws_origin(websocket, get_settings()):
+        await websocket.close(code=1008, reason="허용되지 않은 Origin 입니다")
+        return
 
-        channel = session.get(m.Channel, channel_id)
-        if channel is None or channel.archived_at is not None:
-            await websocket.close(code=1008, reason="채널을 찾을 수 없습니다")
-            return
+    cookie_token = websocket.cookies.get(auth_service.COOKIE_NAME)
 
-        member = session.scalar(
-            select(m.Member.id).where(
-                m.Member.project_id == channel.project_id,
-                m.Member.user_id == user.id,
+    def _auth_channel_ws() -> str | None:
+        with db_session.session_scope() as session:
+            user = auth_service.resolve_session(session, cookie_token)
+            if user is None:
+                return "로그인이 필요합니다"
+            channel = session.get(m.Channel, channel_id)
+            if channel is None or channel.archived_at is not None:
+                return "채널을 찾을 수 없습니다"
+            member = session.scalar(
+                select(m.Member.id).where(
+                    m.Member.project_id == channel.project_id,
+                    m.Member.user_id == user.id,
+                )
             )
-        )
-        if member is None:
-            # 없는 채널과 같은 말입니다 — 여기서 존재 여부를 흘리지 않습니다.
-            await websocket.close(code=1008, reason="채널을 찾을 수 없습니다")
-            return
+            if member is None:
+                return "채널을 찾을 수 없습니다"
+            return None
+
+    reject_reason = await run_in_threadpool(_auth_channel_ws)
+    if reject_reason is not None:
+        await websocket.close(code=1008, reason=reject_reason)
+        return
 
     await websocket.accept()
     connection_id = uuid4().hex
@@ -6706,7 +7120,7 @@ class _WebStaticFiles(StaticFiles):
 class VoiceMatchIn(BaseModel):
     sample_a: list[float] = Field(min_length=1, max_length=192)
     sample_b: list[float] = Field(min_length=1, max_length=192)
-    speaker_names: list[str] = Field(default_factory=lambda: ["화자 A", "화자 B"])
+    speaker_names: list[str] = Field(default_factory=lambda: ["화자 A", "화자 B"], max_length=2)
 
 
 class VoiceMatchOut(BaseModel):
@@ -6716,9 +7130,20 @@ class VoiceMatchOut(BaseModel):
 
 
 @app.post("/api/ai/demo/voice-match", response_model=VoiceMatchOut)
-def demo_voice_match(payload: VoiceMatchIn) -> VoiceMatchOut:
+def demo_voice_match(
+    payload: VoiceMatchIn, request: Request, settings: AppSettings
+) -> VoiceMatchOut:
     """데모의 주파수 벡터를 비교합니다. 사람의 신원은 판정하지 않습니다."""
     import math
+
+    _enforce_rate_limit(
+        bucket="ai_demo",
+        key=_client_ip(request),
+        limit=60,
+        window_sec=60.0,
+        settings=settings,
+        detail="체험 요청이 너무 많습니다 — 잠시 뒤 다시 시도해 주세요",
+    )
 
     a = payload.sample_a
     b = payload.sample_b
@@ -6737,8 +7162,16 @@ def demo_voice_match(payload: VoiceMatchIn) -> VoiceMatchOut:
         sim = max(-1.0, min(1.0, dot / (norm_a * norm_b)))
 
     score = sim
-    name_a = payload.speaker_names[0] if payload.speaker_names else "샘플 A"
-    name_b = payload.speaker_names[1] if len(payload.speaker_names) > 1 else "샘플 B"
+    name_a = (
+        (payload.speaker_names[0].strip()[:80] or "샘플 A")
+        if payload.speaker_names
+        else "샘플 A"
+    )
+    name_b = (
+        (payload.speaker_names[1].strip()[:80] or "샘플 B")
+        if len(payload.speaker_names) > 1
+        else "샘플 B"
+    )
     verdict = (f"{name_a}와 {name_b} 벡터의 코사인 유사도입니다. "
                "사람의 신원을 판정하지 않습니다.")
 

@@ -6,6 +6,7 @@ import {
   describeGiveUp,
   describeReupload,
   openChunkStore,
+  openIndexedDbChunkStore,
   toBytes,
   type ChunkBridge,
 } from './chunk-store.ts';
@@ -51,6 +52,8 @@ describe('보관소 다리 — 네 칸이 다 있어야 인정한다', () => {
   it('보관할 수 없으면 `null` 이 정상값이다', () => {
     // 브라우저에서 이 값이 `null` 이어야 큐가 예전 그대로 돕니다.
     assert.equal(openChunkStore(undefined, 'm1'), null);
+    // Node 환경처럼 indexedDB 가 없는 곳에서도 안전하게 `null` 을 돌려준다.
+    assert.equal(openIndexedDbChunkStore('m1'), null);
   });
 
   it('회의 id 를 다리에 그대로 넘긴다', async () => {
