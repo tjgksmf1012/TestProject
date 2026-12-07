@@ -31,6 +31,8 @@ build/
 # 커밋하세요.
 !/webapp/dist/
 !/webapp/dist/**
+!/showcase/frontend/dist/
+!/showcase/frontend/dist/**
 *.tsbuildinfo
 
 # ── 환경 변수 / 시크릿 ─────────────────────────────────────

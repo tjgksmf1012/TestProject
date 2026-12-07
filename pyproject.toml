@@ -88,6 +88,8 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # Alembic 자동생성 파일. 사람이 포맷을 맞출 대상이 아니다.
 "backend/migrations/versions/*" = ["E501"]
+# 시연 프리셋 문장 데이터는 원문 가독성을 위해 줄 길이 제한을 면제한다.
+"showcase/backend/presets.py" = ["E501"]
 # env.py 는 teamflow 를 import 하기 전에 sys.path 를 조작해야 한다.
 "backend/migrations/env.py" = ["E402"]
 # 픽스처를 다른 테스트 모듈에서 가져다 쓴다. pytest 는 **이름으로** 픽스처를
