@@ -43,6 +43,7 @@ import { ApiError, detailOf, statusOf } from '../api/client.ts';
 import { todayInTeamCalendar } from '@lib/time/calendar.ts';
 import { withJosa } from '@lib/text/josa.ts';
 import { Problem } from '../components/Problem.tsx';
+import { confirmAction } from '../components/ConfirmDialog.tsx';
 import { meetingLabel } from '@lib/ui/naming.ts';
 import { timelineRows } from '@lib/review/timeline.ts';
 
@@ -202,10 +203,17 @@ function Card({
       <div className="kcard__title">{task.title}</div>
       <div className="kcard__meta">
         <span className="kcard__assignee">
-          <span className="kcard__avatar" aria-hidden="true">
-            {assigneeText(task.assignee_ids, people).slice(0, 1)}
+          <span className={`kcard__avatar${task.assignee_ids.length === 0 ? ' kcard__avatar--empty' : ''}`} aria-hidden="true">
+            {task.assignee_ids.length > 0 ? (
+              assigneeText(task.assignee_ids, people).slice(0, 1)
+            ) : (
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                <circle cx="8" cy="5.5" r="2.7" />
+                <path d="M3 13.5c0-2.5 2.2-4 5-4s5 1.5 5 4" strokeLinecap="round" />
+              </svg>
+            )}
           </span>
-          <span>{assigneeText(task.assignee_ids, people)}</span>
+          <span>{task.assignee_ids.length > 0 ? assigneeText(task.assignee_ids, people) : '미지정'}</span>
         </span>
         {split !== null && (
           <span className="t11 muted" title={split}>
@@ -246,23 +254,22 @@ function Card({
         })()}
       </div>
       <div className="kcard__foot">
-        <Chain
-          links={[
-            {
-              label: '근거',
-              value:
-                task.origin === null
-                  ? null
-                  : String(task.origin.evidence_utterance_ids.length),
-              ...(task.origin !== null
-                ? {
-                    to: `/meeting/${task.origin.meeting_id}/review`,
-                    hint: `${meetingLabel(task.origin.meeting_title, task.origin.meeting_id)}에서 나온 업무입니다 — 근거 발화 보기`,
-                  }
-                : { hint: unknownOriginNote() }),
-            },
-          ]}
-        />
+        {task.origin !== null ? (
+          <Chain
+            links={[
+              {
+                label: '근거',
+                value: String(task.origin.evidence_utterance_ids.length),
+                to: `/meeting/${task.origin.meeting_id}/review`,
+                hint: `${meetingLabel(task.origin.meeting_title, task.origin.meeting_id)}에서 나온 업무입니다 — 근거 발언 보기`,
+              },
+            ]}
+          />
+        ) : (
+          <span className="t11 faint" title={unknownOriginNote()}>
+            직접 추가
+          </span>
+        )}
         {task.origin !== null && onPreviewEvidence && (
           <button
             type="button"
@@ -493,8 +500,14 @@ export default function Kanban() {
   const setPriority = (task: Task, priority: number) => {
     patchTask.mutate({ taskId: task.id, patch: { priority } });
   };
-  const remove = (task: Task) => {
-    if (window.confirm(deleteTaskConfirm(task.title))) deleteTask.mutate(task.id);
+  const remove = async (task: Task) => {
+    const ok = await confirmAction({
+      title: '업무 삭제',
+      message: deleteTaskConfirm(task.title),
+      confirmLabel: '삭제',
+      tone: 'danger',
+    });
+    if (ok) deleteTask.mutate(task.id);
   };
   const startEdit = (task: Task) => {
     setEditingTask(task);

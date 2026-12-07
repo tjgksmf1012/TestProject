@@ -1,13 +1,12 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath } from 'node:url';
 
 // SPA 는 /app/ 아래에 삽니다 — 기존 페이지(index.html 녹음, call.html 통화,
 // 레거시 6화면)와 자리가 겹치지 않습니다.
 export default defineConfig({
   base: '/app/',
-  plugins: [react(), tailwindcss()],
+  plugins: [react()],
   resolve: {
     alias: {
       // ⚠️ 판단은 한 벌 — 기존 프런트의 검증된 순수 로직을 그대로 씁니다.

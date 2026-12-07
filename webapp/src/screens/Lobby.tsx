@@ -42,6 +42,7 @@ import {
   recordingSafety,
 } from '@lib/platform/recording.ts';
 import { Problem } from '../components/Problem.tsx';
+import { confirmAction } from '../components/ConfirmDialog.tsx';
 import { describeMeetingStatus } from '@lib/home/next.ts';
 import { describeActionFailure, describeLoadFailure, isImeComposing } from '@lib/ui/load.ts';
 import { appSecondaryHref } from '@lib/nav/links.ts';
@@ -526,10 +527,16 @@ export default function Lobby() {
                   type="button"
                   className="btn btn--secondary"
                   disabled={reprocess.isPending}
-                  onClick={() => {
+                  onClick={async () => {
                     // ⚠️ 되돌릴 수 없습니다 — 묻고 나서 합니다. 문구는
                     //    `@lib` 한 곳에 있습니다(레거시와 같은 말).
-                    if (!window.confirm(REPROCESS_CONFIRM)) return;
+                    const ok = await confirmAction({
+                      title: '회의 다시 처리',
+                      message: REPROCESS_CONFIRM,
+                      confirmLabel: '다시 처리',
+                      tone: 'primary',
+                    });
+                    if (!ok) return;
                     reprocess.mutate();
                   }}
                 >
@@ -716,20 +723,26 @@ export default function Lobby() {
                     type="button"
                     className="btn btn--danger-quiet"
                     disabled={discard.isPending}
-                    onClick={() => {
-                      if (!window.confirm(DISCARD_CONFIRM)) return;
+                    onClick={async () => {
+                      const ok = await confirmAction({
+                        title: '회의 취소',
+                        message: DISCARD_CONFIRM,
+                        confirmLabel: '회의 취소',
+                        tone: 'danger',
+                      });
+                      if (!ok) return;
                       const project = meeting.data?.project_id;
                       discard.mutate(undefined, {
                         onSuccess: () => navigate(project !== undefined ? `/?project=${project}` : '/'),
                       });
                     }}
                   >
-                    {discard.isPending ? '무르는 중…' : '이 회의 무르기'}
+                    {discard.isPending ? '취소하는 중…' : '이 회의 취소'}
                   </button>
                   <Problem>
                     {discard.isError
                       ? describeActionFailure(
-                          '회의 무르기',
+                          '회의 취소',
                           discard.error instanceof ApiError ? discard.error.status : null,
                           /* 409 는 「녹음이 N건 담긴 회의는…」입니다 — 서버가
                              사람에게 쓴 문장이 일반론보다 낫습니다(결함 300). */

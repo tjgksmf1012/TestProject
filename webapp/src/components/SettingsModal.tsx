@@ -23,6 +23,7 @@ import {
 } from '../api/hooks.ts';
 import { readAutoConsent, writeAutoConsent } from '../lib/consentPrefs.ts';
 import { Problem } from './Problem.tsx';
+import { confirmAction } from './ConfirmDialog.tsx';
 
 export interface SelectOption {
   value: string;
@@ -683,7 +684,13 @@ export function SettingsModal({
                             className="dc-btn dc-btn--danger"
                             disabled={deleteVoiceprint.isPending}
                             onClick={async () => {
-                              if (!window.confirm('이 프로젝트에 예전에 저장한 내 성문만 삭제할까요?')) {
+                              const ok = await confirmAction({
+                                title: '이전 음성 데이터 삭제',
+                                message: '이 프로젝트에 예전에 저장된 내 음성 특징 데이터만 삭제할까요?',
+                                confirmLabel: '삭제',
+                                tone: 'danger',
+                              });
+                              if (!ok) {
                                 return;
                               }
                               setError(null);

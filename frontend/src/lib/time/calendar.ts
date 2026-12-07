@@ -207,7 +207,7 @@ export interface CalendarCell {
   inMonth: boolean;
 }
 
-/** `YYYY-MM` 을 받아 일요일 시작 6주(42칸) 격자를 만든다. */
+/** `YYYY-MM` 을 받아 월요일 시작 6주(42칸) 격자를 만든다 (팀 주간 달력 `month.ts` 와 통일). */
 export function monthGrid(month: string): CalendarCell[] {
   const m = /^(\d{4})-(\d{2})$/.exec(month);
   if (m === null) throw new RangeError(`YYYY-MM 형식이 아닙니다: ${month}`);
@@ -216,8 +216,9 @@ export function monthGrid(month: string): CalendarCell[] {
   if (mon < 1 || mon > 12) throw new RangeError(`달이 1~12 밖입니다: ${month}`);
 
   const first = Date.UTC(year, mon - 1, 1);
-  // 일요일까지 되감는다. `getUTCDay()` 는 일요일이 0.
-  const start = first - new Date(first).getUTCDay() * 86_400_000;
+  // 월요일까지 되감는다. `getUTCDay()` 는 일=0 … 토=6 → 월=0 … 일=6 은 `(day + 6) % 7`.
+  const offset = (new Date(first).getUTCDay() + 6) % 7;
+  const start = first - offset * 86_400_000;
   const cells: CalendarCell[] = [];
   for (let i = 0; i < 42; i++) {
     const at = new Date(start + i * 86_400_000);
@@ -270,11 +271,15 @@ export function moveInCalendar(from: string, key: string): string | null {
       return isoDate(new Date(at - 7 * day));
     case 'ArrowDown':
       return isoDate(new Date(at + 7 * day));
-    // 그 주의 일요일 / 토요일 — 격자에서 눈에 보이는 줄의 양 끝입니다.
-    case 'Home':
-      return isoDate(new Date(at - new Date(at).getUTCDay() * day));
-    case 'End':
-      return isoDate(new Date(at + (6 - new Date(at).getUTCDay()) * day));
+    // 그 주의 월요일 / 일요일 — 격자에서 눈에 보이는 줄의 양 끝입니다.
+    case 'Home': {
+      const mondayOffset = (new Date(at).getUTCDay() + 6) % 7;
+      return isoDate(new Date(at - mondayOffset * day));
+    }
+    case 'End': {
+      const mondayOffset = (new Date(at).getUTCDay() + 6) % 7;
+      return isoDate(new Date(at + (6 - mondayOffset) * day));
+    }
     // 달을 넘길 때 **날짜를 유지**합니다. 1월 31일에서 PageDown 을 누르면
     // 2월 31일은 없으므로 그 달의 마지막 날로 붙입니다 — 넘겨 버리면
     // 3월 3일 같은 엉뚱한 날로 튑니다.
@@ -328,5 +333,5 @@ export function describeMonth(month: string): string {
   return `${m[1]}년 ${Number(m[2])}월`;
 }
 
-/** 요일 머리 — 일요일 시작. 격자와 순서가 어긋나면 날짜가 통째로 밀립니다. */
-export const WEEKDAY_LABELS = ['일', '월', '화', '수', '목', '금', '토'] as const;
+/** 요일 머리 — 월요일 시작 (`calendar/month.ts` 와 통일). 격자와 순서가 어긋나면 날짜가 통째로 밀립니다. */
+export const WEEKDAY_LABELS = ['월', '화', '수', '목', '금', '토', '일'] as const;

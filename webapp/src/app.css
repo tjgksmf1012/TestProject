@@ -4,7 +4,14 @@
    원칙: 인터페이스의 99%는 무채색이다.
         색은 "근거가 있다"(인디고) 또는 "모른다"(황토) 두 경우에만 나타난다.
    ========================================================================== */
-@import "tailwindcss";
+
+/* 최소 기본 리셋 (미사용 Tailwind v4 제거 후 브라우저 기본값 정규화) */
+button, input, select, textarea { font: inherit; letter-spacing: inherit; color: inherit; }
+button { background-color: transparent; border: 0; padding: 0; }
+img, svg, video, canvas { display: block; max-width: 100%; }
+hr { border: 0; border-top: 1px solid var(--c-line); margin: 0; }
+menu, ol, ul { list-style: none; margin: 0; padding: 0; }
+.sec ul, .tf-rep-list, .tf-rep-notes { list-style: disc; padding-left: 1.25rem; }
 
 /* ---------- 폰트 (Pretendard Variable 은 main.tsx 에서 동적 서브셋으로 로드) ---------- */
 @font-face {
@@ -8624,6 +8631,125 @@ body {
     background: Canvas;
     border: 2px dashed CanvasText;
   }
+}
+
+/* ==========================================================================
+   Phase 3 디자인 리파인 — 스튜디오급 정돈 · Radix 확인 모달 · 2열 검토 + 근거 드로어
+   ========================================================================== */
+
+/* 입력·선택控件 높이·테두리 통일 (Light 모드 선명한 백색 표면 + 경계) */
+.input,
+.select,
+.picker {
+  min-height: 36px;
+  height: auto;
+  padding: 6px 12px;
+  border-radius: var(--r-sm);
+}
+:root[data-theme="light"] .input,
+:root[data-theme="light"] .select,
+:root[data-theme="light"] .textarea,
+:root[data-theme="light"] .picker {
+  background: var(--c-surface);
+  border-color: var(--c-line-strong);
+}
+:root[data-theme="light"] .input[readonly],
+:root[data-theme="light"] .textarea[readonly] {
+  background: var(--c-sunken);
+  border-color: var(--c-line);
+}
+
+/* 테마 일관 Radix 확인 모달 (CallStageModal·SettingsModal 최상위 레이어) */
+.tf-confirm-backdrop {
+  z-index: 320;
+}
+.tf-confirm-dialog {
+  z-index: 321;
+  width: min(420px, calc(100vw - 32px));
+  padding: var(--sp-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+.tf-confirm-dialog__title {
+  font-size: var(--fs-16);
+  font-weight: var(--fw-semibold);
+  color: var(--c-ink);
+  margin: 0;
+}
+.tf-confirm-dialog__body {
+  font-size: var(--fs-13);
+  line-height: 1.6;
+  color: var(--c-ink-muted);
+  margin: 0;
+}
+.tf-confirm-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+
+/* 검토 화면 — 데스크톱 기본 2열 여유 레이아웃 + 요청 시 근거 드로어 + 하단 고정 확정 바 */
+@media (min-width: 60.0625rem) {
+  .pane--evidence:not(.is-open) {
+    display: none;
+  }
+  .pane--evidence.is-open {
+    flex: 0 0 min(380px, 34vw);
+    border-left: 1px solid var(--c-line);
+  }
+}
+@media (max-width: 60rem) {
+  .tf-evidence-close {
+    display: none;
+  }
+}
+.tf-review-sticky-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-5);
+  background: var(--c-surface);
+  border-top: 1px solid var(--c-line);
+  flex-shrink: 0;
+}
+
+/* 채팅 메시지 액션 — 기본 저자극 표시 + 호버/포커스 시 선명하게 */
+@media (hover: hover) and (pointer: fine) {
+  .tf-chat-msg__actions {
+    opacity: 0.45;
+    transition: opacity var(--dur-fast) var(--ease);
+  }
+  .tf-chat-msg:hover .tf-chat-msg__actions,
+  .tf-chat-msg:focus-within .tf-chat-msg__actions {
+    opacity: 1;
+  }
+}
+.tf-chat-act-btn--more {
+  min-width: 26px;
+  padding: 2px 6px;
+  font-weight: var(--fw-bold);
+  letter-spacing: 0.05em;
+}
+
+/* 칸반 미지정 아바타 중립 아이콘 스타일 */
+.kcard__avatar--empty {
+  background: var(--c-sunken);
+  color: var(--c-ink-faint);
+}
+
+/* 보고서 팀 공통 사유 통합 카드 */
+.tf-rep-shared-reasons {
+  padding: var(--sp-3) var(--sp-4);
+  margin-bottom: var(--sp-3);
+  background: var(--c-sunken);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-md);
 }
 
 @media print {

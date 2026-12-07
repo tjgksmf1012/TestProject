@@ -51,6 +51,7 @@ import {
 } from '@lib/profile/edit.ts';
 import { ApiError } from '../api/client.ts';
 import { Problem } from '../components/Problem.tsx';
+import { confirmAction } from '../components/ConfirmDialog.tsx';
 
 // 프로젝트 설정 — **상단 탭** + 아래 판 (지시서 03, v2 F11 로 갱신).
 //
@@ -62,7 +63,7 @@ import { Problem } from '../components/Problem.tsx';
 // "회의 열기" 는 설정이 아니라 행동이라 헤더로 올라갔습니다.
 
 const SECTIONS = [
-  { group: '내 설정', key: 'role', label: '역할과 가중치' },
+  { group: '내 설정', key: 'role', label: '역할 비중' },
   { group: '내 설정', key: 'profile', label: '내 정보' },
   { group: '프로젝트', key: 'members', label: '팀원' },
   { group: '프로젝트', key: 'general', label: '이름과 초대' },
@@ -80,49 +81,60 @@ function mutationError(e: unknown): string {
   return '요청이 실패했습니다';
 }
 
-// ── 내 설정 > 역할과 가중치 ─────────────────────────────────────
+// ── 내 설정 > 역할과 비중 ─────────────────────────────────────
 function RoleSection({ mine, save }: { mine: Member | undefined; save: ReturnType<typeof useSettingsMutations>['saveRole'] }) {
   const [edited, setEdited] = useState<Record<string, string> | null>(null);
   const [saved, setSaved] = useState(false);
-  const current: Record<string, string> =
+  // 화면에서는 0~100% 정수로 보여 주고 서버 전송·검증 시에만 0.0~1.0 비율로 변환합니다.
+  const currentPct: Record<string, string> =
     edited ??
     Object.fromEntries(
-      ROLE_OPTIONS.map((o) => [o.key, String(mine?.role_shares[o.key] ?? 0)]),
+      ROLE_OPTIONS.map((o) => [o.key, String(Math.round((mine?.role_shares[o.key] ?? 0) * 100))]),
     );
   const shares = Object.fromEntries(
-    Object.entries(current).map(([k, v]) => [k, v.trim() === '' ? 0 : Number(v)]),
+    Object.entries(currentPct).map(([k, v]) => {
+      const n = v.trim() === '' ? 0 : Number(v);
+      return [k, Number.isFinite(n) ? Number((n / 100).toFixed(4)) : Number.NaN];
+    }),
   );
-  const problem = problemWith(shares);
+  const rawProblem = problemWith(shares);
+  const pctSum = Math.round(sumOf(shares) * 100);
+  const problem =
+    rawProblem !== null && rawProblem.includes('합이 1')
+      ? `역할 비중 합계가 100%여야 합니다 (현재 ${pctSum}%)`
+      : rawProblem;
   const dirty = edited !== null;
   const roleBlocked = whyCannotSave({ problem, dirty, saving: save.isPending });
   const justSaved = saved && !dirty;
-  const sum = sumOf(shares);
 
   return (
     <div className="sec">
-      <h2 className="sec__title">역할과 가중치</h2>
-      <p className="sec__lead">기여도 계산에 쓰이는 값입니다. 겸직이면 나눠 적으세요.</p>
+      <h2 className="sec__title">역할 비중</h2>
+      <p className="sec__lead">맡은 역할 비율을 합계 100%로 적어 주세요. 겸직이면 나눠 적을 수 있습니다.</p>
       {ROLE_OPTIONS.map((option) => (
         <div className="rolerow" key={option.key}>
           <span>{option.label}</span>
-          <input
-            className="input input--num"
-            inputMode="decimal"
-            id={option.key === ROLE_OPTIONS[0]?.key ? 'role-first' : undefined}
-            aria-label={`${option.label} 비중`}
-            value={current[option.key] ?? '0'}
-            onChange={(e) => {
-              setSaved(false);
-              setEdited({ ...current, [option.key]: e.target.value });
-            }}
-          />
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+            <input
+              className="input input--num"
+              inputMode="numeric"
+              id={option.key === ROLE_OPTIONS[0]?.key ? 'role-first' : undefined}
+              aria-label={`${option.label} 비중 (%)`}
+              value={currentPct[option.key] ?? '0'}
+              onChange={(e) => {
+                setSaved(false);
+                setEdited({ ...currentPct, [option.key]: e.target.value });
+              }}
+            />
+            <span className="num faint" style={{ fontSize: '12px', fontWeight: 600 }}>%</span>
+          </div>
           <span className="rolerow__hint">{option.hint}</span>
         </div>
       ))}
       <div className="rolerow rolerow--sum">
         <span>합계</span>
-        <span className="num">{sum}</span>
-        <span className="rolerow__hint">지금 {roleSummary(mine?.role_shares) ?? '미정'}</span>
+        <span className="num">{Number.isFinite(pctSum) ? `${pctSum}%` : '—'}</span>
+        <span className="rolerow__hint">현재 {roleSummary(mine?.role_shares) ?? '미정'}</span>
       </div>
       <div className="sec__row" style={{ marginTop: 'var(--sp-5)' }}>
         {/* ⚠️ `disabled` 가 아니라 `aria-disabled` 입니다 (결함 234).
@@ -178,6 +190,7 @@ function ProfileSection({ save }: { save: ReturnType<typeof useSettingsMutations
   const [newPassword, setNewPassword] = useState('');
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const nameValue = name ?? me?.name ?? '';
   const bioValue = bio ?? me?.bio ?? '';
   // 빈 글은 「지움」입니다 — 판단은 `@lib` (결함 265).
@@ -225,7 +238,7 @@ function ProfileSection({ save }: { save: ReturnType<typeof useSettingsMutations
   return (
     <div className="sec">
       <h2 className="sec__title">내 정보</h2>
-      <p className="sec__lead">팀원 목록과 발화 옆에 함께 보입니다.</p>
+      <p className="sec__lead">팀원 목록과 회의 발언 옆에 표시됩니다.</p>
       <div className="sec__row" style={{ alignItems: 'flex-start' }}>
         {avatarValue !== null ? (
           <img className="member-row__avatar" style={{ width: 96, height: 96, flexBasis: 96 }} src={avatarValue} alt="내 프로필 사진" />
@@ -239,37 +252,42 @@ function ProfileSection({ save }: { save: ReturnType<typeof useSettingsMutations
           </div>
         )}
         <div style={{ flex: 1 }}>
-          <label className="field">
+          <div className="field">
             <span className="field__label">사진 — {PHOTO_NOTE}</span>
             <input
+              ref={photoInputRef}
               type="file"
-              accept="image/*"
+              accept="image/png,image/jpeg,image/webp"
+              className="visually-hidden"
+              aria-label="프로필 사진 선택"
               onChange={(e) => {
                 onFile(e.target.files?.[0]);
                 e.target.value = '';
               }}
             />
-          </label>
-          {/* ⛔ **올린 사진을 지울 자리가 없었습니다** (결함 265). 서버는
-              길을 만들어 뒀고(`clean_avatar("")` → `None`) 레거시 화면에는
-              「사진 지우기」가 있었는데, SPA 로 옮기며 빠졌습니다. 올릴 수는
-              있고 내릴 수는 없는 상태였습니다 — 얼굴은 지우고 싶을 때가
-              있습니다.
-              ⚠️ 지우는 것도 **저장을 눌러야** 적용됩니다. 여기서 바로
-              보내면 「저장」의 뜻이 칸마다 달라집니다. */}
-          {avatarValue !== null && (
-            <button
-              type="button"
-              className="btn btn--danger-quiet btn--sm"
-              onClick={() => {
-                setPhotoError(null);
-                setSaved(false);
-                setAvatar('');
-              }}
-            >
-              사진 지우기
-            </button>
-          )}
+            <div className="sec__row" style={{ gap: 'var(--sp-2)', marginTop: 'var(--sp-2)' }}>
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm"
+                onClick={() => photoInputRef.current?.click()}
+              >
+                사진 선택
+              </button>
+              {avatarValue !== null && (
+                <button
+                  type="button"
+                  className="btn btn--danger-quiet btn--sm"
+                  onClick={() => {
+                    setPhotoError(null);
+                    setSaved(false);
+                    setAvatar('');
+                  }}
+                >
+                  사진 지우기
+                </button>
+              )}
+            </div>
+          </div>
           <Problem>{photoError}</Problem>
         </div>
       </div>
@@ -502,8 +520,14 @@ function MembersSection({
                 type="button"
                 className="btn btn--danger-quiet btn--sm"
                 disabled={removeMember.isPending}
-                onClick={() => {
-                  if (window.confirm(`${memberLabel} 님을 이 프로젝트에서 내보냅니다. 그 사람이 한 일(업무·발화·기여 기록)은 그대로 남습니다.`)) {
+                onClick={async () => {
+                  const ok = await confirmAction({
+                    title: '팀원 내보내기',
+                    message: `${memberLabel} 님을 이 프로젝트에서 내보냅니다. 그 사람이 한 일(업무·발언·기여 기록)은 그대로 남습니다.`,
+                    confirmLabel: '내보내기',
+                    tone: 'danger',
+                  });
+                  if (ok) {
                     setMemberNote(null);
                     removeMember.mutate(member.user_id, {
                       onSuccess: () => setMemberNote(`${memberLabel} 님을 프로젝트에서 내보냈습니다.`),
@@ -519,12 +543,14 @@ function MembersSection({
                 type="button"
                 className="btn btn--secondary btn--sm"
                 disabled={changeRole.isPending}
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      `${memberLabel} 님에게 소유자 권한을 부여합니다. 공동 소유자가 되면 기존 소유자도 프로젝트를 나가거나 등급을 조정할 수 있습니다. 계속할까요?`,
-                    )
-                  ) {
+                onClick={async () => {
+                  const ok = await confirmAction({
+                    title: '소유자 권한 부여',
+                    message: `${memberLabel} 님에게 소유자 권한을 부여합니다. 공동 소유자가 되면 기존 소유자도 프로젝트를 나가거나 등급을 조정할 수 있습니다. 계속할까요?`,
+                    confirmLabel: '권한 부여',
+                    tone: 'primary',
+                  });
+                  if (ok) {
                     setMemberNote(null);
                     changeRole.mutate(
                       { userId: member.user_id, role: 'owner' },
@@ -555,10 +581,16 @@ function MembersSection({
           className={`btn btn--secondary${leaveBlocked !== null ? ' btn--unmet' : ''}`}
           aria-disabled={leaveBlocked !== null}
           aria-describedby={leaveBlocked !== null ? 'leave-why' : undefined}
-          onClick={() => {
+          onClick={async () => {
             if (leaveBlocked !== null) return;
             if (leave.isPending) return;
-            if (window.confirm(LEAVE_CONFIRM)) {
+            const ok = await confirmAction({
+              title: '프로젝트 나가기',
+              message: LEAVE_CONFIRM,
+              confirmLabel: '나가기',
+              tone: 'danger',
+            });
+            if (ok) {
               leave.mutate(undefined, { onSuccess: () => navigate('/') });
             }
           }}
@@ -762,20 +794,20 @@ function GeneralSection({
           className={`btn btn--primary${titleBlocked !== null ? ' btn--unmet' : ''}`}
           aria-disabled={titleBlocked !== null}
           aria-describedby={titleBlocked !== null ? 'title-problem' : undefined}
-          onClick={() => {
+          onClick={async () => {
             if (save.isPending) return;
             if (titleBlocked !== null) {
               document.getElementById('title-input')?.focus();
               return;
             }
-            if (
-              statusInput === 'finished' &&
-              status !== 'finished' &&
-              !window.confirm(
-                '프로젝트를 종료 상태로 전환하면 달력 지연 표시가 중단되고 남아 있는 임시 음성 자료가 정리됩니다. 계속하시겠습니까?',
-              )
-            ) {
-              return;
+            if (statusInput === 'finished' && status !== 'finished') {
+              const ok = await confirmAction({
+                title: '프로젝트 종료',
+                message: '프로젝트를 종료 상태로 전환하면 달력 지연 표시가 중단되고 남아 있는 임시 음성 자료가 정리됩니다. 계속할까요?',
+                confirmLabel: '종료',
+                tone: 'danger',
+              });
+              if (!ok) return;
             }
             const patch: {
               title?: string;
@@ -1008,15 +1040,15 @@ function DangerSection({ revoke }: { revoke: ReturnType<typeof useSettingsMutati
         <div>
           <h4>남는 것</h4>
           <ul>
-            <li>회의록의 발화 텍스트</li>
+            <li>회의록의 발언 텍스트</li>
             <li>칸반 업무와 기여 기록</li>
           </ul>
         </div>
       </div>
       <Disclosure summary="기여도는 어떻게 되나요">
         <p>
-          회의 발화 텍스트와 업무 활동은 남으므로 기여도 계산은 그대로
-          이어집니다. 다만 지운 뒤의 회의는 내 트랙이 없어 회의 기여를 재지
+          회의 발언 텍스트와 업무 활동은 남으므로 기여도 계산은 그대로
+          이어집니다. 다만 지운 뒤의 회의는 내 녹음이 없어 회의 기여를 재지
           못할 수 있고, 그 구간은 0이 아니라 “측정하지 못했다”로 남습니다.
         </p>
       </Disclosure>
@@ -1025,12 +1057,14 @@ function DangerSection({ revoke }: { revoke: ReturnType<typeof useSettingsMutati
           type="button"
           className="btn btn--danger"
           disabled={revoke.isPending}
-          onClick={() => {
-            if (
-              window.confirm(
-                '이 프로젝트에 저장된 내 녹음 원본 데이터를 지웁니다. 되돌릴 수 없습니다. 계속할까요?',
-              )
-            ) {
+          onClick={async () => {
+            const ok = await confirmAction({
+              title: '내 녹음 데이터 삭제',
+              message: '이 프로젝트에 저장된 내 녹음 원본 데이터를 지웁니다. 되돌릴 수 없습니다. 계속할까요?',
+              confirmLabel: '삭제',
+              tone: 'danger',
+            });
+            if (ok) {
               revoke.mutate();
             }
           }}
@@ -1069,7 +1103,6 @@ function DangerSection({ revoke }: { revoke: ReturnType<typeof useSettingsMutati
 
 export default function Settings() {
   const params = useParams();
-  const navigate = useNavigate();
   const rawProjectId = Number(params['projectId']);
   const projectId =
     Number.isInteger(rawProjectId) && rawProjectId > 0 ? rawProjectId : undefined;
@@ -1105,22 +1138,6 @@ export default function Settings() {
       title={project.data?.title ?? '설정'}
       docTitle={project.data?.title ? `설정 · ${project.data.title}` : '설정'}
       projectId={projectId}
-      actions={
-        projectId !== undefined ? (
-          <button
-            type="button"
-            className="btn btn--secondary"
-            disabled={m.openMeeting.isPending}
-            onClick={() =>
-              m.openMeeting.mutate(undefined, {
-                onSuccess: (meeting) => navigate(`/meeting/${meeting.meeting_id}/lobby`),
-              })
-            }
-          >
-            회의 열기
-          </button>
-        ) : undefined
-      }
     >
       <div className="tabbed">
         <nav className="tabs" aria-label="설정 구역">

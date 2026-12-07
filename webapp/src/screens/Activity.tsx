@@ -172,8 +172,8 @@ export default function Activity() {
       <div className="panes">
         <section className="pane">
           <div className="pane__head">
-            <h2 className="pane__title">팀 결정 감사 로그</h2>
-            <span className="t12 muted">읽기 전용 기록 · 수정할 수 없습니다</span>
+            <h2 className="pane__title">팀 활동 기록</h2>
+            <span className="t12 muted">읽기 전용 기록</span>
             {cannotLoad === null && activity.isSuccess && (
               <div
                 className="kboard-filters"

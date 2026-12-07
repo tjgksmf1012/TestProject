@@ -34,7 +34,7 @@ export interface Notice {
  * 서버에 종류가 하나 더 생겼는데 화면이 아직 모르는 경우입니다.
  */
 const KIND_LABEL: Record<string, string> = {
-  mention: '불림',
+  mention: '멘션',
   assigned: '배정',
   due_soon: '곧 마감',
   overdue: '지연',

@@ -4,6 +4,7 @@ import { AppShell } from '../components/AppShell.tsx';
 import { DatePicker } from '../components/DatePicker.tsx';
 import { Picker } from '../components/Picker.tsx';
 import { Problem } from '../components/Problem.tsx';
+import { confirmAction } from '../components/ConfirmDialog.tsx';
 import { detailOf, statusOf } from '../api/client.ts';
 import { useCalendar, useChannels, useScheduleMutations } from '../api/hooks.ts';
 import {
@@ -209,17 +210,23 @@ export default function Calendar() {
     );
   };
 
-  const handleCancelMeeting = (meetingId: number, itemTitle: string) => {
-    if (!window.confirm(cancelMeetingConfirm(itemTitle))) return;
+  const handleCancelMeeting = async (meetingId: number, itemTitle: string) => {
+    const ok = await confirmAction({
+      title: '일정 취소',
+      message: cancelMeetingConfirm(itemTitle),
+      confirmLabel: '일정 취소',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setFormProblem(null);
     setNotice(null);
     cancel.mutate(meetingId, {
       onSuccess: () => {
         if (editingId === meetingId) resetForm();
-        setNotice('일정을 물렀습니다.');
+        setNotice('일정을 취소했습니다.');
       },
       onError: (err) => {
-        setFormProblem(describeActionFailure('일정 무르기', statusOf(err), detailOf(err)));
+        setFormProblem(describeActionFailure('일정 취소', statusOf(err), detailOf(err)));
       },
     });
   };

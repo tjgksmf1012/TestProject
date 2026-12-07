@@ -23,20 +23,20 @@ describe('monthGrid', () => {
     }
   });
 
-  it('⭐ 첫 칸은 언제나 일요일', () => {
-    // 요일 머리(WEEKDAY_LABELS)가 일요일 시작인데 격자가 월요일 시작이면
-    // 날짜가 통째로 한 칸 밀린다 — 눈으로는 잘 안 보이는 종류의 결함이다.
+  it('⭐ 첫 칸은 언제나 월요일', () => {
+    // 요일 머리(WEEKDAY_LABELS)가 월요일 시작인데 격자가 일요일 시작이면
+    // 날짜가 통째로 한 칸 밀린다 — 팀 달력(Calendar)과 통일.
     for (const month of ['2026-01', '2026-02', '2026-09', '2027-03']) {
       const first = monthGrid(month)[0];
-      strictEqual(new Date(`${first?.date}T00:00:00Z`).getUTCDay(), 0, month);
+      strictEqual(new Date(`${first?.date}T00:00:00Z`).getUTCDay(), 1, month);
     }
   });
 
-  it('2026-09 — 9월 1일은 화요일이므로 앞에 8월 30·31이 붙는다', () => {
+  it('2026-09 — 9월 1일은 화요일이므로 앞에 8월 31일(월)이 붙는다', () => {
     const cells = monthGrid('2026-09');
-    deepStrictEqual(cells.slice(0, 3).map((c) => c.date), ['2026-08-30', '2026-08-31', '2026-09-01']);
+    deepStrictEqual(cells.slice(0, 3).map((c) => c.date), ['2026-08-31', '2026-09-01', '2026-09-02']);
     strictEqual(cells[0]?.inMonth, false);
-    strictEqual(cells[1]?.inMonth, false);
+    strictEqual(cells[1]?.inMonth, true);
     strictEqual(cells[2]?.inMonth, true);
   });
 
@@ -119,10 +119,10 @@ describe('describeMonth', () => {
 });
 
 describe('WEEKDAY_LABELS', () => {
-  it('⭐ 일곱 개이고 일요일부터 — 격자와 순서가 같아야 한다', () => {
+  it('⭐ 일곱 개이고 월요일부터 — 격자와 순서가 같아야 한다', () => {
     strictEqual(WEEKDAY_LABELS.length, 7);
-    strictEqual(WEEKDAY_LABELS[0], '일');
-    strictEqual(WEEKDAY_LABELS[6], '토');
+    strictEqual(WEEKDAY_LABELS[0], '월');
+    strictEqual(WEEKDAY_LABELS[6], '일');
   });
 });
 
@@ -151,10 +151,10 @@ describe('moveInCalendar — 격자 키보드 (결함 196)', () => {
     strictEqual(moveInCalendar('2026-12-31', 'ArrowRight'), '2027-01-01');
   });
 
-  it('Home·End 는 그 주의 일요일·토요일', () => {
+  it('Home·End 는 그 주의 월요일·일요일', () => {
     // 2026-09-10 은 목요일
-    strictEqual(moveInCalendar('2026-09-10', 'Home'), '2026-09-06');
-    strictEqual(moveInCalendar('2026-09-10', 'End'), '2026-09-12');
+    strictEqual(moveInCalendar('2026-09-10', 'Home'), '2026-09-07');
+    strictEqual(moveInCalendar('2026-09-10', 'End'), '2026-09-13');
   });
 
   it('⭐ PageUp/Down 은 달을 넘기되 **날짜를 유지**한다', () => {

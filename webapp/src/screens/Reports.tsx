@@ -32,7 +32,7 @@ import { copySucceeded, copyText, describeCopy } from '@lib/ui/copy.ts';
 import { describeActionFailure, describeLoadFailure } from '@lib/ui/load.ts';
 import { meetingLabel } from '@lib/ui/naming.ts';
 
-function PersonBlockRow({ person }: { person: Person }) {
+function PersonBlockRow({ person, hideTeamReasons = false }: { person: Person; hideTeamReasons?: boolean }) {
   const confidence = describeConfidence(person);
   const holes = gapsOf(person);
   const final = describeFinal(person);
@@ -48,7 +48,7 @@ function PersonBlockRow({ person }: { person: Person }) {
         {person.measured && <p className="t12 muted num">근거 {person.evidence_count}건</p>}
       </div>
       <div className="tf-rep-person__why">
-        {person.reasons.length > 0 && (
+        {!hideTeamReasons && person.reasons.length > 0 && (
           <>
             <p className="t12 faint" style={{ margin: '0 0 2px', fontWeight: 600 }}>{teamReasonsHeading()}</p>
             <ul className="tf-rep-notes">
@@ -106,15 +106,42 @@ function ReportBlock({ block }: { block: Block }) {
           ))}
         </ul>
       );
-    case 'people':
+    case 'people': {
       // ⚠️ 서버가 이름 순으로 내려준 순서를 그대로 사용합니다 (재정렬 금지).
+      // 모든 팀원이 동일한 팀 공통 참고 사유를 갖고 있다면 카드마다 반복하지 않고 상단에 1회만 묶어 표시합니다.
+      const firstReasons = block.people[0]?.reasons ?? [];
+      const shareSameReasons =
+        block.people.length >= 2 &&
+        firstReasons.length > 0 &&
+        block.people.every(
+          (p) =>
+            p.reasons.length === firstReasons.length &&
+            p.reasons.every((r, i) => r === firstReasons[i]),
+        );
       return (
         <div className="tf-rep-people">
+          {shareSameReasons && (
+            <div className="tf-rep-shared-reasons">
+              <p className="t12 faint" style={{ margin: '0 0 4px', fontWeight: 600 }}>
+                {teamReasonsHeading()}
+              </p>
+              <ul className="tf-rep-notes">
+                {firstReasons.map((r) => (
+                  <li key={r}>{r}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           {block.people.map((person, index) => (
-            <PersonBlockRow key={`${index}/${person.name}/${person.role}`} person={person} />
+            <PersonBlockRow
+              key={`${index}/${person.name}/${person.role}`}
+              person={person}
+              hideTeamReasons={shareSameReasons}
+            />
           ))}
         </div>
       );
+    }
     case 'gap':
       return <p className="t13 gap">{block.text}</p>;
   }
@@ -524,7 +551,7 @@ export default function Reports() {
             ) : reports.isPending ? (
               <p className="t13 muted">보고서 목록을 확인하는 중입니다…</p>
             ) : selectedId === null ? (
-              <div className="empty">왼쪽 목록에서 보고서를 고르거나 상단에서 새 보고서를 만드세요.</div>
+              <div className="empty">목록에서 보고서를 선택하거나 상단에서 새 보고서를 만드세요.</div>
             ) : detailError !== null ? (
               <Problem>
                 <span>{detailError}</span>{' '}

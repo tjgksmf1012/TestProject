@@ -116,6 +116,10 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
   const toggleTheme = () => {
     const next = effectiveDark() ? 'light' : 'dark';
     document.documentElement.dataset.theme = next;
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', next === 'dark' ? '#1A1B1F' : '#F4F6FA');
+    }
     try {
       window.localStorage.setItem('tf_theme', next);
     } catch {
@@ -230,11 +234,6 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
               { label: '보고서', to: appSecondaryHref('reports', pid), active: pathname.includes('/reports') },
               { label: '활동', to: appSecondaryHref('activity', pid), active: pathname.includes('/activity') },
               { label: '설정', to: appRailHref('project', pid), active: pathname.includes('/settings') },
-              {
-                label: unreadCount > 0 ? `알림 (${badgeText(unreadCount)})` : '알림',
-                to: appSecondaryHref('notifications', pid),
-                active: pathname.includes('/notifications'),
-              },
             ]
           : [];
 
@@ -313,22 +312,6 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
           ),
         )}
         <div className="rail__spacer" />
-
-        {/* 데스크톱 레일 하단 보조 메뉴 (모바일은 4탭 엄지존 유지) */}
-        <button
-          type="button"
-          className="rail__item rail__desktop-only"
-          onClick={openCommandPalette}
-          title={`빠른 실행 및 검색 (${isMac ? '⌘K' : 'Ctrl+K'})${unreadCount > 0 ? ` · 미확인 알림 ${unreadCount}건` : ''}`}
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-            <rect x="3" y="3" width="7" height="7" rx="1.5" />
-            <rect x="14" y="3" width="7" height="7" rx="1.5" />
-            <rect x="14" y="14" width="7" height="7" rx="1.5" />
-            <rect x="3" y="14" width="7" height="7" rx="1.5" />
-          </svg>
-          검색
-        </button>
 
         <button type="button" className="rail__item rail__logout rail__desktop-only" disabled={busy} onClick={() => void doLogout()}>
           <IconLogout />

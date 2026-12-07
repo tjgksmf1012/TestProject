@@ -107,8 +107,8 @@ export function CommandPalette({
               id: 'call',
               category: '회의',
               label: '음성 회의실 열기',
-              detail: '개별 동의 확인 후 통화·녹음 화면을 엽니다',
-              hint: '모달',
+              detail: '동의 확인 후 통화·녹음을 시작합니다',
+              hint: '열기',
               run: () => closeAnd(onOpenCall),
             },
             {
@@ -158,8 +158,8 @@ export function CommandPalette({
             {
               id: 'activity',
               category: '기록',
-              label: '팀 활동 감사 로그',
-              detail: '누가 언제 업무·기여도·역할을 바꿨는지 기록을 확인합니다',
+              label: '팀 활동 기록',
+              detail: '업무·기여도·역할 변경 이력을 확인합니다',
               run: () =>
                 closeAnd(() => navigate(appSecondaryHref('activity', projectId))),
             },
@@ -196,21 +196,21 @@ export function CommandPalette({
         id: 'voice-settings',
         category: '환경 설정',
         label: '마이크 점검 및 장치 설정',
-        hint: '모달',
+        hint: '열기',
         run: () => closeAnd(() => onOpenSettings('voice')),
       },
       {
         id: 'acct-settings',
         category: '환경 설정',
         label: '계정 이름·비밀번호 설정',
-        hint: '모달',
+        hint: '열기',
         run: () => closeAnd(() => onOpenSettings('account')),
       },
       {
         id: 'display-settings',
         category: '환경 설정',
         label: '화면 테마 (밝은/어두운 화면)',
-        hint: '모달',
+        hint: '열기',
         run: () => closeAnd(() => onOpenSettings('display')),
       },
     ];

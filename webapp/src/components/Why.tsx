@@ -48,7 +48,10 @@ export function Why({ about, lines, countsAs = '이유' }: WhyProps) {
           aria-label={`${about} — ${countsAs} ${lines.length}가지 보기`}
           onClick={(e) => e.stopPropagation()}
         >
-          ?
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+            <line x1="8" y1="7" x2="8" y2="12" />
+            <circle cx="8" cy="4.2" r="0.8" fill="currentColor" stroke="none" />
+          </svg>
         </button>
       </Popover.Trigger>
       <Popover.Portal>

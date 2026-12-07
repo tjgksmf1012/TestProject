@@ -265,9 +265,11 @@ export default function Review() {
     endSec: number;
   } | null>(null);
   const [mobileTab, setMobileTab] = useState<'candidates' | 'transcript' | 'evidence'>('candidates');
+  const [evidenceDrawerOpen, setEvidenceDrawerOpen] = useState(false);
 
   useEffect(() => {
     setSelectedId(null);
+    setEvidenceDrawerOpen(false);
     setSubmitNote(null);
     setSubmitFailures([]);
     setEditingSpeakerUtteranceId(null);
@@ -1426,11 +1428,8 @@ export default function Review() {
                       ids={candidate.evidence_utterance_ids}
                       onOpen={(id) => {
                             select(candidate);
-                            setMobileTab('transcript');
-                            /* ⚠️ **다음 프레임에 해야 먹습니다.** `select` 가
-                               먼저 자기 스크롤(첫 근거)을 시작하는데, 같은
-                               task 안에서 두 번째 `scrollIntoView` 를 부르면
-                               삼켜집니다 — 재서 확인했습니다. */
+                            setEvidenceDrawerOpen(true);
+                            setMobileTab('evidence');
                             requestAnimationFrame(() => {
                               rowRefs.current.get(id)?.scrollIntoView({
                                 behavior: reduceMotion ? 'auto' : 'smooth',
@@ -1537,13 +1536,13 @@ export default function Review() {
                       />
                     </label>
                     <label className="field" style={{ gridColumn: '1 / -1' }}>
-                      <span className="field__label">검토 메모 (선택 — 거절·수정 사유)</span>
+                      <span className="field__label">검토 메모 (선택)</span>
                       <input
                         type="text"
                         className="input"
                         value={draft.note ?? ''}
                         onChange={(e) => update(candidate.id, { note: e.target.value })}
-                        placeholder="감사 로그에 남길 사유가 있으면 적어 두세요"
+                        placeholder="수정·거절 이유가 있으면 적어 두세요"
                         aria-label={`${candidate.title} — 검토 메모`}
                       />
                     </label>
@@ -1621,6 +1620,19 @@ export default function Review() {
                     >
                       거절
                     </button>
+                    {!noEvidence && (
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        onClick={() => {
+                          select(candidate);
+                          setEvidenceDrawerOpen(true);
+                          setMobileTab('evidence');
+                        }}
+                      >
+                        근거 보기
+                      </button>
+                    )}
                     {lane === 'pending' && (
                       <Conditions items={conditions} id={`conds-${candidate.id}`} />
                     )}
@@ -1629,23 +1641,66 @@ export default function Review() {
               );
             })}
           </div>
+          {showsFinishReview(lanes) && (
+            <div className="tf-review-sticky-bar">
+              <span className="t12 muted num">
+                등록 {lanes.approve} · 거절 {lanes.reject}
+                {lanes.pending > 0 ? ` · 미결정 ${lanes.pending}` : ' · 모두 결정됨'}
+              </span>
+              <button
+                type="button"
+                className={`btn btn--primary btn--sm${submitBlockedReason !== null ? ' btn--unmet' : ''}`}
+                aria-disabled={submitBlockedReason !== null || submit.isPending}
+                aria-describedby={submitBlockedReason !== null ? 'submit-reason' : undefined}
+                title={submitBlockedReason ?? undefined}
+                onClick={() => {
+                  if (submit.isPending) return;
+                  if (submitBlockedReason !== null) {
+                    const first = candidates.find(
+                      (c) => (drafts.get(c.id)?.decision ?? 'pending') === 'pending',
+                    );
+                    if (first !== undefined) {
+                      setSelectedId(first.id);
+                      document.getElementById(`cand-${first.id}`)?.scrollIntoView({ block: 'center' });
+                    }
+                    return;
+                  }
+                  onSubmit();
+                }}
+              >
+                {submit.isPending ? '저장 중…' : '검토 끝내기'}
+              </button>
+            </div>
+          )}
         </section>
 
-        {/* 우 — 선택된 후보의 근거만. */}
-        <section className={`pane pane--evidence${mobileTab !== 'evidence' ? ' tf-mobile-pane-hidden' : ''}`} aria-label="근거">
+        {/* 우 — 선택된 후보의 근거 드로어 (기본 닫힘 → 2열 여유 레이아웃, 칩·근거 보기 클릭 시 열림) */}
+        <section
+          className={`pane pane--evidence${evidenceDrawerOpen ? ' is-open' : ''}${mobileTab !== 'evidence' ? ' tf-mobile-pane-hidden' : ''}`}
+          aria-label="근거"
+        >
           <div className="pane__head">
             <h2 className="pane__title">근거</h2>
             {selected !== null && (
               <span className="pane__count">{selected.evidence_utterance_ids.length}건</span>
             )}
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm tf-evidence-close"
+              style={{ marginLeft: 'auto' }}
+              aria-label="근거 패널 닫기"
+              onClick={() => setEvidenceDrawerOpen(false)}
+            >
+              ✕
+            </button>
           </div>
           <div className="pane__body">
             {selected === null ? (
-              <div className="empty">후보를 고르면 근거 발화가 여기 나옵니다.</div>
+              <div className="empty">후보를 선택하면 근거 발언이 표시됩니다.</div>
             ) : (
               (() => {
                 const asked = selected.evidence_utterance_ids;
-                // 이 회의의 발화를 화면 순서대로. 근거 창을 뜰 바탕입니다.
+                // 이 회의의 발언을 화면 순서대로. 근거 창을 뜰 바탕입니다.
                 const byId = new Map(
                   rows.flatMap((row) => (row.kind === 'utterance' ? [[row.view.id, row.view] as const] : [])),
                 );
@@ -1656,10 +1711,6 @@ export default function Review() {
                 if (![...byId.keys()].some((id) => selectedEvidence.has(id))) {
                   return <div className="empty">{emptyEvidenceNote(asked)}</div>;
                 }
-                // ⚠️ **근거만 떼어 놓으면 판단할 수 없습니다** (v2 F5).
-                // "금요일까지 만들기로 하죠" 한 줄은 합의인지 반문인지
-                // 구분이 안 됩니다. 앞뒤 두 건씩을 함께 놓고, 근거인 것만
-                // 인디고로 표시합니다. 무엇을 고를지는 `@lib` 이 정합니다.
                 const picks = withContext([...byId.keys()], asked, 2);
                 return (
                   <>
@@ -1672,7 +1723,7 @@ export default function Review() {
                           key={view.id}
                         >
                           <div className="evrow__meta">
-                            <span className="num">발화 #{view.id}</span>
+                            <span className="num">발언 #{view.id}</span>
                             {view.at !== null && <span className="num">{view.at}</span>}
                             <span>
                               {view.speaker}

@@ -549,7 +549,7 @@ export default function Home() {
       <div className="panes tf-home-panes">
         <section className="pane" style={project !== undefined ? { flex: '1 1 68%' } : undefined}>
           <div className="pane__body">
-            {/* Discord 스타일 팀 라운지 카드: 음성·화상 회의실 + 채널 바로가기 */}
+            {/* 팀 라운지: 단일 주 CTA + 대면 녹음 보조 버튼 + 채널 바로가기 */}
             {project !== undefined && (
               <div className="tf-mobile-hero tf-lounge-hero" role="region" aria-label="회의 바로 시작">
                 <div className="tf-mobile-hero__head">
@@ -560,33 +560,23 @@ export default function Home() {
                       <h2 className="tf-mobile-hero__title">음성 · 화상 회의실</h2>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn--primary btn--sm"
-                    onClick={() => triggerInstantCall(project.project_id)}
-                  >
-                    회의실 열기
-                  </button>
-                </div>
-                <div className="tf-mobile-hero__modes">
-                  <button
-                    type="button"
-                    className="tf-hero-mode"
-                    onClick={() => triggerInstantCall(project.project_id, 'multitrack')}
-                  >
-                    <span className="tf-hero-mode__badge">온라인</span>
-                    <strong className="tf-hero-mode__title">화상 · 음성 통화</strong>
-                    <span className="tf-hero-mode__sub">화자 자동 기록</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="tf-hero-mode tf-hero-mode--offline"
-                    onClick={() => triggerInstantCall(project.project_id, 'single')}
-                  >
-                    <span className="tf-hero-mode__badge">대면</span>
-                    <strong className="tf-hero-mode__title">기기 1대 녹음</strong>
-                    <span className="tf-hero-mode__sub">화자 자동 분류</span>
-                  </button>
+                  <div className="tf-row-actions">
+                    <button
+                      type="button"
+                      className="btn btn--secondary btn--sm"
+                      onClick={() => triggerInstantCall(project.project_id, 'single')}
+                      title="기기 1대로 대면 회의를 녹음하고 발언자를 자동으로 구분합니다"
+                    >
+                      대면 녹음
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--primary btn--sm"
+                      onClick={() => triggerInstantCall(project.project_id)}
+                    >
+                      회의실 열기
+                    </button>
+                  </div>
                 </div>
                 <div className="tf-lounge-channels" aria-label="팀 채널 바로가기">
                   <span className="tf-lounge-channels__label">채널</span>

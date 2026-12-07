@@ -30,6 +30,7 @@ import { watchForUncaught } from './api/diag.ts';
 import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css';
 import './app.css';
 import { getCallLaunch, subscribeCallLaunch } from './lib/callStageStore.ts';
+import { ConfirmDialogHost } from './components/ConfirmDialog.tsx';
 
 const LazyCallStageModal = lazy(() =>
   import('./components/CallStageModal.tsx').then((mod) => ({ default: mod.CallStageModal })),
@@ -47,7 +48,12 @@ function CallStageHost({ onNavigate }: { onNavigate?: (to: string) => void }) {
 
 try {
   const savedTheme = window.localStorage.getItem('tf_theme');
-  document.documentElement.dataset.theme = savedTheme === 'light' ? 'light' : 'dark';
+  const theme = savedTheme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = theme;
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute('content', theme === 'dark' ? '#1A1B1F' : '#F4F6FA');
+  }
 } catch {
   document.documentElement.dataset.theme = 'dark';
 }
@@ -257,6 +263,7 @@ createRoot(container).render(
         <RouterProvider router={router} />
       </Suspense>
       <CallStageHost onNavigate={(to) => { void router.navigate(to); }} />
+      <ConfirmDialogHost />
     </QueryClientProvider>
   </StrictMode>,
 );

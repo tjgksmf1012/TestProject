@@ -22,9 +22,11 @@ import {
   useTaskMutations,
   type ChatMessageSearchHit,
 } from '../api/hooks.ts';
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { DatePicker } from './DatePicker.tsx';
 import { Picker } from './Picker.tsx';
 import { Problem } from './Problem.tsx';
+import { confirmAction } from './ConfirmDialog.tsx';
 import {
   attachmentDownloadUrl,
   attachmentProblem,
@@ -828,7 +830,13 @@ export function ChatWorkspace({
   };
 
   const handleDeleteMessage = async (messageId: number) => {
-    if (!window.confirm('이 메시지를 지울까요?')) return;
+    const ok = await confirmAction({
+      title: '메시지 삭제',
+      message: '이 메시지를 지울까요?',
+      confirmLabel: '삭제',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setProblem(null);
     const snapshot = messages.find((m) => m.id === messageId) ?? null;
     if (editingId === messageId) {
@@ -952,7 +960,13 @@ export function ChatWorkspace({
   };
 
   const handleArchiveChannel = async (channel: ChatChannel) => {
-    if (!window.confirm(`${channelTitle(channel)} 채널을 목록에서 지울까요? 기존 대화 기록은 보존됩니다.`)) {
+    const ok = await confirmAction({
+      title: '채널 삭제',
+      message: `${channelTitle(channel)} 채널을 목록에서 지울까요? 기존 대화 기록은 보존됩니다.`,
+      confirmLabel: '삭제',
+      tone: 'danger',
+    });
+    if (!ok) {
       return;
     }
     setProblem(null);
@@ -1884,16 +1898,6 @@ export function ChatWorkspace({
                                     <button
                                       type="button"
                                       className="tf-chat-act-btn"
-                                      onClick={() =>
-                                        isPromoting ? setPromotingMsg(null) : startPromoteToTask(msg)
-                                      }
-                                      title="이 대화 내용을 바로 칸반 업무로 등록합니다"
-                                    >
-                                      업무로
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="tf-chat-act-btn"
                                       onClick={() => {
                                         setReplyTarget(msg);
                                         composerRef.current?.focus();
@@ -1901,27 +1905,50 @@ export function ChatWorkspace({
                                     >
                                       답글
                                     </button>
-                                    {editable && (
-                                      <>
+                                    <DropdownMenu.Root>
+                                      <DropdownMenu.Trigger asChild>
                                         <button
                                           type="button"
-                                          className="tf-chat-act-btn"
-                                          onClick={() => {
-                                            setEditingId(msg.id);
-                                            setEditDraft(msg.body);
-                                          }}
+                                          className="tf-chat-act-btn tf-chat-act-btn--more"
+                                          aria-label="메시지 더보기"
+                                          title="더보기"
                                         >
-                                          고치기
+                                          ⋯
                                         </button>
-                                        <button
-                                          type="button"
-                                          className="tf-chat-act-btn tf-chat-act-btn--danger"
-                                          onClick={() => void handleDeleteMessage(msg.id)}
-                                        >
-                                          지우기
-                                        </button>
-                                      </>
-                                    )}
+                                      </DropdownMenu.Trigger>
+                                      <DropdownMenu.Portal>
+                                        <DropdownMenu.Content className="menu" sideOffset={4} align="end">
+                                          <DropdownMenu.Item
+                                            className="menu__item"
+                                            onSelect={() =>
+                                              isPromoting ? setPromotingMsg(null) : startPromoteToTask(msg)
+                                            }
+                                          >
+                                            칸반 업무로 등록
+                                          </DropdownMenu.Item>
+                                          {editable && (
+                                            <>
+                                              <div className="menu__sep" />
+                                              <DropdownMenu.Item
+                                                className="menu__item"
+                                                onSelect={() => {
+                                                  setEditingId(msg.id);
+                                                  setEditDraft(msg.body);
+                                                }}
+                                              >
+                                                메시지 수정
+                                              </DropdownMenu.Item>
+                                              <DropdownMenu.Item
+                                                className="menu__item menu__item--danger"
+                                                onSelect={() => void handleDeleteMessage(msg.id)}
+                                              >
+                                                메시지 삭제
+                                              </DropdownMenu.Item>
+                                            </>
+                                          )}
+                                        </DropdownMenu.Content>
+                                      </DropdownMenu.Portal>
+                                    </DropdownMenu.Root>
                                   </div>
                                 </footer>
                               )}

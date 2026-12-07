@@ -11,6 +11,7 @@ import {
   useTracks,
 } from '../api/hooks.ts';
 import { apiFailureText } from '../api/client.ts';
+import { confirmAction } from './ConfirmDialog.tsx';
 import {
   AUDIO_PREFS_KEY,
   defaultAudioPrefs,
@@ -601,12 +602,28 @@ function MeetingRoom({
 
   const close = () => {
     const isRecording = started && myTrack?.status === 'recording';
-    const confirmText = isRecording
-      ? '녹음이 진행 중입니다. 먼저 녹음 탭에서 종료해 주세요. 그래도 닫을까요?'
+    const confirmOpts = isRecording
+      ? {
+          title: '녹음 중 회의 창 닫기',
+          message: '녹음이 진행 중입니다. 먼저 녹음 탭에서 종료해 주세요. 그래도 닫을까요?',
+          confirmLabel: '닫기',
+          tone: 'danger' as const,
+        }
       : started
-        ? '진행 중인 회의에서 나갈까요? 작게 두기를 누르면 통화를 유지한 채 다른 화면을 볼 수 있습니다.'
+        ? {
+            title: '회의 나가기',
+            message: '진행 중인 회의에서 나갈까요? 작게 두기를 누르면 통화를 유지한 채 다른 화면을 볼 수 있습니다.',
+            confirmLabel: '나가기',
+            tone: 'primary' as const,
+          }
         : null;
-    if (confirmText !== null && !window.confirm(confirmText)) {
+    if (confirmOpts !== null) {
+      void confirmAction(confirmOpts).then((ok) => {
+        if (!ok) return;
+        stopAllMedia();
+        publish(null);
+        if (state.opener?.isConnected) state.opener.focus();
+      });
       return;
     }
     stopAllMedia();
@@ -657,10 +674,10 @@ function MeetingRoom({
 
   const trackBadge =
     myTrack?.status === 'recording'
-      ? { text: `녹음 중 · 청크 ${myTrack.chunk_count}개`, tone: 'dc-rec-pill', recording: true }
+      ? { text: '녹음 중', tone: 'dc-rec-pill', recording: true }
       : myTrack?.status === 'completed'
-        ? { text: `녹음 완료 · 청크 ${myTrack.chunk_count}개`, tone: 'dc-badge dc-badge--ok', recording: false }
-        : { text: '녹음 전 · 녹음 탭에서 시작', tone: 'dc-badge', recording: false };
+        ? { text: '녹음 완료', tone: 'dc-badge dc-badge--ok', recording: false }
+        : { text: '녹음 전', tone: 'dc-badge', recording: false };
 
   const [elapsedSec, setElapsedSec] = useState(0);
   const recStartedMs = myTrack?.started_at ? Date.parse(myTrack.started_at) : NaN;
@@ -838,7 +855,7 @@ function MeetingRoom({
                               {
                                 value: 'single',
                                 title: '오프라인 대면',
-                                desc: '기기 1대 · 화자 자동 분류',
+                                desc: '기기 1대 · 발언자 자동 구분',
                               },
                             ] as const
                           ).map((opt) => (
@@ -1354,7 +1371,7 @@ function MeetingRoom({
                                           Boolean(remoteInfo?.speaking);
                                         const peerState =
                                           peerTrack?.status === 'recording'
-                                            ? `녹음 중 · 청크 ${peerTrack.chunk_count}개`
+                                            ? '녹음 중'
                                             : peerTrack?.status === 'completed'
                                               ? '녹음 완료'
                                               : remoteInfo?.state === 'connected'

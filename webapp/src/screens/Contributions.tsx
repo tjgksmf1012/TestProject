@@ -51,6 +51,7 @@ import {
   type Draft,
 } from '@lib/contribution/final.ts';
 import { Problem } from '../components/Problem.tsx';
+import { confirmAction } from '../components/ConfirmDialog.tsx';
 
 function csvCell(value: string | number): string {
   const raw = String(value);
@@ -351,10 +352,7 @@ export default function Contributions() {
       meta={
         <span className="meta-chips">
           <span className="meta-chip">
-            엔진 <strong>{team.algo_version}</strong>
-          </span>
-          <span className="meta-chip">
-            계산 <strong>{fmtComputedAt(team.computed_at)}</strong>
+            업데이트 <strong>{fmtComputedAt(team.computed_at)}</strong>
           </span>
         </span>
       }
@@ -506,7 +504,7 @@ export default function Contributions() {
                         **말은 사람마다 다른 확률로 번역된다**는 것입니다. 그래서
                         화면은 잰 값(20%p)을 앞세우고, "낮음" 은 사유 팝오버에
                         둡니다. 근거는 `design/redesign/06-텍스트-최소화-조사.md` R4. */}
-                    <Stat value={describeWidth(points)} label="모름" tone="unknown">
+                    <Stat value={describeWidth(points)} label="오차 범위" tone="unknown">
                       <Why about={`${name} — 이 숫자를 읽기 전에`} lines={whyLines} />
                     </Stat>
 
@@ -550,10 +548,11 @@ export default function Contributions() {
                 const name = nameOf(member.user_id, people, formerPeople);
                 const measured = !nothingMeasured(member);
                 const system = systemLabel(systemValues.get(member.user_id), measured);
+                const rangeText = describeRange(member);
                 return (
                   <label className="confirmbar__person" key={member.user_id}>
                     <span className="t13">{name}</span>
-                    <span className="confirmbar__sys">시스템 {system}</span>
+                    <span className="confirmbar__sys">참고 {rangeText}</span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                       <input
                         id={`final-${member.user_id}`}
@@ -562,7 +561,7 @@ export default function Contributions() {
                         readOnly={confirmBlock === 'not-allowed'}
                         aria-readonly={confirmBlock === 'not-allowed' || undefined}
                         placeholder={measured ? '값 입력' : '직접 입력'}
-                        aria-label={`${name} 확정값 (%) — 시스템 ${system}`}
+                        aria-label={`${name} 확정값 (%) — 참고 구간 ${rangeText} (중간값 ${system})`}
                         value={values[member.user_id] ?? ''}
                         onChange={(e) => {
                           if (confirmBlock === 'not-allowed') return;
@@ -597,14 +596,17 @@ export default function Contributions() {
                       type="button"
                       className="btn btn--ghost btn--sm"
                       style={{ fontSize: '11px', padding: '2px 8px', minHeight: '28px' }}
-                      title="각 팀원 칸에 시스템 참고값을 참고용으로 채워 넣습니다 (저장은 직접 확정 버튼을 눌러야 합니다)"
-                      onClick={() => {
+                      title="각 팀원 칸에 참고 구간 중간값을 참고용으로 채워 넣습니다 (저장은 직접 확정 버튼을 눌러야 합니다)"
+                      onClick={async () => {
                         const hasManual = Object.values(values).some((v) => v.trim() !== '');
-                        if (
-                          hasManual &&
-                          !window.confirm('이미 입력한 확정값을 시스템 참고값으로 덮어쓸까요?')
-                        ) {
-                          return;
+                        if (hasManual) {
+                          const ok = await confirmAction({
+                            title: '참고값으로 채우기',
+                            message: '이미 입력한 확정값을 시스템 참고값으로 덮어쓸까요?',
+                            confirmLabel: '덮어쓰기',
+                            tone: 'primary',
+                          });
+                          if (!ok) return;
                         }
                         if (confirm.isSuccess || confirm.isError) confirm.reset();
                         const next: Record<number, string> = {};
@@ -617,7 +619,7 @@ export default function Contributions() {
                         setValues((prev) => ({ ...prev, ...next }));
                       }}
                     >
-                      시스템 참고값 채우기
+                      참고값 채우기
                     </button>
                   )}
                 </div>
