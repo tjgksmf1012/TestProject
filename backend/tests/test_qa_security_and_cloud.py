@@ -886,3 +886,38 @@ def test_stt_api_transport_error_retries():
         segs = stt.transcribe_raw(b"\x1a\x45\xdf\xa3" + b"\x02" * 64)
     assert len(segs) == 1
     assert segs[0][2] == "복구됨"
+
+
+def test_vercel_json_does_not_override_attachment_csp():
+    import json
+    import re
+
+    from teamflow.api.main import _DEFAULT_CSP, _PERMISSIONS_POLICY
+
+    repo_root = Path(__file__).resolve().parents[2]
+    config = json.loads((repo_root / "vercel.json").read_text(encoding="utf-8"))
+
+    csp_rules = [
+        (rule["source"], h["value"])
+        for rule in config.get("headers", [])
+        for h in rule.get("headers", [])
+        if h.get("key", "").lower() == "content-security-policy"
+    ]
+    assert csp_rules, "vercel.json 에 Content-Security-Policy 규칙이 있어야 합니다"
+    for source, value in csp_rules:
+        pattern = re.compile(f"^{source}$")
+        assert pattern.match("/app/")
+        assert pattern.match("/call.html")
+        assert pattern.match("/health")
+        assert not pattern.match("/api/attachments/123"), (
+            "vercel.json 기본 CSP 가 /api/attachments/* 의 sandbox CSP 를 덮어쓰면 안 됩니다"
+        )
+        assert value == _DEFAULT_CSP
+
+    perm_values = [
+        h["value"]
+        for rule in config.get("headers", [])
+        for h in rule.get("headers", [])
+        if h.get("key", "").lower() == "permissions-policy"
+    ]
+    assert perm_values == [_PERMISSIONS_POLICY]
