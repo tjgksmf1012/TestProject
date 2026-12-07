@@ -442,7 +442,7 @@ def create_task(
             ).all()
         )
         if len(valid_ids) != len(clean_preds):
-            raise TaskError("이 프로젝트의 업무만 선행 업무로 지정할 수 없습니다")
+            raise TaskError("이 프로젝트의 업무만 선행 업무로 지정할 수 있습니다")
 
     start_val = (
         datetime.combine(start_date, datetime.min.time(), tzinfo=UTC) if start_date else None

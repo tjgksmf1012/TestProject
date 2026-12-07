@@ -6,19 +6,7 @@
    ========================================================================== */
 @import "tailwindcss";
 
-/* ---------- 폰트 (npm 패키지에서 복사 — CDN 은 이 환경 프록시가 막음) ---------- */
-@font-face {
-  font-family: "Pretendard Variable";
-  src: url("/app/fonts/PretendardVariable.woff2") format("woff2-variations");
-  font-weight: 45 920;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Wanted Sans Variable";
-  src: url("/app/fonts/WantedSansVariable.woff2") format("woff2-variations");
-  font-weight: 100 900;
-  font-display: swap;
-}
+/* ---------- 폰트 (Pretendard Variable 은 main.tsx 에서 동적 서브셋으로 로드) ---------- */
 @font-face {
   font-family: "JetBrains Mono";
   src: url("/app/fonts/JetBrainsMono-400.woff2") format("woff2");
@@ -28,7 +16,7 @@
 @font-face {
   font-family: "JetBrains Mono";
   src: url("/app/fonts/JetBrainsMono-500.woff2") format("woff2");
-  font-weight: 500;
+  font-weight: 500 700;
   font-display: swap;
 }
 
@@ -78,7 +66,7 @@
   /* ---------- 타이포 ---------- */
   --font-sans:    "Pretendard Variable", Pretendard, -apple-system,
                   BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, sans-serif;
-  --font-display: "Wanted Sans Variable", "Wanted Sans", var(--font-sans);
+  --font-display: var(--font-sans);
   --font-mono:    "JetBrains Mono", "IBM Plex Mono", ui-monospace,
                   "SF Mono", Consolas, monospace;
 
@@ -389,6 +377,8 @@ button.rail__item {
   font-size: var(--fs-16);
   font-weight: var(--fw-bold);
   letter-spacing: var(--ls-16);
+  min-width: 0;
+  flex: 0 1 auto;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1474,7 +1464,8 @@ details.disc > .disc__body {
 .evrow--cited { border-left: 2px solid var(--c-evidence); padding-left: var(--sp-5); }
 .evrow--around { border-left: 2px solid transparent; padding-left: var(--sp-5); }
 .evrow--around .evrow__text { color: var(--c-ink-muted); }
-.evrow--around .evrow__meta { opacity: .75; }
+.evrow--around .evrow__meta { color: var(--c-ink-muted); }
+.evrow--around .btn--ghost { color: var(--c-ink); }
 
 /* ==========================================================================
    화면 — 프로젝트 설정 (상단 탭 + 아래 판, v2 F11)
@@ -3606,7 +3597,11 @@ a.chain__link:hover { border-color: var(--c-evidence); }
    Modern Workspace Top Toolbar, Home Bento Grid & Decluttered Health Cards
    ========================================================================== */
 .tf-toolbar {
+  display: inline-flex;
+  align-items: center;
   gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
 }
 
 .tf-search-pill {
@@ -4147,7 +4142,11 @@ input[type="checkbox"] {
 }
 
 .tf-toolbar {
+  display: inline-flex;
+  align-items: center;
   gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
 }
 
 .kboard-actions {
@@ -5145,6 +5144,13 @@ input[type="checkbox"] {
   display: flex;
   flex-direction: column;
 }
+.dc-call-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 129;
+  background: rgba(15, 17, 23, 0.56);
+  backdrop-filter: blur(2px);
+}
 .dc-call-shell--portal {
   position: fixed;
   left: 50%;
@@ -5488,8 +5494,41 @@ input[type="checkbox"] {
   border-color: var(--c-line);
 }
 .dc-pip--room {
-  width: min(390px, calc(100vw - 24px));
+  top: 8px;
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  transform: translateX(-50%);
+  width: auto;
+  max-width: min(560px, calc(100vw - 120px));
+  padding: 6px 12px;
+  gap: 10px;
   z-index: 120;
+  flex-wrap: nowrap;
+}
+.dc-pip--room .dc-pip__hdr {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  min-width: 0;
+}
+.dc-pip--room .dc-pip__body {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+}
+.dc-pip--room .dc-pip__live {
+  max-width: 14ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+body:has(.meeting-mini) .pane__body {
+  padding-bottom: 84px;
 }
 .dc-pip__body {
   display: flex;
@@ -8506,8 +8545,18 @@ body {
     padding: 0 12px;
     font-size: var(--fs-12);
   }
-  .meeting-mini {
-    bottom: calc(74px + env(safe-area-inset-bottom));
+  .meeting-mini,
+  .dc-pip--room {
+    top: auto;
+    left: 8px;
+    right: 8px;
+    transform: none;
+    width: auto;
+    max-width: none;
+    bottom: calc(66px + env(safe-area-inset-bottom, 0px));
+    padding: 8px 12px;
+    flex-wrap: wrap;
+    justify-content: space-between;
   }
 }
 
@@ -8534,12 +8583,19 @@ body {
   .tf-search-pill,
   .tf-call-pill,
   .tf-icon-pill,
+  .tf-toolbar .tf-search-pill,
+  .tf-toolbar .tf-call-pill,
+  .tf-toolbar .tf-icon-pill,
   .btn--sm,
   .kboard-filter-chip,
   .mobile-col-pill {
     min-height: var(--tap);
   }
-  .why,
+  .tf-toolbar .tf-search-pill,
+  .tf-toolbar .tf-call-pill,
+  .tf-toolbar .tf-icon-pill {
+    min-width: var(--tap);
+  }
   .col__add-btn,
   .kcard__menu-btn,
   .tf-icon-pill--square,
@@ -8554,6 +8610,19 @@ body {
   .tf-lounge-ch-pill--voice {
     border: 2px solid Highlight;
     font-weight: var(--fw-bold);
+  }
+  .ribbon {
+    border: 1px solid CanvasText;
+  }
+  .ribbon__seg--known {
+    forced-color-adjust: none;
+    background: Highlight;
+    border: 2px solid Highlight;
+  }
+  .ribbon__seg--unknown {
+    forced-color-adjust: none;
+    background: Canvas;
+    border: 2px dashed CanvasText;
   }
 }
 

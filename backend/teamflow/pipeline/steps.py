@@ -42,6 +42,8 @@ class LoadedTrack:
     raw_audio_bytes: bytes | None = None
     raw_audio_mime: str | None = None
     raw_audio_chunks: tuple[bytes, ...] = ()
+    raw_chunk_offsets_ms: tuple[int, ...] = ()
+    duration_ms: int = 0
 
 
 @dataclass(frozen=True, slots=True)

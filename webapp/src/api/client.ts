@@ -47,17 +47,64 @@ async function parseFailure(res: Response): Promise<ApiError> {
   return new ApiError(res.status, fallback, null);
 }
 
+type UnauthorizedHandler = () => void;
+let onUnauthorizedHandler: UnauthorizedHandler | null = null;
+
+/** 전역 401 감지 훅 등록 — React Query 바깥의 직접 api 호출(채팅·활동기록 등)도 세션 만료를 즉시 반영합니다. */
+export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
+  onUnauthorizedHandler = handler;
+}
+
+function notifyUnauthorizedIfNeeded(path: string, status: number): void {
+  if (status !== 401 || onUnauthorizedHandler === null) return;
+  if (
+    path.startsWith('/api/auth/me') ||
+    path.startsWith('/api/auth/login') ||
+    path.startsWith('/api/auth/signup')
+  ) {
+    return;
+  }
+  onUnauthorizedHandler();
+}
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+const UPLOAD_TIMEOUT_MS = 120_000;
+
+async function parseJsonSafe<T>(res: Response): Promise<T> {
+  if (res.status === 204) return undefined as T;
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new ApiError(res.status, '서버 응답을 해석하지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
+  }
+}
+
 async function request<T>(
   method: string,
   path: string,
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
+  const timeoutCtrl = new AbortController();
+  let timedOut = false;
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    timeoutCtrl.abort();
+  }, DEFAULT_TIMEOUT_MS);
+  const onCallerAbort = () => timeoutCtrl.abort();
+  if (signal) {
+    if (signal.aborted) {
+      window.clearTimeout(timer);
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
   const init: RequestInit = {
     method,
     credentials: 'same-origin',
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-    signal,
+    signal: timeoutCtrl.signal,
   };
   if (body !== undefined) init.body = JSON.stringify(body);
 
@@ -65,16 +112,22 @@ async function request<T>(
   try {
     res = await fetch(path, init);
   } catch (err) {
-    if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+    if (!timedOut && (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError'))) {
       throw err;
     }
+    if (timedOut) {
+      throw new ApiError(0, '서버 응답이 지연되고 있습니다. 잠시 뒤 다시 시도해 주세요.');
+    }
     throw new ApiError(0, '서버에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도하세요.');
+  } finally {
+    window.clearTimeout(timer);
+    signal?.removeEventListener('abort', onCallerAbort);
   }
   if (!res.ok) {
+    notifyUnauthorizedIfNeeded(path, res.status);
     throw await parseFailure(res);
   }
-  if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+  return parseJsonSafe<T>(res);
 }
 
 async function upload<T>(
@@ -82,6 +135,13 @@ async function upload<T>(
   file: Blob,
   headers: Record<string, string> = {},
 ): Promise<T> {
+  const timeoutCtrl = new AbortController();
+  let timedOut = false;
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    timeoutCtrl.abort();
+  }, UPLOAD_TIMEOUT_MS);
+
   let res: Response;
   try {
     res = await fetch(path, {
@@ -89,15 +149,21 @@ async function upload<T>(
       credentials: 'same-origin',
       headers,
       body: file,
+      signal: timeoutCtrl.signal,
     });
   } catch {
+    if (timedOut) {
+      throw new ApiError(0, '파일 업로드 시간이 초과되었습니다. 파일 크기를 확인하고 다시 시도해 주세요.');
+    }
     throw new ApiError(0, '서버에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도하세요.');
+  } finally {
+    window.clearTimeout(timer);
   }
   if (!res.ok) {
+    notifyUnauthorizedIfNeeded(path, res.status);
     throw await parseFailure(res);
   }
-  if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+  return parseJsonSafe<T>(res);
 }
 
 export const api = {

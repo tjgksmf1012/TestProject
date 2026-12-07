@@ -241,6 +241,20 @@ def _people(
             )
         ).all()
     }
+    # 확정 당시 ScoreResult 스냅샷 구간 조회 — 확정 이후 새 활동이 추가돼
+    # 라이브 구간이 이동해도 당시 구간 내 확정값 때문에 보고서가 400으로 실패하면 안 된다.
+    final_run_ids = {f.run_id for f in finals.values() if f.run_id is not None}
+    snapshot_ranges: dict[tuple[int, int], tuple[float, float]] = {}
+    if final_run_ids:
+        for run_id, uid, r_low, r_high in session.execute(
+            select(
+                m.ScoreResult.run_id,
+                m.ScoreResult.user_id,
+                m.ScoreResult.range_low,
+                m.ScoreResult.range_high,
+            ).where(m.ScoreResult.run_id.in_(final_run_ids))
+        ).all():
+            snapshot_ranges[(int(run_id), int(uid))] = (float(r_low), float(r_high))
 
     people: list[period_builder.Person] = []
     for user_id, score in result.members.items():
@@ -266,20 +280,40 @@ def _people(
         #    같은 판단이 파이썬·TS 두 벌이라 `contribution/measured_cases.json`
         #    을 두 검사가 같이 읽습니다(결함 345 의 방법).
         measured = bool(score.categories)
+        r_low = round(score.range_low, 1) if measured else None
+        r_high = round(score.range_high, 1) if measured else None
+        f_val = round(float(final.final_value), 1) if final else None
+        f_reason = final.reason if final else None
+        if (
+            final is not None
+            and f_val is not None
+            and r_low is not None
+            and r_high is not None
+            and (f_val < r_low or f_val > r_high)
+            and not (f_reason or "").strip()
+        ):
+            snap = snapshot_ranges.get((int(final.run_id), user_id))
+            if (
+                snap is not None
+                and (snap[0] - 0.15) <= float(final.final_value) <= (snap[1] + 0.15)
+            ):
+                f_reason = "확정 당시 계산 구간 내 참고값 (이후 활동 추가됨)"
+            elif abs(float(final.final_value) - float(final.system_value)) <= 0.15:
+                f_reason = "확정 당시 시스템 참고값 (이후 활동 추가됨)"
         people.append(
             period_builder.Person(
                 name=names.get(user_id, f"#{user_id}"),
                 role=profiles.describe_role_shares(shares.get(user_id), score.role),
                 measured=measured,
-                range_low=round(score.range_low, 1) if measured else None,
-                range_high=round(score.range_high, 1) if measured else None,
+                range_low=r_low,
+                range_high=r_high,
                 confidence=round(score.confidence.value, 2) if measured else None,
                 confidence_label=score.confidence.label if measured else None,
                 reasons=list(score.confidence.reasons),
                 evidence_count=len(score.evidence_ids),
                 gaps=gaps if measured else (gaps or ["활동 기록이 없어 잴 수 없었습니다"]),
-                final_value=round(float(final.final_value), 1) if final else None,
-                final_reason=final.reason if final else None,
+                final_value=f_val,
+                final_reason=f_reason,
             )
         )
     return people

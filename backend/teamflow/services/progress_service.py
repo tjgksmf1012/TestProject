@@ -41,9 +41,17 @@
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
+
+_DEFAULT_LOCAL_REDIS = "redis://localhost:6379/0"
+_CIRCUIT_OPEN_SECONDS = 30.0
+_client_lock = threading.Lock()
+_clients_by_url: dict[str, object] = {}
+_circuit_open_until: dict[str, float] = {}
 
 #: `pipeline/steps.py` 의 `RedisProgress` 가 쓰는 키. **두 곳이 같아야
 #: 합니다** — 한쪽만 바꾸면 읽는 쪽이 조용히 빈 값을 받습니다.
@@ -88,6 +96,22 @@ def parse_progress(raw: object) -> Progress | None:
     return Progress(stage=stage, percent=percent, detail=str(raw.get("detail") or ""))
 
 
+def mark_redis_failed(redis_url: str | None) -> None:
+    """연결 실패 시 30초간 서킷을 열어 매 요청 1초 블로킹을 방지한다."""
+    if not redis_url:
+        return
+    with _client_lock:
+        _circuit_open_until[redis_url] = time.monotonic() + _CIRCUIT_OPEN_SECONDS
+
+
+def is_redis_circuit_open(redis_url: str | None) -> bool:
+    if not redis_url:
+        return True
+    with _client_lock:
+        until = _circuit_open_until.get(redis_url, 0.0)
+        return time.monotonic() < until
+
+
 def read_progress(client: object, meeting_id: int) -> Progress | None:
     """Redis 에서 읽는다. **없거나 못 읽으면 `None`.**
 
@@ -99,6 +123,9 @@ def read_progress(client: object, meeting_id: int) -> Progress | None:
     try:
         raw = client.hgetall(progress_key(meeting_id))  # type: ignore[attr-defined]
     except Exception as exc:  # 진행률 때문에 화면이 죽으면 안 된다
+        redis_url = getattr(client, "_tf_redis_url", None)
+        if isinstance(redis_url, str):
+            mark_redis_failed(redis_url)
         logger.warning("meeting=%s 진행률을 읽지 못했습니다: %s", meeting_id, exc)
         return None
     return parse_progress(raw)
@@ -108,33 +135,46 @@ _client_cache: list[object] = []
 
 
 def progress_client(redis_url: str | None) -> object | None:
-    """진행률을 읽을 Redis 클라이언트. **없으면 `None`.**
+    """진행률을 읽을 Redis 클라이언트. **없거나 서킷이 열려 있으면 `None`.**
 
     ⚠️ 여기서 예외를 던지면 안 됩니다. Redis 는 이 시스템의 **선택
     부품**입니다 — 없어도 회의는 열리고 녹음은 되고 기여도는 나옵니다.
     진행률만 못 보는 것이지, 그것 때문에 API 가 죽으면 안 됩니다.
-
-    클라이언트는 한 번만 만듭니다. 요청마다 만들면 연결 풀이 요청 수만큼
-    생깁니다.
     """
     if _client_cache:
         return _client_cache[0]
-    if not redis_url:
+    cleaned = (redis_url or "").strip()
+    if not cleaned:
         return None
-    try:
-        import redis as redis_lib
+    from teamflow.config import get_settings
 
-        client = redis_lib.Redis.from_url(
-            redis_url,
-            decode_responses=True,
-            socket_connect_timeout=1.0,
-            socket_timeout=1.0,
-        )
-    except Exception as exc:  # Redis 는 선택 부품이다
-        logger.warning("진행률용 Redis 를 만들지 못했습니다: %s", exc)
+    settings = get_settings()
+    if cleaned == _DEFAULT_LOCAL_REDIS and not settings.redis_pubsub_enabled:
+        # 기본 로컬 URL이면서 Pub/Sub 도 비활성인 환경(로컬 SQLite/테스트 등)에서는
+        # 매 요청마다 죽은 localhost:6379 로 1초 TCP 타임아웃을 낭비하지 않는다.
         return None
-    _client_cache.append(client)
-    return client
+    if is_redis_circuit_open(cleaned):
+        return None
+    with _client_lock:
+        existing = _clients_by_url.get(cleaned)
+        if existing is not None:
+            return existing
+        try:
+            import redis as redis_lib
+
+            client = redis_lib.Redis.from_url(
+                cleaned,
+                decode_responses=True,
+                socket_connect_timeout=0.5,
+                socket_timeout=0.5,
+            )
+            client._tf_redis_url = cleaned  # type: ignore[attr-defined]
+        except Exception as exc:  # Redis 는 선택 부품이다
+            _circuit_open_until[cleaned] = time.monotonic() + _CIRCUIT_OPEN_SECONDS
+            logger.warning("진행률용 Redis 를 만들지 못했습니다: %s", exc)
+            return None
+        _clients_by_url[cleaned] = client
+        return client
 
 
 #: 단계 이름을 사람의 말로. **우리 용어를 화면에 내보내지 않습니다.**

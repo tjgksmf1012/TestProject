@@ -355,16 +355,7 @@ const VARIANT_SIGNATURES = `() => {
  *    낡는 것도 잽니다** — 더 이상 뭉개지지 않으면 이 표에서 빼라고
  *    빨개집니다 (결함 306 이 라우트 예외에서 정한 방법).
  */
-const EXCUSED = new Map([
-  [
-    'mod:ribbon__seg',
-    '리본의 채움은 고대비에서 사라지지만 값은 옆 「?」 팝오버가 글자로 '
-      + '나릅니다(「확신 45% · 모름 55%」). 「지우지 않고 한 겹 아래로」는 '
-      + 'docs/22 처방 ③ 의 기록된 결정이고, 레인 3 이 눌러서 확인했습니다. '
-      + '⛔ 이 자는 **눌러야 나오는 것을 못 봅니다** — 그래서 규칙이 아니라 '
-      + '예외입니다.',
-  ],
-]);
+const EXCUSED = new Map();
 
 const PORT = Number(process.env.SMOKE_PORT ?? 8899);
 const BASE = process.env.SMOKE_BASE ?? `http://127.0.0.1:${PORT}`;

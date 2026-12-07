@@ -186,11 +186,11 @@ def plan_relay(state: RoomState, *, sender: Peer, message: dict) -> Relay:
     if kind not in RELAYED_KINDS:
         # 허용 목록에 없으면 버립니다. 이 통로로 아무 JSON 이나 나르면
         # 기록되지 않는 메신저가 됩니다.
-        return Relay(False, "unknown_kind", f"중계하지 않는 종류입니다: {kind!r}")
+        return Relay(False, "unknown_kind", "지원하지 않는 통화 신호입니다")
 
     target_id = message.get("to")
-    if not isinstance(target_id, int):
-        return Relay(False, "no_target", "받을 사람(`to`)이 없습니다")
+    if not isinstance(target_id, int) or isinstance(target_id, bool):
+        return Relay(False, "no_target", "전달할 상대방 정보가 없습니다")
 
     if target_id == sender.user_id:
         # 자기 자신에게 보내는 것은 의미가 없고, 반사 루프를 만듭니다.

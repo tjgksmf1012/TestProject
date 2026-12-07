@@ -951,3 +951,11 @@ PRESENCE_LABEL: dict[PresenceStatus, str] = {
     PresenceStatus.OFFLINE: "오프라인",
     PresenceStatus.IN_MEETING: "회의 중",
 }
+
+
+class DecisionStatus(StrEnum):
+    """회의 결정 사항의 상태 (`decisions.status`)."""
+
+    ACTIVE = "active"
+    SUPERSEDED = "superseded"
+    WITHDRAWN = "withdrawn"

@@ -100,10 +100,13 @@ FACE_MATCH_MARGIN = 0.08
 
 
 def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
+    import math
+
     denom = float(np.linalg.norm(a) * np.linalg.norm(b))
-    if denom == 0:
+    if not math.isfinite(denom) or denom == 0.0:
         return 0.0
-    return float(np.dot(a, b) / denom)
+    score = float(np.dot(a, b) / denom)
+    return score if math.isfinite(score) else 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +126,8 @@ def match_face(
 
     Returns: ``(user_id, score, reason)``. 확신이 없으면 user_id 는 None.
     """
+    import math
+
     if not enrolled:
         return None, 0.0, "등록된 얼굴이 없습니다"
 
@@ -132,8 +137,12 @@ def match_face(
     )
     best_score, best = scored[0]
 
-    if best_score < threshold:
-        return None, best_score, f"임계값 미달 (최고 유사도 {best_score:.2f})"
+    if not math.isfinite(best_score) or best_score < threshold:
+        return None, 0.0 if not math.isfinite(best_score) else best_score, (
+            f"임계값 미달 (최고 유사도 {best_score:.2f})"
+            if math.isfinite(best_score)
+            else "유효하지 않은 임베딩 값"
+        )
 
     if len(scored) >= 2 and best_score - scored[1][0] < margin:
         return (

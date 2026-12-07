@@ -65,7 +65,7 @@ def as_utc(at: datetime) -> datetime:
     이 저장소는 naive datetime 을 **UTC 로만** 저장하므로 이 가정은
     안전합니다. `local_date` 가 같은 이유로 같은 가정을 씁니다.
     """
-    return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+    return at.astimezone(UTC) if at.tzinfo is not None else at.replace(tzinfo=UTC)
 
 
 def local_time(at: datetime) -> datetime:

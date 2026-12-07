@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import select
@@ -169,14 +169,62 @@ def purge_expired_audio(
         report.deleted_assets.append(asset.id)
         report.freed_bytes += size or (asset.bytes or 0)
 
+        meeting = session.get(m.Meeting, asset.meeting_id)
         session.add(
             m.AuditLog(
-                project_id=None,
+                project_id=None,  # 시스템 정기 파기는 활동 화면(사람 결정 목록)에 섞지 않는다
                 actor_id=None,  # 시스템 작업
                 action="audio_deleted",
                 target=f"audio_assets/{asset.id}",
                 before={"storage_key": asset.storage_key, "kind": asset.kind},
-                after={"deleted_at": now.isoformat(), "reason": "retention_expired"},
+                after={
+                    "deleted_at": now.isoformat(),
+                    "reason": "retention_expired",
+                    "project_id": meeting.project_id if meeting is not None else None,
+                },
+                at=now,
+            )
+        )
+
+    # 녹음 도중 탭을 닫아 complete_track / AudioAsset 등록 없이 30일 이상 방치된
+    # 미완료 트랙의 원본 오디오 조각도 법적 보존기간에 맞춰 파기한다 (BE-CLD-02).
+    cutoff = now - timedelta(days=30)
+    abandoned_tracks = session.scalars(
+        select(m.MeetingTrack).where(
+            m.MeetingTrack.ended_at.is_(None),
+            m.MeetingTrack.started_at <= cutoff,
+        )
+    ).all()
+    for track in abandoned_tracks:
+        storage_key = f"meetings/{track.meeting_id}/tracks/{track.id}"
+        has_asset = session.scalar(
+            select(m.AudioAsset.id).where(m.AudioAsset.track_id == track.id).limit(1)
+        )
+        if has_asset is not None:
+            continue
+        if dry_run:
+            continue
+        removed, size, error = _safe_remove(storage_root, storage_key)
+        if error:
+            report.failed[track.id] = error
+            logger.error("방치 트랙 오디오 삭제 실패 track=%s: %s", track.id, error)
+            continue
+        track.ended_at = now
+        track.status = "aborted"
+        report.freed_bytes += size
+        meeting = session.get(m.Meeting, track.meeting_id)
+        session.add(
+            m.AuditLog(
+                project_id=None,
+                actor_id=None,
+                action="audio_deleted",
+                target=f"meeting_tracks/{track.id}",
+                before={"storage_key": storage_key, "kind": "abandoned_chunks"},
+                after={
+                    "deleted_at": now.isoformat(),
+                    "reason": REASON_RETENTION_EXPIRED,
+                    "project_id": meeting.project_id if meeting is not None else None,
+                },
                 at=now,
             )
         )
@@ -486,6 +534,8 @@ def purge_expired_attachments(
         report.deleted_assets.append(att.id)
         report.freed_bytes += size or att.size_bytes
 
+        msg = session.get(m.Message, att.message_id)
+        channel = session.get(m.Channel, msg.channel_id) if msg is not None else None
         session.add(
             m.AuditLog(
                 project_id=None,
@@ -493,7 +543,11 @@ def purge_expired_attachments(
                 action="attachment_deleted",
                 target=f"chat_attachments/{att.id}",
                 before={"filename": att.filename, "kind": att.kind},
-                after={"deleted_at": now.isoformat(), "reason": REASON_RETENTION_EXPIRED},
+                after={
+                    "deleted_at": now.isoformat(),
+                    "reason": REASON_RETENTION_EXPIRED,
+                    "project_id": channel.project_id if channel is not None else None,
+                },
                 at=now,
             )
         )

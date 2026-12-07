@@ -129,13 +129,15 @@ export default function Search() {
 
   const isFetching = searchQuery.isFetching || chatQuery.isFetching;
   const cannotLoad =
-    searchQuery.error != null
-      ? describeLoadFailure('검색 결과', statusOf(searchQuery.error))
-      : chatQuery.error != null
-        ? describeLoadFailure('채팅 검색 결과', statusOf(chatQuery.error))
-        : membersQuery.error != null && statusOf(membersQuery.error) !== null
-          ? describeLoadFailure('팀원 목록', statusOf(membersQuery.error))
-          : null;
+    validProjectId === undefined
+      ? describeLoadFailure('프로젝트', 404)
+      : searchQuery.error != null
+        ? describeLoadFailure('검색 결과', statusOf(searchQuery.error))
+        : chatQuery.error != null
+          ? describeLoadFailure('채팅 검색 결과', statusOf(chatQuery.error))
+          : membersQuery.error != null && statusOf(membersQuery.error) !== null
+            ? describeLoadFailure('팀원 목록', statusOf(membersQuery.error))
+            : null;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

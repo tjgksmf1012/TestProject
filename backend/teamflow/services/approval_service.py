@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from teamflow.clock import local_date
@@ -47,8 +47,10 @@ def _to_domain(row: m.MeetingTaskCandidate) -> StoredCandidate:
 def load_candidates(
     session: Session, meeting_id: int, *, for_update: bool = False
 ) -> dict[int, StoredCandidate]:
-    stmt = select(m.MeetingTaskCandidate).where(
-        m.MeetingTaskCandidate.meeting_id == meeting_id
+    stmt = (
+        select(m.MeetingTaskCandidate)
+        .where(m.MeetingTaskCandidate.meeting_id == meeting_id)
+        .order_by(m.MeetingTaskCandidate.id)
     )
     if for_update:
         stmt = stmt.with_for_update()
@@ -99,27 +101,61 @@ def review_candidates(
         today=today,
     )
 
-    # 1) 후보 상태 반영
-    by_id = {c.id: c for c in outcome.updated}
-    if by_id:
-        rows = session.scalars(
-            select(m.MeetingTaskCandidate).where(
-                m.MeetingTaskCandidate.id.in_(by_id.keys())
-            )
-        ).all()
-        for row in rows:
-            updated = by_id[row.id]
-            row.title = updated.title
-            row.assignee_id = updated.assignee_id
-            row.deadline = (
-                datetime.combine(updated.deadline, datetime.min.time(), tzinfo=UTC)
-                if updated.deadline
-                else None
-            )
-            row.review_status = updated.status.value
-            row.reviewed_by = updated.reviewed_by
+    # 1) 후보 상태 원자적 CAS 반영 (`review_status == 'pending'` 인 행만 선점).
+    #    SQLite 에서는 `with_for_update()` 가 무시되므로, 동일 후보에 동시 승인 요청이
+    #    들어왔을 때 1건만 `rowcount == 1` 로 선점해 칸반 업무 중복 생성을 원천 차단한다.
+    from teamflow.meeting.approval import ApprovalError
 
-    # 2) 승인된 것만 업무로 만든다.
+    claimed_ids: set[int] = set()
+    kept_ids: set[int] = set()
+    raced_failures: dict[int, tuple[ApprovalError, ...]] = dict(outcome.failures)
+    raced_any = False
+    for updated in outcome.updated:
+        prev = candidates.get(updated.id)
+        if prev is not None and prev.status is not CandidateStatus.PENDING:
+            # 이미 처리된 후보에 대한 동일 방향 멱등 요청 — DB 재기록 없이 유지
+            kept_ids.add(updated.id)
+            continue
+        deadline_dt = (
+            datetime.combine(updated.deadline, datetime.min.time(), tzinfo=UTC)
+            if updated.deadline
+            else None
+        )
+        res = session.execute(
+            update(m.MeetingTaskCandidate)
+            .where(
+                m.MeetingTaskCandidate.id == updated.id,
+                m.MeetingTaskCandidate.review_status == CandidateStatus.PENDING.value,
+            )
+            .values(
+                title=updated.title,
+                assignee_id=updated.assignee_id,
+                deadline=deadline_dt,
+                review_status=updated.status.value,
+                reviewed_by=updated.reviewed_by,
+            )
+        )
+        if res.rowcount == 1:
+            claimed_ids.add(updated.id)
+            kept_ids.add(updated.id)
+        else:
+            raced_any = True
+            raced_failures[updated.id] = (ApprovalError.ALREADY_APPROVED,)
+
+    if claimed_ids:
+        # update() 로 직접 수정한 행의 ORM 캐시를 최신 상태로 동기화
+        session.expire_all()
+
+    if raced_any:
+        claimed_targets = {f"meeting_task_candidates/{cid}" for cid in claimed_ids}
+        outcome = BatchOutcome(
+            updated=[c for c in outcome.updated if c.id in kept_ids],
+            approved=[t for t in outcome.approved if t.origin_candidate_id in claimed_ids],
+            audit=[a for a in outcome.audit if a.target in claimed_targets],
+            failures=raced_failures,
+        )
+
+    # 2) 선점(CAS 성공)되어 승인된 것만 업무로 만든다.
     #    승인 없이 tasks 에 쓰는 경로는 이 함수 어디에도 없다 — 그게 불변식이다.
     created: dict[int, m.Task] = {}
     first_assignee: dict[int, int | None] = {}

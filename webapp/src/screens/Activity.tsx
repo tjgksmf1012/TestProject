@@ -60,7 +60,11 @@ export default function Activity() {
   }, [validProjectId]);
 
   const cannotLoad =
-    activity.error == null ? null : describeLoadFailure('활동 기록', statusOf(activity.error));
+    validProjectId === undefined
+      ? describeLoadFailure('프로젝트', 404)
+      : activity.error == null
+        ? null
+        : describeLoadFailure('활동 기록', statusOf(activity.error));
 
   const entries = useMemo(() => {
     const base = activity.data ?? [];

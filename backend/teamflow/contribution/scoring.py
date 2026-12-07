@@ -487,6 +487,18 @@ def score_team(
 
     confidence = compute_confidence(coverage)
 
+    # 카테고리별 측정 가능 인원 수 — 일부 팀원이 측정 불가(MeasurementGap)인
+    # 영역에서 측정된 팀원의 team_share 합이 1.0 으로 몰려 미측정 팀원이
+    # 부당한 불이익을 받지 않도록 중립 비율(measurable / total)로 보정한다.
+    unmeasured_by_user: dict[int, set[Category]] = {
+        uid: {g.category for g in gaps.get(uid, [])} for uid in users
+    }
+    measurable_counts: dict[Category, int] = {
+        c: sum(1 for uid in users if c not in unmeasured_by_user[uid])
+        for c in active
+    }
+    total_users = max(1, len(users))
+
     weighted: dict[int, float] = {}
     category_scores: dict[int, dict[Category, CategoryScore]] = {}
 
@@ -494,12 +506,13 @@ def score_team(
         profile = profiles[uid]
         # 측정하지 못한 영역은 이 사람의 계산에서 뺀다. 남기면 0점이 되고,
         # 0점은 "안 했다"는 뜻이 되어버린다 — 우리가 아는 건 "모른다" 뿐이다.
-        unmeasured = {g.category for g in gaps.get(uid, [])}
+        unmeasured = unmeasured_by_user[uid]
         scored_categories = [c for c in active if c not in unmeasured]
 
-        # 전부 측정 불가면 뺄 수 없다. 그때는 원래대로 두고 표시만 한다 —
-        # 아무 카테고리도 없으면 점수 자체를 만들 수 없기 때문이다.
-        if not scored_categories:
+        # 전부 측정 불가일 때: 실제 기록된 원시 활동이 하나라도 있으면 원래대로
+        # 계산하되, 기록된 활동 자체가 0이면 0.00%로 위장하지 않고 빈 범주
+        # (measured=False, 측정 불가)로 남긴다 (불변식 ③).
+        if not scored_categories and any(raws[uid][c] > 0 for c in active):
             scored_categories = active
 
         # 이 멤버의 가중치를 측정 가능한 카테고리에 대해서만 재정규화
@@ -510,12 +523,16 @@ def score_team(
         for category in scored_categories:
             base_weight = profile.weight(category)
             norm_weight = base_weight / active_weight_total if active_weight_total > 0 else 0.0
-            share = raws[uid][category] / team_totals[category]
+            raw_share = raws[uid][category] / team_totals[category]
+            m_count = measurable_counts.get(category, total_users)
+            # 미측정 인원이 있는 영역은 측정 인원 비율만큼 스케일링해 중립 기준선(1/N)을 맞춘다.
+            neutral_scale = (m_count / total_users) if 0 < m_count < total_users else 1.0
+            share = raw_share * neutral_scale
             total += norm_weight * share
             member_categories[category] = CategoryScore(
                 category=category,
                 raw=raws[uid][category],
-                team_share=share,
+                team_share=raw_share,
                 weight=norm_weight,
                 evidence_ids=evidences[uid][category],
                 event_count=counts[uid][category],

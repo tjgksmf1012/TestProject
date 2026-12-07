@@ -104,7 +104,11 @@ export default function Calendar() {
   }, [validProjectId, today]);
 
   const cannotLoad =
-    cal.error == null ? null : describeLoadFailure('일정', statusOf(cal.error));
+    validProjectId === undefined
+      ? describeLoadFailure('프로젝트', 404)
+      : cal.error == null
+        ? null
+        : describeLoadFailure('일정', statusOf(cal.error));
 
   const cells = useMemo(
     () => monthGrid(at.year, at.month, cal.data ?? []),

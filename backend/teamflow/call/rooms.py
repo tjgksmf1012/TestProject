@@ -22,6 +22,7 @@ WebRTC 연결이 성립하지 않습니다. 여기서 검증되는 것은 **주�
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -85,6 +86,9 @@ class CallRooms:
     def __init__(self) -> None:
         self._states: dict[int, RoomState] = {}
         self._senders: dict[str, Send] = {}
+        self._closers: dict[str, Callable[[int, str], Awaitable[None]]] = {}
+        # connection_id -> (project_id, user_id)
+        self._conn_project: dict[str, tuple[int, int]] = {}
         self._lock = asyncio.Lock()
         self._instance_id = uuid4().hex
         self._bus: PubSubBus | None = None
@@ -94,14 +98,29 @@ class CallRooms:
         await bus.subscribe("teamflow:call:*", self._on_bus_message)
 
     async def detach_bus(self) -> None:
+        bus = self._bus
         self._bus = None
+        if bus is not None and hasattr(bus, "unsubscribe"):
+            await bus.unsubscribe("teamflow:call:*", self._on_bus_message)
 
     async def _on_bus_message(self, _channel: str, message: dict[str, Any]) -> None:
         if message.get("origin") == self._instance_id:
             return
         kind = message.get("kind")
+        if kind == "evict_user":
+            pid = message.get("project_id")
+            uid = message.get("user_id")
+            if (
+                isinstance(pid, int)
+                and not isinstance(pid, bool)
+                and isinstance(uid, int)
+                and not isinstance(uid, bool)
+            ):
+                reason = str(message.get("reason") or "권한이 회수되었습니다")
+                await self._evict_user_local(pid, uid, reason=reason)
+            return
         meeting_id = message.get("meeting_id")
-        if not isinstance(meeting_id, int):
+        if not isinstance(meeting_id, int) or isinstance(meeting_id, bool):
             return
 
         if kind == "peer_join" and isinstance(message.get("peer"), dict):
@@ -174,7 +193,7 @@ class CallRooms:
             payload = message.get("payload")
             if send is not None and isinstance(payload, dict):
                 try:
-                    await send(payload)
+                    await asyncio.wait_for(send(payload), timeout=3.0)
                 except Exception:
                     logger.debug(
                         "원격 중계 전송 실패 connection=%s", message["to_connection"]
@@ -183,12 +202,21 @@ class CallRooms:
     def state(self, meeting_id: int) -> RoomState:
         return self._states.get(meeting_id) or RoomState(meeting_id=meeting_id)
 
-    async def try_join(self, peer: Peer, meeting_id: int, send: Send) -> Decision:
+    async def try_join(
+        self,
+        peer: Peer,
+        meeting_id: int,
+        send: Send,
+        *,
+        project_id: int | None = None,
+        close: Callable[[int, str], Awaitable[None]] | None = None,
+    ) -> Decision:
         """방에 넣는다. 못 들어가면 이유를 돌려준다.
 
         같은 사람의 옛 연결이 있으면 밀어냅니다 — 새로고침해도 회의에
         남아 있어야 하고, 탭 둘을 열면 같은 목소리가 두 트랙에 들어갑니다.
         """
+        stale_closer: Callable[[int, str], Awaitable[None]] | None = None
         async with self._lock:
             state = self.state(meeting_id)
             decision = can_join(state, peer.user_id)
@@ -198,8 +226,19 @@ class CallRooms:
             stale = state.find(peer.user_id)
             self._states[meeting_id] = join(state, peer)
             self._senders[peer.connection_id] = send
-            if stale is not None:
+            if close is not None:
+                self._closers[peer.connection_id] = close
+            if project_id is not None:
+                self._conn_project[peer.connection_id] = (project_id, peer.user_id)
+            if stale is not None and stale.connection_id != peer.connection_id:
                 self._senders.pop(stale.connection_id, None)
+                self._conn_project.pop(stale.connection_id, None)
+                stale_closer = self._closers.pop(stale.connection_id, None)
+        if stale_closer is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(
+                    stale_closer(4000, "다른 창에서 통화에 연결되었습니다"), timeout=1.5
+                )
         if self._bus is not None:
             await self._bus.publish(
                 f"teamflow:call:{meeting_id}",
@@ -217,6 +256,8 @@ class CallRooms:
             state = self.state(meeting_id)
             self._states[meeting_id] = leave(state, connection_id)
             self._senders.pop(connection_id, None)
+            self._closers.pop(connection_id, None)
+            self._conn_project.pop(connection_id, None)
             # 아무도 없으면 방을 지웁니다. 안 지우면 회의가 늘수록
             # 빈 방이 쌓입니다.
             if not self._states[meeting_id].peers:
@@ -229,6 +270,47 @@ class CallRooms:
                     "kind": "peer_part",
                     "meeting_id": meeting_id,
                     "connection_id": connection_id,
+                },
+            )
+
+    async def _evict_user_local(
+        self, project_id: int | None, user_id: int, *, reason: str
+    ) -> None:
+        victims: list[tuple[int, str, Callable[[int, str], Awaitable[None]] | None]] = []
+        async with self._lock:
+            for mid, state in list(self._states.items()):
+                for p in list(state.peers):
+                    if p.user_id != user_id:
+                        continue
+                    meta = self._conn_project.get(p.connection_id)
+                    if project_id is not None and meta is not None and meta[0] != project_id:
+                        continue
+                    victims.append((mid, p.connection_id, self._closers.pop(p.connection_id, None)))
+                    self._senders.pop(p.connection_id, None)
+                    self._conn_project.pop(p.connection_id, None)
+                    self._states[mid] = leave(self._states[mid], p.connection_id)
+                if mid in self._states and not self._states[mid].peers:
+                    self._states.pop(mid, None)
+        for mid, _, closer in victims:
+            if closer is not None:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(closer(4003, reason), timeout=2.0)
+            if mid in self._states:
+                await self.announce(mid)
+
+    async def evict_user(
+        self, project_id: int | None, user_id: int, *, reason: str = "권한이 회수되었습니다"
+    ) -> None:
+        await self._evict_user_local(project_id, user_id, reason=reason)
+        if self._bus is not None and project_id is not None:
+            await self._bus.publish(
+                "teamflow:call:control",
+                {
+                    "origin": self._instance_id,
+                    "kind": "evict_user",
+                    "project_id": project_id,
+                    "user_id": user_id,
+                    "reason": reason,
                 },
             )
 
@@ -262,18 +344,14 @@ class CallRooms:
             return Decision(False, "not_in_room", "받을 사람이 통화에 없습니다")
 
         try:
-            await send(plan.payload or {})
+            await asyncio.wait_for(send(plan.payload or {}), timeout=3.0)
         except Exception:
             logger.debug("중계 전송 실패 connection=%s", plan.to_connection)
             return Decision(False, "not_in_room", "받을 사람이 통화에 없습니다")
         return Decision(True)
 
     async def announce(self, meeting_id: int) -> None:
-        """방에 있는 **전원**에게 지금 명단을 보낸다.
-
-        누가 들어오고 나갈 때마다 부릅니다. 이걸 안 하면 화면이 처음 붙을
-        때의 명단으로 멈춰 있고, 나간 사람에게 계속 offer 를 보냅니다.
-        """
+        """방에 있는 **전원**에게 지금 명단을 병렬·타임아웃으로 보낸다."""
         from teamflow.config import get_settings
 
         state = self.state(meeting_id)
@@ -285,20 +363,25 @@ class CallRooms:
             "peers": view.peers,
             "warnings": view.warnings,
         }
-        for peer in state.peers:
-            send = self._senders.get(peer.connection_id)
-            if send is None:
-                continue
+        targets = [
+            (peer, self._senders.get(peer.connection_id))
+            for peer in state.peers
+        ]
+        targets = [(peer, send) for peer, send in targets if send is not None]
+        if not targets:
+            return
+
+        async def _send_one(peer: Peer, send: Send) -> None:
             body = {
                 **base_body,
                 "ice_servers": settings.parse_ice_servers(user_id=peer.user_id),
             }
             try:
-                await send(body)
+                await asyncio.wait_for(send(body), timeout=3.0)
             except Exception:
-                # 한 사람에게 못 보낸다고 나머지에게도 안 보내면 안 됩니다.
-                # 끊긴 소켓은 곧 part() 로 정리됩니다.
                 logger.debug("명단 전송 실패 connection=%s", peer.connection_id)
+
+        await asyncio.gather(*(_send_one(peer, send) for peer, send in targets))
 
 
 #: 앱 하나가 쓰는 보관소. 프로세스 메모리라는 한계는 모듈 주석에.

@@ -207,7 +207,7 @@ def test_chunk_store_attachment_store_and_retention_delegate_to_vercel_blob(
         chunks.write(10, 3, 1, b"second-chunk")
 
         raw_stored = store["meetings/10/tracks/3/000000.chunk"]
-        assert raw_stored.startswith(b"TFGCM1:")
+        assert raw_stored.startswith((b"TFGCM1:", b"TFGCM2:"))
         assert chunks.stored_seqs(10, 3) == [0, 1]
         assert chunks.read(10, 3, 0) == b"first-chunk"
         assert chunks.total_bytes(10, 3) > len(b"first-chunk") + len(b"second-chunk")

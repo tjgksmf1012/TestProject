@@ -300,22 +300,54 @@ class RawChunkAudioLoader:
                 return []
 
             earliest = min(t.started_at for t in tracks)
+            from concurrent.futures import ThreadPoolExecutor
+
+            from teamflow.storage.blob import BlobStorageError
+
             loaded: list[LoadedTrack] = []
             for track in tracks:
                 plan = recording_service.build_plan(session, track, timeslice_ms=self.timeslice_ms)
-                raw_parts: list[bytes] = []
-                for placement in plan.placements:
+                placements = list(plan.placements)
+
+                def _read_one(
+                    p_seq: int,
+                    _mid: int = meeting_id,
+                    _tid: int = track.id,
+                ) -> bytes | None:
                     try:
-                        chunk_bytes = self.store.read(meeting_id, track.id, placement.seq)
-                        if chunk_bytes:
-                            raw_parts.append(chunk_bytes)
-                    except (OSError, ValueError):
+                        data = self.store.read(_mid, _tid, p_seq)
+                        return data if data else None
+                    except (OSError, ValueError, BlobStorageError):
                         logger.warning(
                             "원시 청크를 읽지 못했습니다 track=%s seq=%s",
-                            track.id,
-                            placement.seq,
+                            _tid,
+                            p_seq,
                         )
-                coverage = plan.coverage if raw_parts else 0.0
+                        return None
+
+                if len(placements) > 2:
+                    with ThreadPoolExecutor(max_workers=min(8, len(placements))) as pool:
+                        read_results = list(pool.map(_read_one, [p.seq for p in placements]))
+                else:
+                    read_results = [_read_one(p.seq) for p in placements]
+
+                raw_parts: list[bytes] = []
+                chunk_offsets_ms: list[int] = []
+                read_duration_ms = 0
+                for placement, chunk_bytes in zip(placements, read_results, strict=True):
+                    if chunk_bytes:
+                        raw_parts.append(chunk_bytes)
+                        chunk_offsets_ms.append(int(placement.start_ms))
+                        read_duration_ms += int(placement.duration_ms)
+
+                if not raw_parts:
+                    coverage = 0.0
+                elif plan.duration_ms > 0:
+                    actual_ratio = min(1.0, read_duration_ms / plan.duration_ms)
+                    coverage = min(plan.coverage, actual_ratio)
+                else:
+                    coverage = plan.coverage
+
                 if coverage < self.min_usable_coverage:
                     track.status = "unusable"
                 # 빈 무음 대신 길이를 보존한 0 배열을 넣어 파이프라인 메타데이터를 유지한다.
@@ -343,6 +375,8 @@ class RawChunkAudioLoader:
                         raw_audio_bytes=raw_joined,
                         raw_audio_mime=sniffed_mime,
                         raw_audio_chunks=tuple(raw_parts),
+                        raw_chunk_offsets_ms=tuple(chunk_offsets_ms),
+                        duration_ms=int(plan.duration_ms),
                     )
                 )
             return loaded

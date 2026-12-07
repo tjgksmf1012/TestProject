@@ -33,6 +33,10 @@ SCRYPT_R = 8
 SCRYPT_P = 1
 SALT_BYTES = 16
 KEY_BYTES = 32
+_MAX_VERIFY_N = 131_072
+_MAX_VERIFY_R = 16
+_MAX_VERIFY_P = 4
+_MAX_VERIFY_DKLEN = 64
 
 # 비밀번호 길이 상한이 필요한 이유: scrypt 는 입력 길이에 비례해 느려지지
 # 않지만, 상한이 없으면 수 MB 짜리 문자열로 요청을 반복해 서버를 묶을 수
@@ -91,29 +95,44 @@ def verify_password(password: str, encoded: str | None) -> bool:
         # DB 한 행 때문에 로그인 엔드포인트 전체가 500 이 됩니다.
         return False
 
+    if (
+        n <= 1
+        or (n & (n - 1)) != 0
+        or n > _MAX_VERIFY_N
+        or not (1 <= r <= _MAX_VERIFY_R)
+        or not (1 <= p <= _MAX_VERIFY_P)
+        or not (1 <= len(expected) <= _MAX_VERIFY_DKLEN)
+    ):
+        return False
+
     if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
         return False
 
-    derived = hashlib.scrypt(
-        password.encode("utf-8"),
-        salt=salt,
-        n=n,
-        r=r,
-        p=p,
-        dklen=len(expected),
-        maxmem=128 * n * r * 2,
-    )
+    try:
+        derived = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=salt,
+            n=n,
+            r=r,
+            p=p,
+            dklen=len(expected),
+            maxmem=128 * n * r * 2,
+        )
+    except (ValueError, MemoryError, OSError):
+        return False
     # ⚠️ `==` 로 비교하면 앞에서부터 몇 바이트가 맞았는지가 **시간으로**
     # 새어 나갑니다. 해시 비교는 항상 상수 시간으로 합니다.
     return hmac.compare_digest(derived, expected)
 
 
-# 존재하지 않는 이메일로 로그인을 시도했을 때 태울 더미 해시.
+# 존재하지 않는 이메일로 로그인을 시도했을 때 태울 정적 더미 해시.
 #
-# 이게 없으면 "사용자 없음" 은 즉시 돌아오고 "비밀번호 틀림" 은 scrypt 한 번
-# 만큼 늦게 돌아옵니다. 그 차이로 **어떤 이메일이 가입돼 있는지** 알아낼 수
-# 있습니다. 대학 프로젝트 명단이라도 이메일 목록은 개인정보입니다.
-DUMMY_HASH = hash_password("this-password-is-never-correct")
+# 모듈 import 마다 16MiB scrypt 를 돌리지 않도록 사전 계산 상수로 둔다.
+# verify_password 호출 시 실제 계정과 동일한 scrypt(n=16384, r=8, p=1) 비용을 소모한다.
+DUMMY_HASH = (
+    "scrypt$16384$8$1$000102030405060708090a0b0c0d0e0f$"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+)
 
 
 def waste_time_like_a_real_verification() -> None:

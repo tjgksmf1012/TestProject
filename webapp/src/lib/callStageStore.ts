@@ -30,6 +30,23 @@ export function triggerInstantCall(
   initialMode?: 'multitrack' | 'single',
 ): void {
   if (projectId !== undefined && Number.isSafeInteger(projectId) && projectId > 0) {
+    if (launch && launch.projectId !== projectId) {
+      if (
+        !window.confirm(
+          '다른 프로젝트의 회의 창이 열려 있습니다. 현재 회의 창을 닫고 이 프로젝트 회의로 전환할까요?',
+        )
+      ) {
+        publishCallLaunch({ ...launch, minimized: false });
+        return;
+      }
+      publishCallLaunch({
+        projectId,
+        minimized: false,
+        opener: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+        initialMode,
+      });
+      return;
+    }
     publishCallLaunch(
       launch
         ? { ...launch, minimized: false, ...(initialMode ? { initialMode } : {}) }

@@ -39,10 +39,11 @@ from teamflow.storage.blob import VercelBlobStorage, get_vercel_blob_storage
 # 청크 하나의 상한. Opus 32kbps × 5초 ≈ 20KB 이므로 2MB 면 충분히 넉넉하다.
 # 상한이 없으면 디스크가 찰 때까지 아무나 밀어넣을 수 있다.
 MAX_CHUNK_BYTES = 2 * 1024 * 1024
-_ENC_MAGIC = b"TFGCM1:"
-_ENC_OVERHEAD = len(_ENC_MAGIC) + 12 + 16  # 7B magic + 12B nonce + 16B GCM tag
+_ENC_MAGIC_V1 = b"TFGCM1:"
+_ENC_MAGIC_V2 = b"TFGCM2:"
+_ENC_MAGIC = _ENC_MAGIC_V1  # 기존 테스트 호환 별칭
+_ENC_OVERHEAD = len(_ENC_MAGIC_V2) + 12 + 16  # 7B magic + 12B nonce + 16B GCM tag
 _REPLACE_LOCKS = tuple(Lock() for _ in range(64))
-_WARNED_UNENCRYPTED_PROD = False
 
 
 def _atomic_replace(source: Path, target: Path) -> None:
@@ -63,46 +64,67 @@ def _derive_key(secret: str) -> bytes:
     return hashlib.sha256(secret.encode("utf-8")).digest()
 
 
-def _maybe_encrypt(data: bytes) -> bytes:
-    global _WARNED_UNENCRYPTED_PROD
+def _chunk_aad(meeting_id: int | None, track_id: int | None, seq: int | None) -> bytes | None:
+    if meeting_id is None or track_id is None or seq is None:
+        return None
+    return f"m:{int(meeting_id)}|t:{int(track_id)}|s:{int(seq)}".encode("ascii")
+
+
+def _maybe_encrypt(
+    data: bytes,
+    *,
+    meeting_id: int | None = None,
+    track_id: int | None = None,
+    seq: int | None = None,
+) -> bytes:
     settings = get_settings()
     secret = (settings.audio_encryption_secret or "").strip()
     if not secret:
-        if settings.is_production and not _WARNED_UNENCRYPTED_PROD:
-            import logging
-
-            _WARNED_UNENCRYPTED_PROD = True
-            logging.getLogger(__name__).warning(
-                "운영 환경(ENVIRONMENT=production)에 AUDIO_ENCRYPTION_SECRET 이 미설정되어 "
-                "오디오 청크가 평문으로 저장됩니다 — 즉시 암호화 키를 설정하세요"
+        if settings.is_production:
+            raise ValueError(
+                "운영 환경에서 녹음을 저장하려면 AUDIO_ENCRYPTION_SECRET 설정이 필요합니다"
             )
         return data
     key = _derive_key(secret)
     aesgcm = AESGCM(key)
     nonce = os.urandom(12)  # NIST SP 800-38D 권장 96비트 nonce
-    ciphertext = aesgcm.encrypt(nonce, data, None)
-    return _ENC_MAGIC + nonce + ciphertext
+    aad = _chunk_aad(meeting_id, track_id, seq)
+    magic = _ENC_MAGIC_V2 if aad is not None else _ENC_MAGIC_V1
+    ciphertext = aesgcm.encrypt(nonce, data, aad)
+    return magic + nonce + ciphertext
 
 
-def _maybe_decrypt(raw: bytes) -> bytes:
-    if not raw.startswith(_ENC_MAGIC):
+def _maybe_decrypt(
+    raw: bytes,
+    *,
+    meeting_id: int | None = None,
+    track_id: int | None = None,
+    seq: int | None = None,
+) -> bytes:
+    if raw.startswith(_ENC_MAGIC_V2):
+        magic = _ENC_MAGIC_V2
+        aad = _chunk_aad(meeting_id, track_id, seq)
+    elif raw.startswith(_ENC_MAGIC_V1):
+        magic = _ENC_MAGIC_V1
+        aad = None
+    else:
         return raw
     secret = (get_settings().audio_encryption_secret or "").strip()
     if not secret:
         raise ValueError(
-            "암호화된 청크를 복호화하려면 AUDIO_ENCRYPTION_SECRET 환경변수가 필요합니다"
+            "암호화된 녹음을 복호화하려면 AUDIO_ENCRYPTION_SECRET 설정이 필요합니다"
         )
-    body = raw[len(_ENC_MAGIC) :]
+    body = raw[len(magic) :]
     if len(body) < 28:  # 12B nonce + 16B tag
-        raise ValueError("손상된 암호화 청크입니다")
+        raise ValueError("손상된 암호화 녹음 조각입니다")
     nonce = body[:12]
     ciphertext = body[12:]
     key = _derive_key(secret)
     aesgcm = AESGCM(key)
     try:
-        return aesgcm.decrypt(nonce, ciphertext, None)
+        return aesgcm.decrypt(nonce, ciphertext, aad)
     except Exception as exc:
-        raise ValueError("암호화 청크 복호화 또는 무결성 검증에 실패했습니다") from exc
+        raise ValueError("암호화 녹음 복호화 또는 무결성 검증에 실패했습니다") from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,7 +196,7 @@ class ChunkStore:
         if len(data) > MAX_CHUNK_BYTES:
             raise ValueError(f"청크가 너무 큽니다 ({len(data)} > {MAX_CHUNK_BYTES})")
 
-        encrypted = _maybe_encrypt(data)
+        encrypted = _maybe_encrypt(data, meeting_id=meeting_id, track_id=track_id, seq=seq)
         path = self.chunk_path(meeting_id, track_id, seq)
         blob = self._active_blob()
         if blob is not None:
@@ -232,9 +254,9 @@ class ChunkStore:
         blob = self._active_blob()
         if blob is not None:
             raw = blob.get_bytes(self.chunk_blob_key(meeting_id, track_id, seq))
-            return _maybe_decrypt(raw)
+            return _maybe_decrypt(raw, meeting_id=meeting_id, track_id=track_id, seq=seq)
         raw = self.chunk_path(meeting_id, track_id, seq).read_bytes()
-        return _maybe_decrypt(raw)
+        return _maybe_decrypt(raw, meeting_id=meeting_id, track_id=track_id, seq=seq)
 
     def total_bytes(self, meeting_id: int, track_id: int) -> int:
         blob = self._active_blob()
@@ -271,8 +293,8 @@ class ChunkStore:
             size = p.stat().st_size
             if size >= _ENC_OVERHEAD:
                 with p.open("rb") as fh:
-                    head = fh.read(len(_ENC_MAGIC))
-                if head == _ENC_MAGIC:
+                    head = fh.read(len(_ENC_MAGIC_V2))
+                if head in (_ENC_MAGIC_V1, _ENC_MAGIC_V2):
                     total += size - _ENC_OVERHEAD
                     continue
             total += size

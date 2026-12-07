@@ -14,8 +14,10 @@ from pathlib import Path
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-# backend/ 를 import 경로에 넣는다
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# backend/ 를 import 경로에 넣는다 (중복 삽입 방지)
+_BACKEND_DIR = str(Path(__file__).resolve().parents[1])
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
 
 from teamflow.config import get_settings, normalize_database_url
 from teamflow.db.models import Base
@@ -38,15 +40,14 @@ if config.config_file_name is not None and not config.attributes.get("skip_loggi
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # 우선순위: 호출자 attributes(프로세스 전역 env 변조 방지) > 환경 변수 > 설정 기본값
+# ConfigParser 보간 문법(`%`) 충돌을 막기 위해 `%%` 로 이스케이프한다 (BE-CLD-06).
 explicit_url = config.attributes.get("database_url")
-config.set_main_option(
-    "sqlalchemy.url",
-    normalize_database_url(
-        str(explicit_url)
-        if explicit_url
-        else (os.environ.get("DATABASE_URL") or get_settings().database_url)
-    ),
+_resolved_url = normalize_database_url(
+    str(explicit_url)
+    if explicit_url
+    else (os.environ.get("DATABASE_URL") or get_settings().database_url)
 )
+config.set_main_option("sqlalchemy.url", _resolved_url.replace("%", "%%"))
 
 target_metadata = Base.metadata
 

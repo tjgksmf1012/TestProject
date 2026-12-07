@@ -174,7 +174,7 @@ export default function Contributions() {
   // 이미 확정한 값이 있으면 시스템 값으로 확정한 칸도 그대로 복원해 새로고침 후
   // "3칸 남음"으로 보이지 않게 합니다.
   useEffect(() => {
-    if (restored || !finals.data || finals.data.finals.length === 0) return;
+    if (restored || !score.data || !finals.data || finals.data.finals.length === 0) return;
     const restore = adjustmentsToRestore(finals.data.finals, unmeasured);
     const v: Record<number, string> = {};
     const r: Record<number, string> = {};
@@ -193,7 +193,7 @@ export default function Contributions() {
     setValues(v);
     setReasons(r);
     setRestored(true);
-  }, [restored, finals.data, unmeasured]);
+  }, [restored, score.data, finals.data, unmeasured]);
 
   const drafts: Draft[] = members.map((m) => {
     const raw = values[m.user_id] ?? '';

@@ -149,7 +149,7 @@ export function sessionIsOver(status: number | null): boolean {
  * 재시도하지 않고 즉시 화면에 알립니다 (QA-19).
  */
 export function shouldRetryQuery(status: number | null, failureCount: number): boolean {
-  if (status === 401 || status === 403 || status === 404) {
+  if (status !== null && status >= 400 && status < 500 && status !== 408 && status !== 429) {
     return false;
   }
   return failureCount < 1;

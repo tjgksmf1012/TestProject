@@ -62,18 +62,29 @@ def _aware(value: datetime | None) -> datetime | None:
 
 def register(session: Session, *, name: str, email: str, password: str) -> m.User:
     """새 사용자. 비밀번호 규칙 위반은 `passwords.WeakPassword` 로 올라갑니다."""
-    normalized = normalize_email(email)
+    from sqlalchemy.exc import IntegrityError
+
+    clean_name = name.replace("\x00", "").strip()
+    if not clean_name:
+        raise AuthError("이름을 입력해 주세요")
+    normalized = normalize_email(email.replace("\x00", ""))
+    if not normalized or "@" not in normalized:
+        raise AuthError("올바른 이메일 주소를 입력해 주세요")
     existing = session.scalars(select(m.User).where(m.User.email == normalized)).first()
     if existing is not None:
         raise EmailTaken("이미 가입된 이메일입니다")
 
     user = m.User(
-        name=name.strip(),
+        name=clean_name,
         email=normalized,
         password_hash=passwords.hash_password(password),
     )
-    session.add(user)
-    session.flush()
+    try:
+        with session.begin_nested():
+            session.add(user)
+            session.flush()
+    except IntegrityError as exc:
+        raise EmailTaken("이미 가입된 이메일입니다") from exc
     return user
 
 
@@ -89,6 +100,10 @@ def normalize_email(email: str) -> str:
 
 
 def authenticate(session: Session, *, email: str, password: str) -> m.User:
+    # 길이 상한을 DB 조회 이전에 먼저 거절해 1025B+ 입력의 50배 타이밍 오라클을 원천 차단한다.
+    if len(password.encode("utf-8")) > passwords.MAX_PASSWORD_BYTES:
+        raise AuthError("이메일 또는 비밀번호가 올바르지 않습니다")
+
     user = session.scalars(
         select(m.User).where(m.User.email == normalize_email(email))
     ).first()
@@ -126,15 +141,18 @@ def issue_session(
 
 
 def resolve_session(session: Session, token: str | None) -> m.User | None:
-    """토큰 → 사용자. 만료·취소된 세션은 None 입니다."""
+    """토큰 → 사용자. 만료·취소된 세션은 None 입니다 (단일 JOIN 조회)."""
     if not token:
         return None
 
-    row = session.scalars(
-        select(m.UserSession).where(m.UserSession.token_hash == _hash_token(token))
+    pair = session.execute(
+        select(m.UserSession, m.User)
+        .join(m.User, m.User.id == m.UserSession.user_id)
+        .where(m.UserSession.token_hash == _hash_token(token))
     ).first()
-    if row is None:
+    if pair is None:
         return None
+    row, user = pair
     if row.revoked_at is not None:
         return None
 
@@ -142,18 +160,11 @@ def resolve_session(session: Session, token: str | None) -> m.User | None:
     if expires_at is not None and expires_at <= _now():
         return None
 
-    # ⚠️ **상태를 저장하는 것이 아닙니다** (`USER-005`). "이 세션이 마지막으로
-    #    쓰인 때" 라는 사실 하나만 적고, `접속 중`·`자리 비움` 은 읽을 때
-    #    계산합니다 (`users/presence.py`). 상태를 행으로 쌓으면 그 표는 곧
-    #    출퇴근부가 됩니다.
-    #
-    # ⚠️ 요청마다 쓰지 않습니다 — 화면 하나가 API 를 여럿 부르므로 그대로
-    #    두면 쓰기가 읽기만큼 생깁니다.
     now = _now()
     if presence.should_touch(_aware(row.last_seen_at), now):
         row.last_seen_at = now
 
-    return session.get(m.User, row.user_id)
+    return user
 
 
 def revoke(session: Session, token: str | None) -> bool:

@@ -7,6 +7,7 @@ GPU 나 `ffmpeg` 이 없는 서버리스(Vercel) 환경에서도 `numpy` + 표�
 
 from __future__ import annotations
 
+import contextlib
 import io
 import logging
 import math
@@ -123,10 +124,11 @@ class OpenAICompatibleTranscriber:
                         files={"file": (filename, audio_bytes, content_type)},
                     )
                 if response.status_code in _RETRYABLE_STATUS and attempt + 1 < _MAX_ATTEMPTS:
-                    retry_after = response.headers.get("retry-after")
+                    retry_after = (response.headers.get("retry-after") or "").strip()
                     delay = self._retry_backoff_sec * (2**attempt)
-                    if retry_after and retry_after.isdigit():
-                        delay = min(15.0, max(delay, float(retry_after)))
+                    if retry_after:
+                        with contextlib.suppress(ValueError):
+                            delay = min(15.0, max(delay, float(retry_after)))
                     logger.warning(
                         "STT API 일시 오류(%s) — %.1f초 후 재시도 (%d/%d)",
                         response.status_code,
@@ -233,6 +235,7 @@ class OpenAICompatibleTranscriber:
         mime_type: str | None = None,
         language: str = "ko",
         raw_chunks: tuple[bytes, ...] = (),
+        chunk_offsets_ms: tuple[int, ...] = (),
         duration_ms_hint: int = 5_000,
     ) -> list[tuple[int, int, str, float]]:
         """`ffmpeg` 이 없는 서버리스 환경에서 브라우저 오디오(WebM/Opus 등)를 직접 전사한다."""
@@ -254,35 +257,72 @@ class OpenAICompatibleTranscriber:
             )
             return self._parse_segments(payload, offset_ms=0, fallback_duration_ms=duration_ms_hint)
 
-        # 20 MB 초과 장시간 원시 녹음은 첫 청크(컨테이너 헤더 포함)를 앞세워 배치 분할 전송한다.
-        header = raw_chunks[0]
-        batches: list[tuple[int, bytes]] = []
-        current = bytearray(header)
+        # 20 MB 초과 장시간 원시 녹음 분할:
+        # WebM/Matroska 첫 청크에서 첫 Cluster(0x1F43B675) 이전의 순수 init 헤더만 추출해
+        # 2번째 이후 배치 앞에 붙여 첫 5초 음성이 매 배치마다 중복 전사되는 것을 방지한다.
+        first_chunk = raw_chunks[0]
+        cluster_pos = first_chunk.find(b"\x1f\x43\xb6\x75")
+        init_header = first_chunk[:cluster_pos] if cluster_pos > 0 else b""
+        reused_full_first_chunk = not init_header
+        prefix = init_header if init_header else first_chunk
+
+        batches: list[tuple[int, int, bytes]] = []
+        current = bytearray(first_chunk)
         batch_start_idx = 0
+        batch_end_idx = 0
         for idx, chunk in enumerate(raw_chunks[1:], start=1):
-            if len(current) + len(chunk) > MAX_RAW_UPLOAD_BYTES and len(current) > len(header):
-                batches.append((batch_start_idx, bytes(current)))
-                current = bytearray(header)
+            if len(current) + len(chunk) > MAX_RAW_UPLOAD_BYTES and len(current) > len(prefix):
+                batches.append((batch_start_idx, batch_end_idx, bytes(current)))
+                current = bytearray(prefix)
                 batch_start_idx = idx
             current.extend(chunk)
-        if len(current) > len(header) or not batches:
-            batches.append((batch_start_idx, bytes(current)))
+            batch_end_idx = idx
+        if len(current) > len(prefix) or not batches:
+            batches.append((batch_start_idx, batch_end_idx, bytes(current)))
 
-        per_chunk_ms = max(1_000, round(duration_ms_hint / max(1, len(raw_chunks))))
+        inferred_per_chunk_ms = max(
+            1_000,
+            round(duration_ms_hint / max(1, len(raw_chunks)))
+            if duration_ms_hint > 5_000
+            else 5_000,
+        )
+        first_chunk_ms = (
+            max(0, chunk_offsets_ms[1] - chunk_offsets_ms[0])
+            if len(chunk_offsets_ms) >= 2
+            else inferred_per_chunk_ms
+        )
         all_results: list[tuple[int, int, str, float]] = []
-        for start_idx, batch_bytes in batches:
-            offset_ms = start_idx * per_chunk_ms
+        for batch_no, (start_idx, end_idx, batch_bytes) in enumerate(batches):
+            if start_idx < len(chunk_offsets_ms):
+                offset_ms = chunk_offsets_ms[start_idx]
+            else:
+                offset_ms = start_idx * inferred_per_chunk_ms
+            batch_span_ms = max(
+                inferred_per_chunk_ms,
+                (end_idx - start_idx + 1) * inferred_per_chunk_ms,
+            )
             payload = self._post_transcription(
                 filename=filename,
                 audio_bytes=batch_bytes,
                 content_type=content_type,
                 language=language,
             )
-            all_results.extend(
-                self._parse_segments(
-                    payload,
-                    offset_ms=offset_ms,
-                    fallback_duration_ms=per_chunk_ms,
-                )
+            parsed = self._parse_segments(
+                payload,
+                offset_ms=0,
+                fallback_duration_ms=batch_span_ms,
             )
+            for s_ms, e_ms, text, conf in parsed:
+                # init 헤더를 분리하지 못해 첫 청크 전체를 재접합한 2번째 이후 배치에서는
+                # 앞선 첫 청크 구간(first_chunk_ms)의 중복 발화를 제외한다.
+                if batch_no > 0 and reused_full_first_chunk and e_ms <= first_chunk_ms:
+                    continue
+                shift = first_chunk_ms if (batch_no > 0 and reused_full_first_chunk) else 0
+                adj_s = max(0, s_ms - shift)
+                adj_e = max(adj_s + 1, e_ms - shift)
+                # WebM Cluster 절대 타임스탬프가 이미 offset_ms 이상이면 이중 가산을 피한다.
+                if batch_no > 0 and not reused_full_first_chunk and adj_s >= offset_ms - 1_000:
+                    all_results.append((adj_s, adj_e, text, conf))
+                else:
+                    all_results.append((offset_ms + adj_s, offset_ms + adj_e, text, conf))
         return all_results

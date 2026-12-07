@@ -271,6 +271,7 @@ export function ChatWorkspace({
   const loadAbortRef = useRef<AbortController | null>(null);
   const activeChannelIdRef = useRef<number | null>(null);
   const reactionBusyRef = useRef<Set<number>>(new Set());
+  const tempIdRef = useRef(0);
 
   useEffect(() => () => loadAbortRef.current?.abort(), []);
 
@@ -459,10 +460,33 @@ export function ChatWorkspace({
       ws = sock;
       sock.onopen = () => {
         if (ws !== sock) return;
+        const wasReconnect = openedOnce;
         openedOnce = true;
         wsOpen = true;
         attempts = 0;
         setStreamWarning(null);
+        // 끊겼다가 다시 붙은 경우 누락된 메시지를 즉시 동기화합니다.
+        if (wasReconnect) {
+          const channelAtReconnect = activeChannelId;
+          void api
+            .get<ChatMessage[]>(`/api/channels/${channelAtReconnect}/messages?limit=${MESSAGE_PAGE}`)
+            .then((rows) => {
+              if (onPurpose || activeChannelIdRef.current !== channelAtReconnect) return;
+              setMessages((prev) => {
+                if (prev.length === 0) return rows;
+                const byId = new Map(prev.map((m) => [m.id, m]));
+                for (const row of rows) {
+                  const existing = byId.get(row.id);
+                  byId.set(
+                    row.id,
+                    existing ? { ...row, my_reaction: row.my_reaction ?? existing.my_reaction } : row,
+                  );
+                }
+                return [...byId.values()].sort((a, b) => a.id - b.id);
+              });
+            })
+            .catch(() => undefined);
+        }
       };
       sock.onmessage = (ev) => {
         if (ws !== sock) return;
@@ -491,10 +515,19 @@ export function ChatWorkspace({
           // ignore invalid frames
         }
       };
-      sock.onclose = () => {
+      sock.onclose = (ev) => {
         if (ws !== sock) return;
         wsOpen = false;
         if (onPurpose) return;
+        // 인증 만료(1008) 또는 권한 회수/보관(4003)은 무한 재연결하지 않습니다.
+        if (ev.code === 1008 || ev.code === 4003) {
+          setStreamWarning(
+            ev.code === 1008
+              ? '로그인이 만료되었습니다. 새로고침해 다시 로그인해 주세요.'
+              : ev.reason || '이 채널의 실시간 연결이 종료되었습니다.',
+          );
+          return;
+        }
         attempts += 1;
         if (openedOnce || attempts >= 2) {
           setStreamWarning(streamClosedNote(false));
@@ -684,7 +717,7 @@ export function ChatWorkspace({
       const trimmed = draft.trim();
       const prevReply = replyTarget;
       const targetChannelId = activeChannel.id;
-      const tempId = -Date.now();
+      const tempId = --tempIdRef.current;
       const optimistic: ChatMessage = {
         id: tempId,
         channel_id: targetChannelId,
@@ -1050,6 +1083,7 @@ export function ChatWorkspace({
     <div
       className={embedded ? 'tf-chat-wrap tf-chat-wrap--embedded' : 'tf-chat-wrap'}
       onKeyDown={(e) => {
+        if (isImeComposing(e)) return;
         if (e.key === 'Escape') {
           if (openReactionPickerFor !== null) setOpenReactionPickerFor(null);
           else if (editingId !== null) {

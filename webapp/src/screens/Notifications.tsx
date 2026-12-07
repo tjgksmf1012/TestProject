@@ -50,7 +50,11 @@ export default function Notifications() {
   }, [validProjectId]);
 
   const cannotLoad =
-    list.error == null ? null : describeLoadFailure('알림', statusOf(list.error));
+    validProjectId === undefined
+      ? describeLoadFailure('프로젝트', 404)
+      : list.error == null
+        ? null
+        : describeLoadFailure('알림', statusOf(list.error));
 
   const all = (list.data ?? []).filter((n) => n.kind !== 'github');
   const isStoredUnread = (n: Notice) => n.notification_id !== null && !n.read;

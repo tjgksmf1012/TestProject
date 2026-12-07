@@ -14,6 +14,7 @@ docs/02 §5 전략 C에 따라 CPU 경로가 기본이 될 수 있으므로,
 
 from __future__ import annotations
 
+import contextlib
 import json
 from typing import Protocol, runtime_checkable
 
@@ -405,10 +406,11 @@ class OpenAICompatibleLLMClient:
                     time.sleep(1.0 * (2**attempt))
                     continue
                 if resp.status_code in retryable_status and attempt < 2:
-                    retry_after = resp.headers.get("retry-after")
+                    retry_after = (resp.headers.get("retry-after") or "").strip()
                     delay = 1.0 * (2**attempt)
-                    if retry_after and retry_after.isdigit():
-                        delay = min(15.0, max(delay, float(retry_after)))
+                    if retry_after:
+                        with contextlib.suppress(ValueError):
+                            delay = min(15.0, max(delay, float(retry_after)))
                     log.warning(
                         "LLM API 일시 오류(%s) — %.1f초 후 재시도 (%d/3)",
                         resp.status_code,
@@ -441,12 +443,12 @@ class OpenAICompatibleLLMClient:
             return MeetingAnalysis(
                 summary=(
                     "AI 요약 응답이 비어 있어 자동 초안을 생성하지 못했습니다. "
-                    "발화 원문을 직접 확인해 주세요."
+                    "회의록 원문을 직접 확인해 주세요."
                 ),
                 decisions=[],
                 tasks=[],
                 next_agenda=[],
-                open_questions=[],
+                unresolved_issues=[],
             )
         content = raw_content.strip()
         if "```json" in content:
@@ -465,18 +467,18 @@ class OpenAICompatibleLLMClient:
                 except Exception:
                     pass
             log.warning(
-                "LLM JSON 검증 실패 — 발화 원문을 보존하고 안전한 빈 요약으로 폴백합니다: %s",
+                "LLM JSON 검증 실패 — 회의록 원문을 보존하고 안전한 빈 요약으로 폴백합니다: %s",
                 exc,
             )
             return MeetingAnalysis(
                 summary=(
                     "AI 요약 형식 검증에 실패해 자동 초안을 생략했습니다. "
-                    "발화 원문을 확인하거나 재처리를 시도해 주세요."
+                    "회의록 원문을 확인하거나 재처리를 시도해 주세요."
                 ),
                 decisions=[],
                 tasks=[],
                 next_agenda=[],
-                open_questions=[],
+                unresolved_issues=[],
             )
 
 

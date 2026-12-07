@@ -197,7 +197,11 @@ export default function Reports() {
   }, [pid]);
 
   const listError =
-    reports.error == null ? null : describeLoadFailure('보고서 목록', statusOf(reports.error));
+    pid === undefined
+      ? describeLoadFailure('프로젝트', 404)
+      : reports.error == null
+        ? null
+        : describeLoadFailure('보고서 목록', statusOf(reports.error));
   const detailError =
     detail.error == null ? null : describeLoadFailure('보고서 본문', statusOf(detail.error));
 

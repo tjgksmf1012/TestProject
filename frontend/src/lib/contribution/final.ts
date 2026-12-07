@@ -362,8 +362,14 @@ export function firstGapOf(
   systemValues: ReadonlyMap<number, number>,
   reasonOf: (userId: number) => string,
 ): ConfirmGap | null {
-  const empty = drafts.find((d) => d.final_value === null || Number.isNaN(d.final_value));
-  if (empty !== undefined) return { userId: empty.user_id, field: 'value' };
+  const invalidValue = drafts.find(
+    (d) =>
+      d.final_value === null ||
+      Number.isNaN(d.final_value) ||
+      d.final_value < 0 ||
+      d.final_value > 100,
+  );
+  if (invalidValue !== undefined) return { userId: invalidValue.user_id, field: 'value' };
   const noReason = drafts.find(
     (d) => needsReasonFor(d, systemValues) && reasonOf(d.user_id).trim() === '',
   );

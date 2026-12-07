@@ -183,6 +183,8 @@ function MeetingRoom({
   const recordFrameRef = useRef<HTMLIFrameElement | null>(null);
   const camStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const camBusyRef = useRef(false);
+  const screenBusyRef = useRef(false);
   const mediaGenRef = useRef(0);
   const micGainRef = useRef(audioPrefs.micGain);
   micGainRef.current = audioPrefs.micGain;
@@ -328,16 +330,19 @@ function MeetingRoom({
   const toggleCamera = async () => {
     setMediaNote(null);
     if (camOn) {
+      mediaGenRef.current += 1;
       getCallBridge()?.setLocalCameraStream(null);
       camStreamRef.current?.getTracks().forEach((t) => t.stop());
       camStreamRef.current = null;
       setCamOn(false);
       return;
     }
+    if (camBusyRef.current) return;
     if (!navigator.mediaDevices?.getUserMedia) {
       setMediaNote('이 브라우저에서는 카메라를 지원하지 않습니다.');
       return;
     }
+    camBusyRef.current = true;
     const gen = mediaGenRef.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -361,22 +366,27 @@ function MeetingRoom({
     } catch {
       setCamOn(false);
       setMediaNote('카메라를 찾을 수 없거나 권한이 차단되어 있습니다.');
+    } finally {
+      camBusyRef.current = false;
     }
   };
 
   const toggleScreenShare = async () => {
     setMediaNote(null);
     if (screenOn) {
+      mediaGenRef.current += 1;
       getCallBridge()?.setLocalScreenStream(null);
       screenStreamRef.current?.getTracks().forEach((t) => t.stop());
       screenStreamRef.current = null;
       setScreenOn(false);
       return;
     }
+    if (screenBusyRef.current) return;
     if (!navigator.mediaDevices?.getDisplayMedia) {
       setMediaNote('현재 기기(모바일 브라우저 등)에서는 화면 공유를 지원하지 않습니다.');
       return;
     }
+    screenBusyRef.current = true;
     const gen = mediaGenRef.current;
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
@@ -400,6 +410,8 @@ function MeetingRoom({
     } catch {
       setScreenOn(false);
       setMediaNote('화면 공유가 취소되었습니다.');
+    } finally {
+      screenBusyRef.current = false;
     }
   };
 
@@ -569,14 +581,32 @@ function MeetingRoom({
     return () => window.removeEventListener('message', onMessage);
   }, [started, meetingId, onNavigate, queryClient, stopAllMedia, getCallBridge]);
 
+  // 회의가 바뀌면 이전 회의의 미디어·통화 상태를 깨끗이 초기화합니다.
+  useEffect(() => {
+    stopAllMedia();
+    setHandRaised(false);
+    setSelectedScreenId(null);
+    setMediaNote(null);
+    setAudioPanelOpen(false);
+    setCallState({
+      micReady: false,
+      micMuted: false,
+      localSpeaking: false,
+      summary: '통화 연결을 준비하는 중입니다…',
+      peerCount: 0,
+      streamVersion: 0,
+      remotePeers: [],
+    });
+  }, [meetingId, stopAllMedia]);
+
   const close = () => {
-    const needsConfirm = started && myTrack?.status === 'recording';
-    if (
-      needsConfirm &&
-      !window.confirm(
-        '녹음이 진행 중입니다. 먼저 녹음 탭에서 종료해 주세요. 그래도 닫을까요?',
-      )
-    ) {
+    const isRecording = started && myTrack?.status === 'recording';
+    const confirmText = isRecording
+      ? '녹음이 진행 중입니다. 먼저 녹음 탭에서 종료해 주세요. 그래도 닫을까요?'
+      : started
+        ? '진행 중인 회의에서 나갈까요? 작게 두기를 누르면 통화를 유지한 채 다른 화면을 볼 수 있습니다.'
+        : null;
+    if (confirmText !== null && !window.confirm(confirmText)) {
       return;
     }
     stopAllMedia();
@@ -704,6 +734,7 @@ function MeetingRoom({
         }}
       >
         <Dialog.Portal forceMount>
+          {!state.minimized && <div className="dc-call-backdrop" aria-hidden="true" />}
           <Dialog.Content
             forceMount
             className={`dc-call-shell dc-call-shell--portal${started ? '' : meetingId !== undefined ? ' dc-call-shell--prejoin' : ' dc-call-shell--compact'}`}
@@ -1078,45 +1109,52 @@ function MeetingRoom({
               </div>
             ) : (
               <div className="dc-call-stage-wrap">
-                <div className="dc-stage-tabs" role="tablist" aria-label="회의 도구">
-                  {(['call', 'record', 'chat'] as const).map((key, index, keys) => (
-                    <button
-                      key={key}
-                      id={`room-tab-${key}`}
-                      type="button"
-                      role="tab"
-                      className={`dc-btn ${tab === key ? 'dc-btn--blurple' : 'dc-btn--ghost'}`}
-                      aria-selected={tab === key}
-                      aria-controls={`room-panel-${key}`}
-                      tabIndex={tab === key ? 0 : -1}
-                      onClick={() => setTab(key)}
-                      onKeyDown={(event) => {
-                        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-                        event.preventDefault();
-                        const next =
-                          event.key === 'Home'
-                            ? keys[0]!
-                            : event.key === 'End'
-                              ? keys[2]!
-                              : keys[(index + (event.key === 'ArrowRight' ? 1 : 2)) % 3]!;
-                        setTab(next);
-                        document.getElementById(`room-tab-${next}`)?.focus();
-                      }}
-                    >
-                      {key === 'call' ? '음성 통화' : key === 'record' ? '녹음 시작·종료' : '프로젝트 채팅'}
-                    </button>
-                  ))}
-                </div>
+                {(() => {
+                  const stageTabs: readonly ('call' | 'record' | 'chat')[] = isOfflineSingle
+                    ? ['record', 'chat']
+                    : ['call', 'record', 'chat'];
+                  const activeStageTab = stageTabs.includes(tab) ? tab : stageTabs[0]!;
+                  return (
+                    <>
+                      <div className="dc-stage-tabs" role="tablist" aria-label="회의 도구">
+                        {stageTabs.map((key, index, keys) => (
+                          <button
+                            key={key}
+                            id={`room-tab-${key}`}
+                            type="button"
+                            role="tab"
+                            className={`dc-btn ${activeStageTab === key ? 'dc-btn--blurple' : 'dc-btn--ghost'}`}
+                            aria-selected={activeStageTab === key}
+                            aria-controls={`room-panel-${key}`}
+                            tabIndex={activeStageTab === key ? 0 : -1}
+                            onClick={() => setTab(key)}
+                            onKeyDown={(event) => {
+                              if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                              event.preventDefault();
+                              const next =
+                                event.key === 'Home'
+                                  ? keys[0]!
+                                  : event.key === 'End'
+                                    ? keys[keys.length - 1]!
+                                    : keys[(index + (event.key === 'ArrowRight' ? 1 : keys.length - 1)) % keys.length]!;
+                              setTab(next);
+                              document.getElementById(`room-tab-${next}`)?.focus();
+                            }}
+                          >
+                            {key === 'call' ? '음성 통화' : key === 'record' ? '녹음 시작·종료' : '프로젝트 채팅'}
+                          </button>
+                        ))}
+                      </div>
 
-                {(['call', 'record', 'chat'] as const).map((key) => (
-                  <section
-                    key={key}
-                    id={`room-panel-${key}`}
-                    role="tabpanel"
-                    aria-labelledby={`room-tab-${key}`}
-                    hidden={tab !== key}
-                    className={`meeting-room__panel${key === 'chat' ? ' meeting-room__panel--chat' : ''}${key === 'call' ? ' meeting-room__panel--stage' : ''}`}
-                  >
+                      {stageTabs.map((key) => (
+                        <section
+                          key={key}
+                          id={`room-panel-${key}`}
+                          role="tabpanel"
+                          aria-labelledby={`room-tab-${key}`}
+                          hidden={activeStageTab !== key}
+                          className={`meeting-room__panel${key === 'chat' ? ' meeting-room__panel--chat' : ''}${key === 'call' ? ' meeting-room__panel--stage' : ''}`}
+                        >
                     {key === 'chat' ? (
                       <ChatWorkspace
                         projectId={state.projectId}
@@ -1707,6 +1745,9 @@ function MeetingRoom({
                     )}
                   </section>
                 ))}
+                    </>
+                  );
+                })()}
               </div>
             )}
           </Dialog.Content>

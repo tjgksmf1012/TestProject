@@ -323,7 +323,11 @@ def resolve_deadline(hint: str | None, meeting_date: date) -> DeadlineMatch:
 
     # ── 요일만 ───────────────────────────────────────────────
     # '금요일까지' — 회의일 이후 가장 가까운 금요일.
-    m = re.search(weekday_pattern + r"(?:까지|에|날)?", text)
+    # '일정 미정'·'수정 후'·'5월 중' 같은 일상어가 '일'·'수'·'월'로 오탐되지 않도록
+    # 단독 요일은 반드시 '요일'이 붙거나 문자열 전체가 '금'/'금까지' 형태일 때만 인정한다.
+    m = re.search(r"([월화수목금토일])요일(?:까지|에|날)?", text) or re.match(
+        r"^([월화수목금토일])(?:요일)?(?:까지|에|날)?$", text.strip()
+    )
     if m:
         target = WEEKDAYS[m.group(1)]
         return DeadlineMatch(

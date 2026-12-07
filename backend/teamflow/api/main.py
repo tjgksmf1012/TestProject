@@ -9,7 +9,9 @@ import hmac
 import ipaddress
 import json
 import logging
+import os
 import re
+import threading
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -20,6 +22,7 @@ from urllib.parse import quote, unquote, urlparse
 from uuid import uuid4
 
 from fastapi import (
+    BackgroundTasks,
     Depends,
     FastAPI,
     Header,
@@ -33,10 +36,11 @@ from fastapi import (
 )
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, PlainSerializer
 from sqlalchemy import delete, event, func, select
+from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session
 
 from teamflow import calendar_ics
@@ -224,14 +228,16 @@ class _NoCompressionForAudio:
     압축을 결정한 뒤라 아무 일도 안 일어납니다.
     """
 
-    #: 소리를 흘리는 자리. 늘어나면 여기 적습니다.
+    #: 소리를 흘리는 자리 및 이미 압축된 정적 자산(Brotli woff2·이미지 등).
     AUDIO = re.compile(r"^/api/meetings/\d+/tracks/\d+/audio")
+    PRECOMPRESSED = re.compile(r"\.(?:woff2|png|jpe?g|webp|gif|ico)$", re.IGNORECASE)
 
     def __init__(self, app: Any) -> None:
         self.app = app
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and self.AUDIO.match(scope.get("path", "")):
+        path = scope.get("path", "") if scope["type"] == "http" else ""
+        if path and (self.AUDIO.match(path) or self.PRECOMPRESSED.search(path)):
             scope = dict(scope)
             scope["headers"] = [
                 (k, v) for (k, v) in scope["headers"] if k.lower() != b"accept-encoding"
@@ -240,6 +246,16 @@ class _NoCompressionForAudio:
 
 
 app.add_middleware(_NoCompressionForAudio)
+
+
+@app.exception_handler(OverflowError)
+@app.exception_handler(DataError)
+async def _handle_db_data_overflow(_request: Request, _exc: Exception) -> JSONResponse:
+    """2^63 이상 정수 ID 나 잘못된 DB 데이터 형식이 500 으로 새는 것을 차단한다 (BE-LOGIC-03)."""
+    return JSONResponse(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        content={"detail": "요청 값이 올바른 범위를 벗어났습니다"},
+    )
 
 # ══════════════════════════════════════════════════════════════
 # 전역 HTTP 보안 헤더 미들웨어
@@ -327,9 +343,13 @@ def _sanitize_log_text(raw: str, *, allow_newlines: bool = False) -> str:
 
 
 def _client_ip(request: Request) -> str:
-    """Vercel/Cloudflare 신뢰 프록시 헤더 우선, 없으면 소켓 피어 IP 반환."""
-    for header_name in ("x-vercel-forwarded-for", "cf-connecting-ip"):
-        raw = (request.headers.get(header_name) or "").split(",")[0].strip()
+    """Vercel/Cloudflare 신뢰 프록시 환경에서만 프록시 IP 헤더를 신뢰한다 (BE-SEC-02)."""
+    if os.environ.get("VERCEL") == "1":
+        raw = (request.headers.get("x-vercel-forwarded-for") or "").split(",")[0].strip()
+        if raw:
+            return raw
+    if os.environ.get("TRUST_CF_PROXY") == "1":
+        raw = (request.headers.get("cf-connecting-ip") or "").split(",")[0].strip()
         if raw:
             return raw
     return request.client.host if request.client else "unknown"
@@ -366,7 +386,7 @@ async def _read_bounded_body(
 
 
 def _verify_ws_origin(websocket: WebSocket, settings: Settings) -> bool:
-    """Cross-Site WebSocket Hijacking(CSWSH) 방어용 Origin 헤더 검증."""
+    """Cross-Site WebSocket Hijacking(CSWSH) 방어용 Origin(scheme+host) 검증."""
     origin = websocket.headers.get("origin")
     if not origin:
         # 브라우저는 RFC 6455 에 따라 항상 Origin 을 보낸다. 비브라우저/테스트 호환 유지.
@@ -374,17 +394,30 @@ def _verify_ws_origin(websocket: WebSocket, settings: Settings) -> bool:
     parsed = urlparse(origin.strip())
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return False
+    if settings.is_production and parsed.scheme != "https":
+        return False
     allowed_hosts: set[str] = set()
     req_host = (websocket.headers.get("host") or websocket.url.netloc or "").strip().lower()
     if req_host:
         allowed_hosts.add(req_host)
-    pub_host = urlparse(settings.app_public_url).netloc.strip().lower()
-    if pub_host:
+    pub = urlparse(settings.app_public_url)
+    pub_host = pub.netloc.strip().lower()
+    if pub_host and not (
+        settings.is_production and pub_host.startswith(("127.0.0.1", "localhost"))
+    ):
         allowed_hosts.add(pub_host)
     return parsed.netloc.lower() in allowed_hosts
 
 
+_RATE_LIMIT_LOCK = threading.Lock()
 _ACTION_RATE_WINDOWS: dict[str, list[float]] = {}
+_REDIS_RATE_LUA = (
+    "local c = redis.call('INCR', KEYS[1]) "
+    "if c == 1 or redis.call('TTL', KEYS[1]) == -1 then "
+    "  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1])) "
+    "end "
+    "return c"
+)
 
 
 def _enforce_rate_limit(
@@ -396,41 +429,44 @@ def _enforce_rate_limit(
     settings: Settings,
     detail: str,
 ) -> None:
-    """Redis(분산) 우선, 미연결 시 인메모리 슬라이딩 윈도우 레이트 리밋."""
-    # 단위/통합 테스트(`testclient` / `environment == "test"`)의 다수 계정 생성은 예외 처리한다.
+    """Redis(원자적 Lua 분산) 우선, 미연결 시 스레드 안전 인메모리 슬라이딩 윈도우 레이트 리밋."""
     if settings.environment == "test" and key in ("testclient", "unknown"):
         return
     redis_key = f"rate:{bucket}:{key}"
     try:
         redis = progress_service.progress_client(settings.redis_url)
         if redis is not None:
-            count = int(redis.incr(redis_key))
-            if count == 1:
-                redis.expire(redis_key, int(window_sec))
+            if hasattr(redis, "eval"):
+                count = int(redis.eval(_REDIS_RATE_LUA, 1, redis_key, int(window_sec)))
+            else:
+                count = int(redis.incr(redis_key))
+                if count == 1:
+                    redis.expire(redis_key, int(window_sec))
             if count > limit:
                 raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail)
             return
     except HTTPException:
         raise
     except Exception:
-        pass
+        progress_service.mark_redis_failed(settings.redis_url)
 
     now_mono = time.monotonic()
     mem_key = f"{bucket}:{key}"
-    if len(_ACTION_RATE_WINDOWS) > 4000:
-        expired = [
-            k
-            for k, ts in _ACTION_RATE_WINDOWS.items()
-            if not ts or (now_mono - ts[-1] >= window_sec)
-        ]
-        for k in expired:
-            _ACTION_RATE_WINDOWS.pop(k, None)
-    recent = [t for t in _ACTION_RATE_WINDOWS.get(mem_key, []) if now_mono - t < window_sec]
-    if len(recent) >= limit:
+    with _RATE_LIMIT_LOCK:
+        if len(_ACTION_RATE_WINDOWS) > 4000:
+            expired = [
+                k
+                for k, ts in _ACTION_RATE_WINDOWS.items()
+                if not ts or (now_mono - ts[-1] >= window_sec)
+            ]
+            for k in expired:
+                _ACTION_RATE_WINDOWS.pop(k, None)
+        recent = [t for t in _ACTION_RATE_WINDOWS.get(mem_key, []) if now_mono - t < window_sec]
+        if len(recent) >= limit:
+            _ACTION_RATE_WINDOWS[mem_key] = recent
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail)
+        recent.append(now_mono)
         _ACTION_RATE_WINDOWS[mem_key] = recent
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail)
-    recent.append(now_mono)
-    _ACTION_RATE_WINDOWS[mem_key] = recent
 
 DbSession = Annotated[Session, Depends(get_db)]
 AppSettings = Annotated[Settings, Depends(get_settings)]
@@ -633,12 +669,12 @@ def server_time(response: Response) -> ServerTime:
 class SignupIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     email: str = Field(min_length=3, max_length=255)
-    password: str
+    password: str = Field(max_length=1024)
 
 
 class LoginIn(BaseModel):
-    email: str
-    password: str
+    email: str = Field(max_length=255)
+    password: str = Field(max_length=1024)
 
 
 class MeOut(BaseModel):
@@ -777,12 +813,13 @@ def _prune_expired_failures(store: dict[str, list[float]], now_mono: float) -> N
 
 
 def _check_login_rate_limit(client_host: str, email: str, settings: AppSettings) -> None:
-    # 1. Redis 가 살아 있으면 분산 환경 기준 검사
+    pair_key = f"{client_host}:{email}"
+    # 1. Redis 분산 검사 (타인 이메일 잠금 DoS 방지를 위해 IP+이메일 복합 키 사용)
     try:
         redis = progress_service.progress_client(settings.redis_url)
         if redis is not None:
             ip_count = int(redis.get(f"rate:login:ip:{client_host}") or 0)
-            email_count = int(redis.get(f"rate:login:email:{email}") or 0)
+            email_count = int(redis.get(f"rate:login:pair:{pair_key}") or 0)
             if ip_count >= _LOGIN_MAX_IP_ATTEMPTS or email_count >= _LOGIN_MAX_EMAIL_ATTEMPTS:
                 raise HTTPException(
                     status.HTTP_429_TOO_MANY_REQUESTS,
@@ -792,63 +829,77 @@ def _check_login_rate_limit(client_host: str, email: str, settings: AppSettings)
     except HTTPException:
         raise
     except Exception:
-        pass
+        progress_service.mark_redis_failed(settings.redis_url)
 
-    # 2. Redis 부재 시 제한 용량 슬라이딩 윈도우 인메모리 폴백
+    # 2. Redis 부재 시 스레드 안전 슬라이딩 윈도우 인메모리 폴백
     now_mono = time.monotonic()
-    if len(_LOGIN_IP_FAILURES) > 2000:
-        _prune_expired_failures(_LOGIN_IP_FAILURES, now_mono)
-    if len(_LOGIN_EMAIL_FAILURES) > 2000:
-        _prune_expired_failures(_LOGIN_EMAIL_FAILURES, now_mono)
+    with _RATE_LIMIT_LOCK:
+        if len(_LOGIN_IP_FAILURES) > 2000:
+            _prune_expired_failures(_LOGIN_IP_FAILURES, now_mono)
+        if len(_LOGIN_EMAIL_FAILURES) > 2000:
+            _prune_expired_failures(_LOGIN_EMAIL_FAILURES, now_mono)
 
-    ip_recent = [
-        t for t in _LOGIN_IP_FAILURES.get(client_host, []) if now_mono - t < _LOGIN_WINDOW_SEC
-    ]
-    email_recent = [
-        t for t in _LOGIN_EMAIL_FAILURES.get(email, []) if now_mono - t < _LOGIN_WINDOW_SEC
-    ]
-    if len(ip_recent) >= _LOGIN_MAX_IP_ATTEMPTS or len(email_recent) >= _LOGIN_MAX_EMAIL_ATTEMPTS:
-        raise HTTPException(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            "로그인 시도가 너무 많습니다 — 잠시 뒤 다시 시도해 주세요",
-        )
+        ip_recent = [
+            t for t in _LOGIN_IP_FAILURES.get(client_host, []) if now_mono - t < _LOGIN_WINDOW_SEC
+        ]
+        email_recent = [
+            t for t in _LOGIN_EMAIL_FAILURES.get(pair_key, []) if now_mono - t < _LOGIN_WINDOW_SEC
+        ]
+        if (
+            len(ip_recent) >= _LOGIN_MAX_IP_ATTEMPTS
+            or len(email_recent) >= _LOGIN_MAX_EMAIL_ATTEMPTS
+        ):
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                "로그인 시도가 너무 많습니다 — 잠시 뒤 다시 시도해 주세요",
+            )
 
 
 def _record_login_failure(client_host: str, email: str, settings: AppSettings) -> None:
+    pair_key = f"{client_host}:{email}"
     try:
         redis = progress_service.progress_client(settings.redis_url)
         if redis is not None:
             ip_key = f"rate:login:ip:{client_host}"
-            email_key = f"rate:login:email:{email}"
-            redis.incr(ip_key)
-            redis.expire(ip_key, int(_LOGIN_WINDOW_SEC))
-            redis.incr(email_key)
-            redis.expire(email_key, int(_LOGIN_WINDOW_SEC))
+            email_key = f"rate:login:pair:{pair_key}"
+            if hasattr(redis, "eval"):
+                redis.eval(_REDIS_RATE_LUA, 1, ip_key, int(_LOGIN_WINDOW_SEC))
+                redis.eval(_REDIS_RATE_LUA, 1, email_key, int(_LOGIN_WINDOW_SEC))
+            else:
+                if int(redis.incr(ip_key)) == 1:
+                    redis.expire(ip_key, int(_LOGIN_WINDOW_SEC))
+                if int(redis.incr(email_key)) == 1:
+                    redis.expire(email_key, int(_LOGIN_WINDOW_SEC))
     except Exception:
-        pass
+        progress_service.mark_redis_failed(settings.redis_url)
 
     now_mono = time.monotonic()
-    ip_list = [
-        t for t in _LOGIN_IP_FAILURES.get(client_host, []) if now_mono - t < _LOGIN_WINDOW_SEC
-    ]
-    ip_list.append(now_mono)
-    _LOGIN_IP_FAILURES[client_host] = ip_list
+    with _RATE_LIMIT_LOCK:
+        ip_list = [
+            t for t in _LOGIN_IP_FAILURES.get(client_host, []) if now_mono - t < _LOGIN_WINDOW_SEC
+        ]
+        ip_list.append(now_mono)
+        _LOGIN_IP_FAILURES[client_host] = ip_list
 
-    email_list = [
-        t for t in _LOGIN_EMAIL_FAILURES.get(email, []) if now_mono - t < _LOGIN_WINDOW_SEC
-    ]
-    email_list.append(now_mono)
-    _LOGIN_EMAIL_FAILURES[email] = email_list
+        email_list = [
+            t for t in _LOGIN_EMAIL_FAILURES.get(pair_key, []) if now_mono - t < _LOGIN_WINDOW_SEC
+        ]
+        email_list.append(now_mono)
+        _LOGIN_EMAIL_FAILURES[pair_key] = email_list
 
 
-def _clear_login_failure(email: str, settings: AppSettings) -> None:
+def _clear_login_failure(email: str, settings: AppSettings, client_host: str = "") -> None:
+    pair_key = f"{client_host}:{email}" if client_host else email
     try:
         redis = progress_service.progress_client(settings.redis_url)
         if redis is not None:
+            redis.delete(f"rate:login:pair:{pair_key}")
             redis.delete(f"rate:login:email:{email}")
     except Exception:
-        pass
-    _LOGIN_EMAIL_FAILURES.pop(email, None)
+        progress_service.mark_redis_failed(settings.redis_url)
+    with _RATE_LIMIT_LOCK:
+        _LOGIN_EMAIL_FAILURES.pop(pair_key, None)
+        _LOGIN_EMAIL_FAILURES.pop(email, None)
 
 
 @app.post("/api/auth/login", response_model=MeOut)
@@ -873,7 +924,7 @@ def login(
         # 구분해 주면 누가 가입돼 있는지 알아낼 수 있습니다.
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc)) from exc
 
-    _clear_login_failure(normalized_email, settings)
+    _clear_login_failure(normalized_email, settings, client_host=client_host)
     prior_cookie = request.cookies.get(auth_service.COOKIE_NAME)
     if prior_cookie:
         auth_service.revoke(session, prior_cookie)
@@ -1304,28 +1355,22 @@ class TrackJoin(BaseModel):
     sample_rate: int | None = Field(default=None, gt=0)
 
 
-def _enqueue_after_commit(session: Session, meeting_id: int) -> None:
-    """커밋이 끝난 **뒤에** 큐에 넣는다.
+def _enqueue_after_commit(
+    session: Session,
+    meeting_id: int,
+    background_tasks: BackgroundTasks | None = None,
+) -> None:
+    """커밋이 끝나고 DB 커넥션이 풀에 반환된 **뒤에** 큐에 넣는다.
 
-    ⚠️ 순서가 뒤집히면 마지막에 녹음을 끝낸 사람의 트랙이 조용히 사라진다.
-
-    커밋은 이 함수가 아니라 FastAPI 의존성 teardown 에서 일어난다
-    (`db/session.py` 의 `session_scope` 가 yield 뒤에 commit 한다).
-    그래서 엔드포인트 본문에서 바로 큐에 넣으면 **항상 커밋보다 먼저**다.
-
-    워커가 그 사이에 도착하면 방금 `/complete` 를 호출해 큐잉을 촉발한 바로
-    그 트랙이 아직 `ended_at IS NULL` 로 보인다. 그러면
-    `pipeline/runtime.py` 의 `ChunkAudioLoader.load` 가
-
-        tracks = [t for t in tracks if t.ended_at is not None]
-
-    에서 그 트랙을 **예외도 경고도 없이** 버린다. 회의는 N-1 트랙으로 멀쩡히
-    처리되고, 빠진 사람은 발화 0건 — 즉 "말을 안 한 사람" 이 된다.
-    이 프로젝트가 막으려는 결과 그 자체다 (docs/05 §4.1.1).
-
-    `after_commit` 은 커밋이 성공한 뒤에만 불린다. 롤백되면 큐에 들어가지
-    않는다 — 그것도 맞는 동작이다. 없던 일이 처리될 이유가 없다.
+    `background_tasks` 가 전달되면 여기서 명시적으로 `session.commit()` 하여
+    변경사항을 확정·커넥션 풀에 반환한 뒤, 응답 송출 직후 백그라운드 태스크로
+    실행한다. 이를 통해 `VERCEL=1` 인라인 처리 시 외부 DB 커넥션을 점유한 채
+    내부 세션을 여는 풀 자가 교착(`BE-CLD-01`)과 HTTP 응답 수 분 블로킹을 차단한다.
     """
+    if background_tasks is not None:
+        session.commit()
+        background_tasks.add_task(dispatch.enqueue_meeting_processing, meeting_id)
+        return
 
     @event.listens_for(session, "after_commit", once=True)
     def _fire(_session: Session) -> None:  # pragma: no cover - 커밋 시점에 실행된다
@@ -1622,10 +1667,10 @@ def _checked_repo(session: Session, repo: str | None, *, exclude: int | None = N
 
     # 웹훅은 `repository.full_name` 으로 프로젝트를 찾습니다. 주소 전체를
     # 넣으면 **영원히 못 찾습니다** — 오류도 안 나고 기여도만 비어 있습니다.
-    if not _REPO_PATTERN.match(repo):
+    if not _REPO_PATTERN.match(repo) or any(part in (".", "..") for part in repo.split("/")):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            "저장소는 `owner/repo` 형식이어야 합니다 (주소 전체가 아니라)",
+            "저장소는 전체 주소가 아니라 'owner/repo' 형식으로 입력해 주세요",
         )
 
     # ⚠️ 대조는 **대소문자를 무시하고** 합니다. `team/x` 와 `team/X` 를
@@ -2120,7 +2165,7 @@ async def call_signaling(websocket: WebSocket, meeting_id: int) -> None:
 
     cookie_token = websocket.cookies.get(auth_service.COOKIE_NAME)
 
-    def _auth_ws() -> tuple[int, str] | str:
+    def _auth_ws() -> tuple[int, str, int] | str:
         with db_session.session_scope() as session:
             user = auth_service.resolve_session(session, cookie_token)
             if user is None:
@@ -2136,13 +2181,13 @@ async def call_signaling(websocket: WebSocket, meeting_id: int) -> None:
             )
             if member is None:
                 return "이 프로젝트의 구성원이 아닙니다"
-            return (user.id, user.name)
+            return (user.id, user.name, meeting.project_id)
 
     auth_result = await run_in_threadpool(_auth_ws)
     if isinstance(auth_result, str):
         await websocket.close(code=1008, reason=auth_result)
         return
-    user_id, user_name = auth_result
+    user_id, user_name, ws_project_id = auth_result
 
     # 헤드폰은 **자기 신고**입니다(docs/15 §2.3). 브라우저가 확인할 방법이
     # 없어서 막지는 못하고, 대신 방에 있는 전원이 지금 보게 합니다.
@@ -2160,19 +2205,48 @@ async def call_signaling(websocket: WebSocket, meeting_id: int) -> None:
     async def send(body: dict[str, Any]) -> None:
         await websocket.send_json(body)
 
-    decision = await call_rooms.rooms.try_join(peer, meeting_id, send)
-    if not decision.allowed:
-        await websocket.send_json(
-            {"kind": "rejected", "code": decision.code, "reason": decision.reason}
-        )
-        await websocket.close(code=1008, reason=decision.code)
-        return
+    async def close_ws(code: int, reason: str) -> None:
+        await websocket.close(code=code, reason=reason)
 
-    await call_rooms.rooms.announce(meeting_id)
+    joined = False
     try:
+        decision = await call_rooms.rooms.try_join(
+            peer, meeting_id, send, project_id=ws_project_id, close=close_ws
+        )
+        if not decision.allowed:
+            await websocket.send_json(
+                {"kind": "rejected", "code": decision.code, "reason": decision.reason}
+            )
+            await websocket.close(code=1008, reason=decision.reason or decision.code)
+            return
+        joined = True
+
+        await call_rooms.rooms.announce(meeting_id)
         while True:
+            frame = await websocket.receive()
+            if frame.get("type") == "websocket.disconnect":
+                break
+            raw_text = frame.get("text")
+            if raw_text is None:
+                await websocket.send_json(
+                    {
+                        "kind": "refused",
+                        "code": "bad_frame",
+                        "reason": "텍스트 JSON 신호만 보낼 수 있습니다",
+                    }
+                )
+                continue
+            if len(raw_text) > 32_768:
+                await websocket.send_json(
+                    {
+                        "kind": "refused",
+                        "code": "payload_too_large",
+                        "reason": "신호 크기가 상한(32KB)을 넘습니다",
+                    }
+                )
+                continue
             try:
-                message = await websocket.receive_json()
+                message = json.loads(raw_text)
             except (json.JSONDecodeError, ValueError):
                 await websocket.send_json(
                     {
@@ -2199,8 +2273,9 @@ async def call_signaling(websocket: WebSocket, meeting_id: int) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        await call_rooms.rooms.part(meeting_id, peer.connection_id)
-        await call_rooms.rooms.announce(meeting_id)
+        if joined:
+            await call_rooms.rooms.part(meeting_id, peer.connection_id)
+            await call_rooms.rooms.announce(meeting_id)
 
 
 @app.get("/api/meetings/{meeting_id}/call/ice-servers")
@@ -2604,6 +2679,7 @@ def complete_track(
     session: DbSession,
     settings: AppSettings,
     user: CurrentUser,
+    background_tasks: BackgroundTasks,
 ) -> TrackCompleteOut:
     """녹음 종료. 클라이언트가 계산한 품질 정보를 받아 저장한다.
 
@@ -2633,12 +2709,14 @@ def complete_track(
         )
     except recording_service.TrackError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
     # 전원이 끝났으면 여기서 처리를 시작한다.
     # 이 연결이 없으면 녹음은 저장만 되고 아무 일도 일어나지 않는다.
     finalize = recording_service.try_finalize_meeting(session, meeting_id)
     if finalize.should_enqueue:
-        _enqueue_after_commit(session, meeting_id)
+        _enqueue_after_commit(session, meeting_id, background_tasks)
 
     usable = track.status == "completed"
     coverage = float(track.coverage or 0.0)
@@ -2782,7 +2860,11 @@ class FinishMeetingOut(BaseModel):
 
 @app.post("/api/meetings/{meeting_id}/finish", response_model=FinishMeetingOut)
 def finish_meeting(
-    meeting_id: int, session: DbSession, settings: AppSettings, user: CurrentUser
+    meeting_id: int,
+    session: DbSession,
+    settings: AppSettings,
+    user: CurrentUser,
+    background_tasks: BackgroundTasks,
 ) -> FinishMeetingOut:
     """회의를 강제로 종료한다.
 
@@ -2817,7 +2899,7 @@ def finish_meeting(
     # force=True — 참가하지 않은 사람을 더 기다리지 않는다. 그게 이 엔드포인트의 존재 이유다.
     finalize = recording_service.try_finalize_meeting(session, meeting_id, force=True)
     if finalize.should_enqueue:
-        _enqueue_after_commit(session, meeting_id)
+        _enqueue_after_commit(session, meeting_id, background_tasks)
 
     return FinishMeetingOut(
         meeting_queued=finalize.should_enqueue,
@@ -3319,9 +3401,24 @@ def discard_empty_meeting(meeting_id: int, session: DbSession, user: CurrentUser
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+def _is_stale_processing_meeting(session: Session, meeting: m.Meeting) -> bool:
+    if meeting.status != m.MeetingStatus.PROCESSING.value:
+        return False
+    latest_track_end = session.scalar(
+        select(func.max(m.MeetingTrack.ended_at)).where(
+            m.MeetingTrack.meeting_id == meeting.id
+        )
+    )
+    ref_time = latest_track_end or meeting.started_at or meeting.created_at
+    return ref_time is not None and (datetime.now(UTC) - as_utc(ref_time)) >= timedelta(minutes=10)
+
+
 @app.post("/api/meetings/{meeting_id}/reprocess", response_model=ReprocessOut)
 def reprocess_meeting(
-    meeting_id: int, session: DbSession, user: CurrentUser
+    meeting_id: int,
+    session: DbSession,
+    user: CurrentUser,
+    background_tasks: BackgroundTasks,
 ) -> ReprocessOut:
     """실패한 회의를 **다시 처리한다** (결함 114).
 
@@ -3355,16 +3452,7 @@ def reprocess_meeting(
     """
     meeting = _load_meeting_for(session, meeting_id, user)
 
-    stale_processing = False
-    if meeting.status == m.MeetingStatus.PROCESSING.value:
-        latest_track_end = session.scalar(
-            select(func.max(m.MeetingTrack.ended_at)).where(
-                m.MeetingTrack.meeting_id == meeting.id
-            )
-        )
-        ref_time = latest_track_end or meeting.started_at or meeting.created_at
-        if ref_time is not None and (datetime.now(UTC) - as_utc(ref_time)) >= timedelta(minutes=10):
-            stale_processing = True
+    stale_processing = _is_stale_processing_meeting(session, meeting)
 
     if meeting.status not in ("failed", "queued") and not stale_processing:
         # ⚠️ 문구에 `meeting.status` 를 넣지 않습니다. 그건 내부 enum 이고,
@@ -3372,7 +3460,7 @@ def reprocess_meeting(
         # 들고 있으므로(`lib/home/next.ts`), 서버는 **조건**만 말합니다.
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            "처리에 실패했거나 큐에 걸린 회의만 다시 처리할 수 있습니다",
+            "처리에 실패했거나 대기 중인 회의만 다시 처리할 수 있습니다",
         )
 
     reviewed = session.scalar(
@@ -3403,7 +3491,7 @@ def reprocess_meeting(
             at=datetime.now(UTC),
         )
     )
-    _enqueue_after_commit(session, meeting_id)
+    _enqueue_after_commit(session, meeting_id, background_tasks)
 
     return ReprocessOut(
         meeting_id=meeting_id,
@@ -3416,28 +3504,23 @@ def reprocess_meeting(
 def get_meeting_progress(
     meeting_id: int, session: DbSession, user: CurrentUser
 ) -> MeetingProgressOut:
-    """처리가 어디까지 갔는지 (감사 #8).
-
-    `pipeline/steps.py` 의 `RedisProgress` 는 처음부터 진행률을 쓰고
-    있었고 그 docstring 은 "API가 SSE로 프런트에 흘린다" 고 적어 두고
-    있었습니다. **그 API 가 없었습니다.** 쓰기만 하고 읽는 곳이 0곳이라,
-    1시간 회의를 10분 처리하는 동안 화면이 할 수 있는 말은 "처리 중"
-    뿐이었습니다 — 멈춘 건지 도는 건지도 몰랐습니다.
-
-    ⚠️ **SSE 가 아니라 읽기 엔드포인트입니다.** 로비는 이미 3초마다
-    폴링하고, 이 저장소는 그 이유를 `lobby.ts` 에 적어 뒀습니다 —
-    "SSE·WebSocket 을 붙이면 서버에 상태가 생기고, 그건 이 화면 하나
-    때문에 지불하기엔 비쌉니다." 그 판단을 뒤집을 이유가 없습니다.
-    """
+    """처리가 어디까지 갔는지 (감사 #8)."""
     meeting = _load_meeting_for(session, meeting_id, user)
-    client = progress_service.progress_client(get_settings().redis_url)
-    progress = progress_service.read_progress(client, meeting_id)
+    progress = None
+    # 완료·실패·대기 전 상태는 Redis 진행률 조회를 생략해 RTT/타임아웃을 제거한다.
+    if meeting.status in ("queued", "processing"):
+        client = progress_service.progress_client(get_settings().redis_url)
+        progress = progress_service.read_progress(client, meeting_id)
+    can_reprocess = (
+        meeting.status in ("failed", "queued")
+        or _is_stale_processing_meeting(session, meeting)
+    )
     return MeetingProgressOut(
         stage=progress.stage if progress else None,
         percent=progress.percent if progress else None,
         detail=progress.detail if progress else "",
         message=progress_service.describe(progress, meeting_status=meeting.status),
-        can_reprocess=meeting.status in ("failed", "queued"),
+        can_reprocess=can_reprocess,
     )
 
 
@@ -3649,7 +3732,19 @@ def change_member_role(
     if problem is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, problem)
 
+    prev_role = target.project_role
     target.project_role = str(wanted)
+    session.add(
+        m.AuditLog(
+            project_id=project_id,
+            actor_id=actor.user_id,
+            action="member_role_changed",
+            target=f"members/{target.user_id}",
+            before={"project_role": prev_role},
+            after={"project_role": str(wanted)},
+            at=datetime.now(UTC),
+        )
+    )
     session.flush()
     return next(
         row
@@ -3709,25 +3804,20 @@ def _remember_departure(
     status_code=status.HTTP_204_NO_CONTENT,
 )
 def remove_member(
-    project_id: int, user_id: int, session: DbSession, user: CurrentUser
+    project_id: int,
+    user_id: int,
+    session: DbSession,
+    user: CurrentUser,
+    background_tasks: BackgroundTasks,
 ) -> Response:
-    """팀원을 내보낸다 (`PROJECT-003`).
-
-    ⚠️ **그 사람이 한 일은 안 지웁니다.** 업무·발화·기여 이벤트는 그대로
-    남습니다. 나갔다고 해서 그 사람이 한 일이 없던 일이 되면, 남은 팀의
-    기여도 비율이 조용히 부풀고 회의록에 구멍이 납니다. 지우는 것은
-    본인이 요청할 때 `POST /me/data` 가 따로 합니다 — 그건 **동의 철회**
-    라는 다른 일입니다.
-    """
+    """팀원을 내보낸다 (`PROJECT-003`)."""
     actor = _require_can(session, project_id, user, permissions.Action.REMOVE_MEMBER)
     target = _load_member(session, project_id, user_id)
 
     if target.user_id == actor.user_id:
-        # 스스로 나가는 것은 권한이 아니라 **본인의 결정**입니다. 다른 문을
-        # 씁니다 — 관리자가 아니어도 나갈 수 있어야 하니까요.
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            "스스로 나가려면 나가기를 쓰십시오",
+            "프로젝트에서 나가려면 '프로젝트 나가기' 기능을 이용해 주세요",
         )
     if not permissions.outranks(actor.project_role, target.project_role):
         raise HTTPException(
@@ -3736,7 +3826,17 @@ def remove_member(
 
     _remember_departure(session, project_id, target, actor_id=actor.user_id)
     session.delete(target)
+    # 추방된 멤버가 기존 초대 코드로 즉시 재가입하지 못하도록 초대 코드를 자동 회전한다 (BE-SEC-03).
+    project = session.get(m.Project, project_id)
+    if project is not None:
+        project.invite_code = _fresh_invite_code(session)
     session.flush()
+    background_tasks.add_task(
+        chat_hub.hub.evict_user, project_id, user_id, reason="프로젝트에서 제외되었습니다"
+    )
+    background_tasks.add_task(
+        call_rooms.rooms.evict_user, project_id, user_id, reason="프로젝트에서 제외되었습니다"
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -3745,22 +3845,25 @@ def remove_member(
     status_code=status.HTTP_204_NO_CONTENT,
 )
 def leave_project(
-    project_id: int, session: DbSession, user: CurrentUser
+    project_id: int,
+    session: DbSession,
+    user: CurrentUser,
+    background_tasks: BackgroundTasks,
 ) -> Response:
-    """스스로 나간다 (`PROJECT-006`).
-
-    ⚠️ **권한을 안 봅니다.** 나가는 것은 남에게 하는 일이 아니라 자기
-    일입니다. 관리자 허락을 받아야 나갈 수 있으면 그건 팀이 아닙니다.
-
-    ⚠️ 다만 **마지막 소유자는 못 나갑니다** — 나가면 아무도 팀원을 못
-    다루는 프로젝트가 남고, 되돌릴 화면이 없습니다.
-
-    ⚠️ **한 일은 그대로 둡니다** (`remove_member` 와 같은 이유).
-    """
+    """스스로 나간다 (`PROJECT-006`)."""
     member = _require_project_member(session, project_id, user)
 
+    # 동시 소유자 탈퇴 레이스 방지 (PostgreSQL 에서는 행 잠금 적용)
+    locked_roles = list(
+        session.scalars(
+            select(m.Member.project_role)
+            .where(m.Member.project_id == project_id)
+            .order_by(m.Member.id)
+            .with_for_update()
+        ).all()
+    )
     problem = permissions.last_owner_problem(
-        _member_roles(session, project_id), leaving=member.project_role
+        locked_roles, leaving=member.project_role
     )
     if problem is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, problem)
@@ -3768,6 +3871,12 @@ def leave_project(
     _remember_departure(session, project_id, member, actor_id=member.user_id)
     session.delete(member)
     session.flush()
+    background_tasks.add_task(
+        chat_hub.hub.evict_user, project_id, user.id, reason="프로젝트에서 나갔습니다"
+    )
+    background_tasks.add_task(
+        call_rooms.rooms.evict_user, project_id, user.id, reason="프로젝트에서 나갔습니다"
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -4846,102 +4955,76 @@ async def github_webhook(
         payload = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "올바른 JSON 본문이 아닙니다") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "올바른 JSON 객체 본문이 아닙니다")
 
-    # ── 연결 기록 ──────────────────────────────────────────────
-    #
-    # ⚠️ **저장할 이벤트인지 판단하기 전에** 합니다. 배달이 왔다는 사실
-    # 자체가 "이 저장소에 App 이 설치돼 있다" 는 증거이고, 그 증거는
-    # 우리가 그 이벤트를 쓰든 말든 똑같이 유효합니다.
-    #
-    # 특히 `ping` — App 을 설치하면 GitHub 이 **가장 먼저** 보내는 것이고
-    # 아래 `normalize` 는 이걸 버립니다. 여기서 안 잡으면 방금 연결을 마친
-    # 팀에게도 "아직 아무 배달도 없습니다" 가 나갑니다.
-    if x_github_event in {"installation", "installation_repositories"}:
-        github_connection_service.record_installation(session, x_github_event, payload)
-    delivered_repo = (payload.get("repository") or {}).get("full_name")
-    project = None
-    if delivered_repo:
-        project = github_connection_service.record_delivery(
-            session,
-            repo=delivered_repo,
-            installation_id=(payload.get("installation") or {}).get("id"),
+    def _process_webhook() -> dict[str, Any]:
+        if x_github_event in {"installation", "installation_repositories"}:
+            github_connection_service.record_installation(session, x_github_event, payload)
+        delivered_repo = (payload.get("repository") or {}).get("full_name")
+        project = None
+        if delivered_repo:
+            project = github_connection_service.record_delivery(
+                session,
+                repo=delivered_repo,
+                installation_id=(payload.get("installation") or {}).get("id"),
+            )
+
+        normalized = gh.normalize(x_github_event, x_github_delivery, payload)
+        if normalized is None:
+            return {"status": "ignored", "event": x_github_event}
+
+        if project is None:
+            return {"status": "ignored", "reason": "unlinked_repo"}
+
+        exists = session.scalar(
+            select(m.GithubEvent.id).where(
+                m.GithubEvent.repo == normalized.repo,
+                m.GithubEvent.event_type == normalized.event_type,
+                m.GithubEvent.delivery_id == normalized.delivery_id,
+            )
+        )
+        if exists:
+            return {"status": "duplicate", "event_id": exists}
+
+        actor_user_id = session.scalar(
+            select(m.Member.user_id).where(
+                m.Member.project_id == project.id,
+                func.lower(m.Member.github_login) == normalized.actor_login.lower(),
+            )
         )
 
-    normalized = gh.normalize(x_github_event, x_github_delivery, payload)
-    if normalized is None:
-        return {"status": "ignored", "event": x_github_event}
-
-    if project is None:
-        # 연결되지 않은 저장소. 조용히 무시한다 — 존재 여부를 알려주지 않는다.
-        #
-        # 다만 **흔적은 남겼습니다**(`record_delivery`). 그게 없으면 저장소
-        # 이름 오타는 증거를 남기지 않고, 팀은 기여도가 왜 비는지 영원히
-        # 알 수 없습니다. 남기는 것은 저장소 이름과 횟수뿐입니다.
-        return {"status": "ignored", "reason": "unlinked_repo"}
-
-    # 중복 방어. 웹훅은 재전송되고 백필과 겹칠 수 있다.
-    exists = session.scalar(
-        select(m.GithubEvent.id).where(
-            m.GithubEvent.repo == normalized.repo,
-            m.GithubEvent.event_type == normalized.event_type,
-            m.GithubEvent.delivery_id == normalized.delivery_id,
+        row = m.GithubEvent(
+            project_id=project.id,
+            delivery_id=normalized.delivery_id,
+            repo=normalized.repo,
+            event_type=normalized.event_type,
+            actor_login=normalized.actor_login,
+            actor_user_id=actor_user_id,
+            ref=normalized.ref,
+            payload=normalized.payload,
+            occurred_at=normalized.occurred_at,
         )
-    )
-    if exists:
-        return {"status": "duplicate", "event_id": exists}
+        session.add(row)
+        session.flush()
 
-    actor_user_id = session.scalar(
-        select(m.Member.user_id).where(
-            m.Member.project_id == project.id,
-            func.lower(m.Member.github_login) == normalized.actor_login.lower(),
-        )
-    )
+        linked = task_link_service.link_pull_request(session, row)
 
-    row = m.GithubEvent(
-        project_id=project.id,
-        delivery_id=normalized.delivery_id,
-        repo=normalized.repo,
-        event_type=normalized.event_type,
-        actor_login=normalized.actor_login,
-        actor_user_id=actor_user_id,
-        ref=normalized.ref,
-        payload=normalized.payload,
-        occurred_at=normalized.occurred_at,
-    )
-    session.add(row)
-    session.flush()
+        queued = False
+        if normalized.event_type == str(vocab.GithubEventKind.PR_MERGED):
+            _enqueue_github_after_commit(session, row.id)
+            queued = True
 
-    # ── 업무 ↔ PR 잇기 ────────────────────────────────────────
-    #
-    # docs/08 §5.1 필수 경로의 "관련 PR 병합 → 업무 카드에 수행 근거 표시".
-    # `task_github_links` 표는 처음부터 있었는데 **행이 한 번도 쓰인 적이
-    # 없었습니다** — 잇는 코드가 0곳이었습니다.
-    #
-    # ⚠️ 워커가 아니라 **여기서** 하는 이유는
-    # `services/task_link_service.py` 모듈 주석에 있습니다. 요약하면
-    # 워커 경로가 GitHub App 자격 증명이 없으면 통째로 건너뛰는데,
-    # 연결에는 API 도 자격 증명도 필요 없기 때문입니다.
-    linked = task_link_service.link_pull_request(session, row)
+        return {
+            "status": "accepted",
+            "event_id": row.id,
+            "event_type": normalized.event_type,
+            "linked_user": actor_user_id,
+            "queued": queued,
+            "linked_tasks": [ref.task_id for ref in linked],
+        }
 
-    # 병합된 PR 만 기여 이벤트가 됩니다. 나머지는 원본만 남깁니다.
-    #
-    # ⚠️ **커밋 뒤에** 큐에 넣습니다. 여기서 바로 넣으면 워커가 그 사이에
-    # 도착해 아직 없는 행을 찾습니다 — 회의 처리에서 이미 한 번 당한
-    # 결함입니다(`_enqueue_after_commit` 의 주석). 커밋은 이 함수가 아니라
-    # FastAPI 의존성 teardown 에서 일어납니다.
-    queued = False
-    if normalized.event_type == str(vocab.GithubEventKind.PR_MERGED):
-        _enqueue_github_after_commit(session, row.id)
-        queued = True
-
-    return {
-        "status": "accepted",
-        "event_id": row.id,
-        "event_type": normalized.event_type,
-        "linked_user": actor_user_id,
-        "queued": queued,
-        "linked_tasks": [ref.task_id for ref in linked],
-    }
+    return await run_in_threadpool(_process_webhook)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -6166,13 +6249,17 @@ def rename_channel(
 
 @app.delete("/api/channels/{channel_id}", response_model=ChannelOut)
 def archive_channel(
-    channel_id: int, session: DbSession, user: CurrentUser
+    channel_id: int,
+    session: DbSession,
+    user: CurrentUser,
+    background_tasks: BackgroundTasks,
 ) -> ChannelOut:
     """CHANNEL-004 — **행을 지우지 않습니다.** 메시지가 딸려 있습니다."""
     channel = _load_channel_for(session, channel_id, user)
     _require_can(session, channel.project_id, user, permissions.Action.EDIT_PROJECT)
     channel_service.archive_channel(session, channel)
     session.commit()
+    background_tasks.add_task(chat_hub.hub.evict_channel, channel_id)
     return _channel_out(channel)
 
 
@@ -6569,7 +6656,7 @@ async def channel_stream(websocket: WebSocket, channel_id: int) -> None:
 
     cookie_token = websocket.cookies.get(auth_service.COOKIE_NAME)
 
-    def _auth_channel_ws() -> str | None:
+    def _auth_channel_ws() -> tuple[int, int] | str:
         with db_session.session_scope() as session:
             user = auth_service.resolve_session(session, cookie_token)
             if user is None:
@@ -6585,12 +6672,13 @@ async def channel_stream(websocket: WebSocket, channel_id: int) -> None:
             )
             if member is None:
                 return "채널을 찾을 수 없습니다"
-            return None
+            return (channel.project_id, user.id)
 
-    reject_reason = await run_in_threadpool(_auth_channel_ws)
-    if reject_reason is not None:
-        await websocket.close(code=1008, reason=reject_reason)
+    auth_result = await run_in_threadpool(_auth_channel_ws)
+    if isinstance(auth_result, str):
+        await websocket.close(code=1008, reason=auth_result)
         return
+    ws_project_id, ws_user_id = auth_result
 
     await websocket.accept()
     connection_id = uuid4().hex
@@ -6598,7 +6686,17 @@ async def channel_stream(websocket: WebSocket, channel_id: int) -> None:
     async def send(body: dict[str, Any]) -> None:
         await websocket.send_json(body)
 
-    await chat_hub.hub.join(channel_id, connection_id, send)
+    async def close_ws(code: int, reason: str) -> None:
+        await websocket.close(code=code, reason=reason)
+
+    await chat_hub.hub.join(
+        channel_id,
+        connection_id,
+        send,
+        project_id=ws_project_id,
+        user_id=ws_user_id,
+        close=close_ws,
+    )
     try:
         while True:
             # ⚠️ 받은 것을 **쓰지 않습니다.** 소켓을 살려 두기 위해 읽을 뿐입니다.
@@ -7090,7 +7188,7 @@ class _SpaStaticFiles(StaticFiles):
                 raise
 
         content_type = response.headers.get("content-type", "")
-        if path.startswith("assets/"):
+        if path.startswith(("assets/", "fonts/")):
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         elif path in ("", "index.html") or content_type.startswith("text/html"):
             for k, v in _NO_STORE_HEADERS.items():
@@ -7205,8 +7303,18 @@ class DemoAnalyzeOut(BaseModel):
 
 
 @app.post("/api/ai/demo/analyze", response_model=DemoAnalyzeOut)
-def demo_analyze_meeting(payload: DemoAnalyzeIn) -> DemoAnalyzeOut:
+def demo_analyze_meeting(
+    payload: DemoAnalyzeIn, request: Request, settings: AppSettings
+) -> DemoAnalyzeOut:
     """입력된 문장의 키워드 규칙 예시입니다. 업무나 기여도에 저장하지 않습니다."""
+    _enforce_rate_limit(
+        bucket="ai_demo",
+        key=_client_ip(request),
+        limit=30,
+        window_sec=60.0,
+        settings=settings,
+        detail="요청이 너무 많습니다 — 잠시 뒤 다시 시도해 주세요",
+    )
     speakers = list(dict.fromkeys(u.speaker for u in payload.script))
 
     decisions: list[str] = []

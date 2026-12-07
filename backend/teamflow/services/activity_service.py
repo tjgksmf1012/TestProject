@@ -52,6 +52,7 @@ ACTION_LABEL: dict[str, str] = {
     "meeting_force_finished": "회의 강제 종료",
     "member_invited": "이메일 초대 발송",
     "member_removed": "팀원 내보내기",
+    "member_role_changed": "팀원 권한 변경",
     "meeting_reprocess_requested": "회의 재처리 요청",
     "score_adjusted": "기여도 확정값 조정",
     "task_assignees_changed": "업무 담당자 변경",
@@ -277,6 +278,7 @@ KNOWN_TARGET_KINDS: frozenset[str] = frozenset(
         "meeting_task_candidates",
         "final_contributions",
         "audio_assets",
+        "meeting_tracks",
         "voiceprints",
         "chat_attachments",
         "projects",
@@ -378,6 +380,20 @@ def _target_labels(session: Session, targets: list[str]) -> dict[str, str]:
                     select(m.AudioAsset.id, m.Meeting.id, m.Meeting.title)
                     .join(m.Meeting, m.Meeting.id == m.AudioAsset.meeting_id)
                     .where(m.AudioAsset.id.in_(asset_ids))
+                ).all()
+            ],
+        )
+
+    track_ids = by_kind.get("meeting_tracks", set())
+    if track_ids:
+        _fill(
+            "meeting_tracks",
+            [
+                (tid, f"{meeting_label(title, mid)}의 녹음")
+                for tid, mid, title in session.execute(
+                    select(m.MeetingTrack.id, m.Meeting.id, m.Meeting.title)
+                    .join(m.Meeting, m.Meeting.id == m.MeetingTrack.meeting_id)
+                    .where(m.MeetingTrack.id.in_(track_ids))
                 ).all()
             ],
         )

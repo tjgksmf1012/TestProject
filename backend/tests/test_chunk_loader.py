@@ -397,6 +397,6 @@ def test_chunk_store_encryption_at_rest(
     sample_data = b"raw-opus-audio-payload-12345"
     p = store.write(1, 1, 0, sample_data)
     raw_on_disk = p.read_bytes()
-    assert raw_on_disk.startswith(b"TFGCM1:")
+    assert raw_on_disk.startswith((b"TFGCM1:", b"TFGCM2:"))
     assert sample_data not in raw_on_disk
     assert store.read(1, 1, 0) == sample_data

@@ -252,7 +252,7 @@ class Settings(BaseSettings):
 
     @property
     def is_production(self) -> bool:
-        return self.environment == "production"
+        return self.environment.strip().lower() == "production"
 
     def require_webhook_secret(self) -> str:
         if not self.github_webhook_secret:

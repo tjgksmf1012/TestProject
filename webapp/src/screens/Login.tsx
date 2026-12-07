@@ -36,6 +36,7 @@ export default function Login() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -111,22 +112,24 @@ export default function Login() {
       } else {
         await api.post('/api/auth/login', { email: email.trim(), password });
       }
-      await queryClient.invalidateQueries({ queryKey: ['me'] });
-      await queryClient.invalidateQueries({ queryKey: ['projects'] });
+      // 계정 전환 시 이전 사용자의 캐시가 잠깐이라도 노출되지 않게 전부 비운다.
+      queryClient.clear();
       navigate(nextPath, { replace: true });
     } catch (e) {
       setError(
         e instanceof ApiError ? describeAuthFailure(e.status, e.detail) : '로그인하지 못했습니다',
       );
+    } finally {
       setBusy(false);
     }
   };
 
   const switchMode = (nextMode: 'login' | 'signup') => {
+    if (busy) return;
     setMode(nextMode);
     setName('');
-    setEmail('');
     setPassword('');
+    setShowPassword(false);
     setError(null);
   };
 
@@ -197,7 +200,8 @@ export default function Login() {
                   className="oauth-btn"
                   disabled={busy}
                   onClick={() => {
-                    window.location.href = '/api/auth/google/login';
+                    const oauthNext = nextPath && nextPath !== '/' ? `/app${nextPath}` : '/app/';
+                    window.location.href = `/api/auth/google/login?next=${encodeURIComponent(oauthNext)}`;
                   }}
                 >
                   <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
@@ -223,6 +227,7 @@ export default function Login() {
                 ref={nameRef}
                 className="input"
                 value={name}
+                placeholder="팀에서 쓸 이름"
                 onChange={(e) => setName(e.target.value)}
                 autoComplete="name"
               />
@@ -237,6 +242,7 @@ export default function Login() {
                 style={{ flex: 1 }}
                 type="email"
                 value={email}
+                placeholder="name@example.com"
                 onChange={(e) => setEmail(e.target.value)}
                 autoComplete="email"
               />
@@ -247,17 +253,29 @@ export default function Login() {
             <label className="field__label" htmlFor="login-password">
               비밀번호
             </label>
-            <input
-              ref={passwordRef}
-              id="login-password"
-              className="input"
-              type="password"
-              value={password}
-              placeholder={mode === 'signup' ? '8자 이상 입력해 주세요' : undefined}
-              aria-describedby={mode === 'signup' ? 'signup-pw-hint' : undefined}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-            />
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+              <input
+                ref={passwordRef}
+                id="login-password"
+                className="input"
+                style={{ flex: 1 }}
+                type={showPassword ? 'text' : 'password'}
+                value={password}
+                placeholder={mode === 'signup' ? '8자 이상 입력해 주세요' : '비밀번호 입력'}
+                aria-describedby={mode === 'signup' ? 'signup-pw-hint' : undefined}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+              />
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                aria-label={showPassword ? '비밀번호 숨기기' : '비밀번호 보기'}
+                aria-pressed={showPassword}
+                onClick={() => setShowPassword((prev) => !prev)}
+              >
+                {showPassword ? '숨기기' : '보기'}
+              </button>
+            </div>
             {mode === 'signup' && (
               <span id="signup-pw-hint" className="t12 muted">
                 8자 이상으로 설정해 주세요.
@@ -278,24 +296,29 @@ export default function Login() {
             {mode === 'login' ? (
               <>
                 처음이신가요?{' '}
-                <button type="button" className="login__switch" onClick={() => switchMode('signup')}>
+                <button
+                  type="button"
+                  className="login__switch"
+                  disabled={busy}
+                  onClick={() => switchMode('signup')}
+                >
                   가입하기
                 </button>
               </>
             ) : (
               <>
                 계정이 있으신가요?{' '}
-                <button type="button" className="login__switch" onClick={() => switchMode('login')}>
+                <button
+                  type="button"
+                  className="login__switch"
+                  disabled={busy}
+                  onClick={() => switchMode('login')}
+                >
                   로그인하기
                 </button>
               </>
             )}
           </p>
-          <div style={{ marginTop: '16px', paddingTop: '16px', borderTop: '1px solid var(--c-line)', textAlign: 'center' }}>
-            <Link to="/demo" style={{ fontSize: 'var(--fs-12)', color: 'var(--c-evidence)', textDecoration: 'none', fontWeight: 500 }}>
-              기능 체험관 둘러보기 →
-            </Link>
-          </div>
         </form>
       </main>
     </div>

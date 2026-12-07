@@ -262,6 +262,20 @@ export function SettingsModal({
     }
   };
 
+  const micOptions: SelectOption[] = [
+    { value: 'default', label: '시스템 기본 마이크' },
+    ...mics
+      .filter((d) => d.deviceId !== 'default')
+      .map((d, idx) => ({
+        value: d.deviceId,
+        label: d.label || `마이크 입력 장치 #${idx + 1}`,
+      })),
+  ];
+
+  const selectedMicValue = micOptions.some((o) => o.value === prefs.inputDeviceId)
+    ? prefs.inputDeviceId
+    : 'default';
+
   const toggleMicCheck = async () => {
     if (testing) {
       stopMicCheck();
@@ -274,9 +288,9 @@ export function SettingsModal({
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('unsupported');
       const audioConstraint: MediaTrackConstraints | boolean =
-        prefs.inputDeviceId !== 'default'
+        selectedMicValue !== 'default'
           ? {
-              deviceId: { exact: prefs.inputDeviceId },
+              deviceId: { ideal: selectedMicValue },
               echoCancellation: prefs.echoCancellation,
               noiseSuppression: prefs.noiseSuppression,
             }
@@ -342,20 +356,6 @@ export function SettingsModal({
       },
     });
   };
-
-  const micOptions: SelectOption[] = [
-    { value: 'default', label: '시스템 기본 마이크' },
-    ...mics
-      .filter((d) => d.deviceId !== 'default')
-      .map((d, idx) => ({
-        value: d.deviceId,
-        label: d.label || `마이크 입력 장치 #${idx + 1}`,
-      })),
-  ];
-
-  const selectedMicValue = micOptions.some((o) => o.value === prefs.inputDeviceId)
-    ? prefs.inputDeviceId
-    : 'default';
 
   const activeBars = Math.round((level / 100) * 42);
   const tabTitle =
@@ -770,7 +770,13 @@ export function SettingsModal({
                         type="button"
                         className="dc-btn dc-btn--ghost"
                         onClick={() => {
-                          setEditingPw((prev) => !prev);
+                          setEditingPw((prev) => {
+                            if (prev) {
+                              setCurrentPassword('');
+                              setNewPassword('');
+                            }
+                            return !prev;
+                          });
                           setError(null);
                         }}
                       >

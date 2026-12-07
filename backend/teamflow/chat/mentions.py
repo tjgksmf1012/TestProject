@@ -36,7 +36,7 @@ import re
 #: ⚠️ `\w` 를 쓰면 안 됩니다. 파이썬 `re` 에서 `\w` 는 한글을 포함하지만,
 #: 이 저장소는 **`\w` 가 한글을 안 잡는다고 믿고 틀린 적**이 있습니다
 #: (가드에 위반을 심다가). 여기서는 무엇이 포함되는지 눈에 보이게 적습니다.
-_AFTER_AT = re.compile(r"@([0-9A-Za-z가-힣_.\-]+)")
+_AFTER_AT = re.compile(r"(?<![0-9A-Za-z가-힣_.])@([0-9A-Za-z가-힣_.\-]+)")
 
 
 def find_mentions(body: str, candidates: list[str]) -> list[str]:
@@ -48,11 +48,12 @@ def find_mentions(body: str, candidates: list[str]) -> list[str]:
     ⚠️ 순서는 **본문에 나온 순서**이고 중복은 없앱니다. 정렬하지 않습니다 —
     부르는 쪽이 "먼저 부른 사람" 을 알 수 있어야 합니다.
     """
-    if not candidates:
+    valid = [c for c in candidates if c and c.strip()]
+    if not valid:
         return []
 
     # 긴 이름이 먼저 맞아야 `@윤식은` 이 `윤식은` 으로 잡힙니다.
-    by_length = sorted(candidates, key=len, reverse=True)
+    by_length = sorted(valid, key=len, reverse=True)
 
     found: list[str] = []
     for match in _AFTER_AT.finditer(body):

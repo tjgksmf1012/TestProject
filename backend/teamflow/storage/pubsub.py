@@ -50,45 +50,71 @@ class MemoryPubSubBus:
 
 
 class RedisPubSubBus:
-    """`redis.asyncio` 기반 멀티 인스턴스 Pub/Sub 버스."""
+    """`redis.asyncio` 기반 멀티 인스턴스 Pub/Sub 버스.
+
+    - Publisher(`_pub_client`)와 Subscriber(`_sub_client`)를 분리해 재연결 중
+      동시 `publish()` 가 파괴되지 않도록 한다.
+    - `subscribe()` 는 패턴을 큐(`_pending_patterns`)에 등록하고 `_listen_loop`
+      단일 코루틴이 `psubscribe()` / `get_message()` 를 직렬 실행해 기동 경합을 막는다.
+    """
 
     def __init__(self, redis_url: str) -> None:
         self._redis_url = redis_url
-        self._client: Any | None = None
+        self._pub_client: Any | None = None
+        self._sub_client: Any | None = None
         self._pubsub: Any | None = None
         self._handlers: dict[str, list[PubSubHandler]] = {}
+        self._pending_patterns: list[str] = []
+        self._subscribed_patterns: set[str] = set()
         self._listener: asyncio.Task[None] | None = None
         self._closed = False
 
-    def _ensure_client(self) -> Any:
-        if self._client is None:
-            import redis.asyncio as aioredis
+    def _new_client(self) -> Any:
+        import redis.asyncio as aioredis
 
-            self._client = aioredis.from_url(
-                self._redis_url,
-                decode_responses=True,
-                socket_timeout=10.0,
-                socket_connect_timeout=5.0,
-                health_check_interval=30,
-                retry_on_timeout=True,
-            )
-        return self._client
+        return aioredis.from_url(
+            self._redis_url,
+            decode_responses=True,
+            socket_timeout=10.0,
+            socket_connect_timeout=5.0,
+            health_check_interval=30,
+            retry_on_timeout=True,
+        )
+
+    def _ensure_pub_client(self) -> Any:
+        if self._pub_client is None:
+            self._pub_client = self._new_client()
+        return self._pub_client
+
+    def _ensure_client(self) -> Any:
+        if self._sub_client is None:
+            self._sub_client = self._new_client()
+        return self._sub_client
 
     async def subscribe(self, pattern: str, handler: PubSubHandler) -> None:
-        self._handlers.setdefault(pattern, []).append(handler)
-        client = self._ensure_client()
-        if self._pubsub is None:
-            self._pubsub = client.pubsub()
-        await self._pubsub.psubscribe(pattern)
+        handlers = self._handlers.setdefault(pattern, [])
+        if handler not in handlers:
+            handlers.append(handler)
+        if pattern not in self._subscribed_patterns and pattern not in self._pending_patterns:
+            self._pending_patterns.append(pattern)
         if self._listener is None or self._listener.done():
             self._listener = asyncio.create_task(self._listen_loop())
+
+    async def unsubscribe(self, pattern: str, handler: PubSubHandler) -> None:
+        handlers = self._handlers.get(pattern)
+        if not handlers:
+            return
+        with contextlib.suppress(ValueError):
+            handlers.remove(handler)
+        if not handlers:
+            self._handlers.pop(pattern, None)
 
     async def publish(self, channel: str, message: dict[str, Any]) -> None:
         if self._closed:
             return
         try:
-            client = self._ensure_client()
-            await asyncio.wait_for(client.publish(channel, json.dumps(message)), timeout=5.0)
+            client = self._ensure_pub_client()
+            await asyncio.wait_for(client.publish(channel, json.dumps(message)), timeout=3.0)
         except Exception as exc:
             logger.warning("Redis Pub/Sub 발행 실패 channel=%s: %s", channel, exc)
 
@@ -97,14 +123,18 @@ class RedisPubSubBus:
             with contextlib.suppress(Exception):
                 await self._pubsub.aclose()
             self._pubsub = None
-        if self._client is not None:
+        if self._sub_client is not None:
             with contextlib.suppress(Exception):
-                await self._client.aclose()
-            self._client = None
+                await self._sub_client.aclose()
+            self._sub_client = None
+        self._subscribed_patterns.clear()
         client = self._ensure_client()
         self._pubsub = client.pubsub()
-        for pattern in list(self._handlers.keys()):
+        patterns = list(self._handlers.keys())
+        self._pending_patterns.clear()
+        for pattern in patterns:
             await self._pubsub.psubscribe(pattern)
+            self._subscribed_patterns.add(pattern)
 
     async def _listen_loop(self) -> None:
         backoff = 1.0
@@ -113,8 +143,13 @@ class RedisPubSubBus:
                 if self._pubsub is None:
                     await self._reconnect_pubsub()
                 assert self._pubsub is not None
+                while self._pending_patterns:
+                    pat = self._pending_patterns.pop(0)
+                    if pat not in self._subscribed_patterns:
+                        await self._pubsub.psubscribe(pat)
+                        self._subscribed_patterns.add(pat)
                 msg = await self._pubsub.get_message(
-                    ignore_subscribe_messages=True, timeout=1.0
+                    ignore_subscribe_messages=True, timeout=0.5
                 )
                 backoff = 1.0
                 if not msg or msg.get("type") not in ("pmessage", "message"):
@@ -138,7 +173,7 @@ class RedisPubSubBus:
                             targets.extend(handlers)
                 for handler in targets:
                     try:
-                        await handler(channel, payload)
+                        await asyncio.wait_for(handler(channel, payload), timeout=5.0)
                     except Exception:
                         logger.exception("Redis Pub/Sub 핸들러 처리 실패 channel=%s", channel)
             except asyncio.CancelledError:
@@ -155,6 +190,7 @@ class RedisPubSubBus:
                     with contextlib.suppress(Exception):
                         await self._pubsub.aclose()
                     self._pubsub = None
+                self._subscribed_patterns.clear()
                 await asyncio.sleep(backoff)
                 backoff = min(30.0, backoff * 2.0)
 
@@ -169,8 +205,12 @@ class RedisPubSubBus:
             with contextlib.suppress(Exception):
                 await self._pubsub.aclose()
             self._pubsub = None
-        if self._client is not None:
-            with contextlib.suppress(Exception):
-                await self._client.aclose()
-            self._client = None
+        for attr in ("_sub_client", "_pub_client"):
+            client = getattr(self, attr, None)
+            if client is not None:
+                with contextlib.suppress(Exception):
+                    await client.aclose()
+                setattr(self, attr, None)
         self._handlers.clear()
+        self._pending_patterns.clear()
+        self._subscribed_patterns.clear()

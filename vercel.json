@@ -45,7 +45,7 @@
       ]
     },
     {
-      "source": "/app/assets/(.*)",
+      "source": "/app/(assets|fonts)/(.*)",
       "headers": [
         {
           "key": "Cache-Control",

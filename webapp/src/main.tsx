@@ -8,7 +8,7 @@ import {
 } from '@tanstack/react-query';
 import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation } from 'react-router-dom';
 import { useMe } from './api/hooks.ts';
-import { ApiError } from './api/client.ts';
+import { ApiError, setUnauthorizedHandler } from './api/client.ts';
 import { pageTitle } from '@lib/shell/title.ts';
 import { authGate, describeLoadFailure, sessionIsOver, shouldRetryQuery } from '@lib/ui/load.ts';
 import Login from './screens/Login.tsx';
@@ -27,6 +27,7 @@ const Calendar = lazy(() => import('./screens/Calendar.tsx'));
 const Activity = lazy(() => import('./screens/Activity.tsx'));
 const Search = lazy(() => import('./screens/Search.tsx'));
 import { watchForUncaught } from './api/diag.ts';
+import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css';
 import './app.css';
 import { getCallLaunch, subscribeCallLaunch } from './lib/callStageStore.ts';
 
@@ -86,6 +87,7 @@ const queryClient = new QueryClient({
   mutationCache: new MutationCache({ onError: endSessionIfOver }),
   defaultOptions: {
     queries: {
+      staleTime: 30_000,
       retry: (failureCount, error) =>
         shouldRetryQuery(error instanceof ApiError ? error.status : null, failureCount),
       /**
@@ -213,6 +215,9 @@ const router = createBrowserRouter(
 
 // 렌더 밖에서 던져진 것 — `setTimeout` 안, 거절된 `await` — 은
 // ErrorBoundary 가 못 잡습니다. 그게 대부분입니다.
+setUnauthorizedHandler(() => {
+  queryClient.setQueryData(['me'], null);
+});
 watchForUncaught();
 
 const container = document.getElementById('root')!;

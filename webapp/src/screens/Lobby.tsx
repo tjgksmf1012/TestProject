@@ -70,6 +70,8 @@ export default function Lobby() {
     pollStatus === 'queued' ||
     pollStatus === 'processing';
   const shouldPollProgress = pollStatus === 'queued' || pollStatus === 'processing';
+  const shouldFetchProgress =
+    pollStatus === 'queued' || pollStatus === 'processing' || pollStatus === 'failed';
   const meeting = useMeeting(meetingId, shouldPollLive ? 5000 : undefined);
   useEffect(() => {
     if (meeting.data?.status !== undefined && meeting.data.status !== pollStatus) {
@@ -191,7 +193,12 @@ export default function Lobby() {
   // 위에서 이미 구했습니다 — 같은 판단을 두 번 부르지 않습니다.
   const phase = roomPhase;
   // 「다시 처리할 수 있는가」는 **서버가** 정합니다 (결함 231).
-  const progress = useMeetingProgress(meetingId, shouldPollProgress ? 3000 : undefined);
+  // 대기·검토 완료 회의에서는 불필요한 /progress 폴링·조회를 생략합니다.
+  const progress = useMeetingProgress(
+    meetingId,
+    shouldPollProgress ? 3000 : undefined,
+    shouldFetchProgress,
+  );
   const reprocess = useReprocess(meetingId);
   const discard = useDiscardMeeting(meetingId);
   const minutes = useMakeMinutes(meetingId, meeting.data?.project_id);
@@ -220,11 +227,18 @@ export default function Lobby() {
     refuseLabel: consentAct.refuseLabel,
   });
 
+  const consentBusyRef = useRef(false);
   const submitConsent = async (consented: boolean) => {
-    if (consented) {
-      await m.consent.mutateAsync({ consent_type: 'raw_audio_retention', consented: rawAudioValue });
+    if (consentBusyRef.current) return;
+    consentBusyRef.current = true;
+    try {
+      if (consented) {
+        await m.consent.mutateAsync({ consent_type: 'raw_audio_retention', consented: rawAudioValue });
+      }
+      await m.consent.mutateAsync({ consent_type: 'recording', consented });
+    } finally {
+      consentBusyRef.current = false;
     }
-    await m.consent.mutateAsync({ consent_type: 'recording', consented });
   };
 
   /* ⚠️ 예전에는 `?? '회의 준비'` 였습니다 (결함 285) — **화면의 이름을
@@ -758,11 +772,15 @@ export default function Lobby() {
                   checked={rawAudioValue}
                   disabled={m.consent.isPending}
                   onChange={(e) => {
+                    const prev = rawAudio;
                     const next = e.target.checked;
                     setRawAudio(next);
                     // 이미 녹음 동의한 상태에서도 원본 보관 선택은 즉시 반영한다.
                     if (iAgreed) {
-                      m.consent.mutate({ consent_type: 'raw_audio_retention', consented: next });
+                      m.consent.mutate(
+                        { consent_type: 'raw_audio_retention', consented: next },
+                        { onError: () => setRawAudio(prev) },
+                      );
                     }
                   }}
                 />

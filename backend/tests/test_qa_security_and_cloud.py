@@ -921,3 +921,272 @@ def test_vercel_json_does_not_override_attachment_csp():
         if h.get("key", "").lower() == "permissions-policy"
     ]
     assert perm_values == [_PERMISSIONS_POLICY]
+
+
+# ══════════════════════════════════════════════════════════════
+# 7. 마스터 QA Phase 1A 회귀 테스트 (BE-LOGIC / BE-SEC / BE-CLD)
+# ══════════════════════════════════════════════════════════════
+
+
+def test_overflow_id_and_non_dict_webhook_return_400(client: TestClient, qa_workspace):
+    login_as(client, qa_workspace["owner_id"])
+    # BE-LOGIC-03: 64-bit 초과 정수 ID 는 500 대신 400
+    huge = 2**63 + 10
+    res = client.get(f"/api/projects/{huge}/tasks")
+    assert res.status_code in (400, 404, 422)
+    assert res.status_code != 500
+
+    # BE-SEC-05: 비-객체(JSON list) 웹훅 페이로드는 500 대신 400
+    import hashlib
+    import hmac
+
+    client.app.dependency_overrides[get_settings] = lambda: Settings(
+        environment="test",
+        database_url="sqlite://",
+        github_webhook_secret="whsec-test",
+    )
+    raw = b"[1, 2, 3]"
+    sig = "sha256=" + hmac.new(b"whsec-test", raw, hashlib.sha256).hexdigest()
+    wh = client.post(
+        "/api/github/webhook",
+        content=raw,
+        headers={
+            "X-GitHub-Event": "push",
+            "X-GitHub-Delivery": "deliv-non-dict-1",
+            "X-Hub-Signature-256": sig,
+            "Content-Type": "application/json",
+        },
+    )
+    assert wh.status_code == 400
+
+
+def test_complete_track_inverted_timestamps_returns_400(client: TestClient, qa_workspace):
+    # BE-LOGIC-02: ended_at < started_at 시 500 ValueError 대신 400
+    mid = qa_workspace["meeting_id"]
+    for uid in (qa_workspace["owner_id"], qa_workspace["member_id"]):
+        login_as(client, uid)
+        consent = client.post(
+            f"/api/meetings/{mid}/consent",
+            json={"consent_type": "recording", "consented": True},
+        )
+        assert consent.status_code in (200, 201)
+    login_as(client, qa_workspace["owner_id"])
+    tr = client.post(
+        f"/api/meetings/{mid}/tracks",
+        json={"started_at": "2026-12-07T10:10:00Z"},
+    )
+    assert tr.status_code in (200, 201)
+    tid = tr.json()["track_id"]
+    done = client.post(
+        f"/api/meetings/{mid}/tracks/{tid}/complete",
+        json={
+            "started_at": "2026-12-07T10:10:00Z",
+            "ended_at": "2026-12-07T10:05:00Z",
+            "coverage": 1.0,
+            "total_gap_ms": 0,
+        },
+    )
+    assert done.status_code == 400
+
+
+def test_approval_cas_blocks_duplicate_task_creation(engine, qa_workspace):
+    from datetime import date
+
+    from sqlalchemy import select
+
+    from teamflow.meeting.approval import ApprovalRequest
+    from teamflow.services import approval_service
+
+    # BE-LOGIC-01: 동일 후보를 두 번 승인 시도해도 태스크는 1건만 생성된다
+    pid = qa_workspace["project_id"]
+    mid = qa_workspace["meeting_id"]
+    uid = qa_workspace["owner_id"]
+    with db_session.session_scope() as s:
+        utt = m.Utterance(
+            meeting_id=mid,
+            speaker_id=uid,
+            speaker_source="track",
+            start_ms=0,
+            end_ms=2000,
+            text="내일까지 API 배포하겠습니다",
+        )
+        s.add(utt)
+        s.flush()
+        cand = m.MeetingTaskCandidate(
+            meeting_id=mid,
+            title="CAS 중복 방지 업무",
+            assignee_id=uid,
+            deadline=datetime(2026, 12, 20, tzinfo=UTC),
+            confidence=0.9,
+            evidence_utterance_ids=[utt.id],
+            review_status="pending",
+        )
+        s.add(cand)
+        s.flush()
+        cid = cand.id
+
+    req = ApprovalRequest(candidate_id=cid, reviewer_id=uid, approve=True)
+    with db_session.session_scope() as s:
+        first = approval_service.review_candidates(
+            s,
+            project_id=pid,
+            meeting_id=mid,
+            requests=[req],
+            today=date(2026, 12, 7),
+        )
+        assert len(first.approved) == 1
+        assert first.failures == {}
+
+    with db_session.session_scope() as s:
+        second = approval_service.review_candidates(
+            s,
+            project_id=pid,
+            meeting_id=mid,
+            requests=[req],
+            today=date(2026, 12, 7),
+        )
+        assert len(second.approved) == 0
+        created = s.scalars(
+            select(m.Task).where(m.Task.origin_candidate_id == cid)
+        ).all()
+        assert len(created) == 1
+
+
+def test_scoring_unmeasured_zero_raw_and_fair_gap_scaling():
+    from teamflow.contribution.confidence import CoverageStats
+    from teamflow.contribution.events import Category, ContributionEvent, EventType, SourceKind
+    from teamflow.contribution.profiles import DEFAULT_PROFILES, Role
+    from teamflow.contribution.scoring import MeasurementGap, score_team
+
+    prof = DEFAULT_PROFILES[Role.DEVELOPER]
+    cov = CoverageStats(meetings_total=1, meetings_recorded=1, tracks_total=2, tracks_usable=2)
+
+    # BE-LOGIC-08: 모든 활성 카테고리가 측정 불가 + raw 0 → categories={} (measured=False)
+    ev1 = ContributionEvent(
+        user_id=1,
+        event_type=EventType.UTT_PROPOSAL,
+        occurred_at=NOW,
+        source_kind=SourceKind.UTTERANCE,
+        source_id=1,
+        magnitude=1.0,
+        metadata={"word_count": 40},
+    )
+    res = score_team(
+        events_by_user={1: [ev1], 2: []},
+        profiles={1: prof, 2: prof},
+        coverage=cov,
+        unmeasurable={2: [MeasurementGap(category=Category.MEETING, reason="녹음 누락")]},
+    )
+    assert res.members[2].categories == {}
+
+    # BE-LOGIC-09: 부분 측정 누락(3번만 회의 누락)이어도 동일 기여자(1·2) share 는 공정 유지
+    ev_m1 = ContributionEvent(
+        user_id=1,
+        event_type=EventType.UTT_PROPOSAL,
+        occurred_at=NOW,
+        source_kind=SourceKind.UTTERANCE,
+        source_id=10,
+        magnitude=1.0,
+    )
+    ev_m2 = ContributionEvent(
+        user_id=2,
+        event_type=EventType.UTT_PROPOSAL,
+        occurred_at=NOW,
+        source_kind=SourceKind.UTTERANCE,
+        source_id=11,
+        magnitude=1.0,
+    )
+    ev_t1 = ContributionEvent(
+        user_id=1,
+        event_type=EventType.TASK_COMPLETED,
+        occurred_at=NOW,
+        source_kind=SourceKind.TASK,
+        source_id=12,
+        magnitude=1.0,
+    )
+    ev_t2 = ContributionEvent(
+        user_id=2,
+        event_type=EventType.TASK_COMPLETED,
+        occurred_at=NOW,
+        source_kind=SourceKind.TASK,
+        source_id=13,
+        magnitude=1.0,
+    )
+    ev_t3 = ContributionEvent(
+        user_id=3,
+        event_type=EventType.TASK_COMPLETED,
+        occurred_at=NOW,
+        source_kind=SourceKind.TASK,
+        source_id=14,
+        magnitude=1.0,
+    )
+    res2 = score_team(
+        events_by_user={1: [ev_m1, ev_t1], 2: [ev_m2, ev_t2], 3: [ev_t3]},
+        profiles={1: prof, 2: prof, 3: prof},
+        coverage=cov,
+        unmeasurable={3: [MeasurementGap(category=Category.MEETING, reason="트랙 유실")]},
+    )
+    assert abs(res2.members[1].share - res2.members[2].share) < 1e-6
+    assert abs(res2.members[1].share - res2.members[3].share) < 1e-6
+
+
+def test_github_typo_blocks_cross_tenant_repo_and_clock_resolve_fixes():
+    from datetime import date, timezone
+
+    from teamflow import clock
+    from teamflow.github.connection import looks_like_typo_of
+    from teamflow.meeting.resolve import resolve_deadline
+
+    # BE-SEC-04: 무관한 타 조직의 동일 리포지토리 이름은 오타 후보로 노출 금지
+    assert not looks_like_typo_of("attacker/secret-capstone", "victim-org/secret-capstone")
+    assert looks_like_typo_of("tjgksmf/testproject", "tjgksmf1012/testproject")
+
+    # BE-LOGIC-04: DecisionStatus Enum 존재 확인
+    assert vocab.DecisionStatus.ACTIVE.value == "active"
+    assert vocab.DecisionStatus.SUPERSEDED.value == "superseded"
+
+    # BE-LOGIC-17: +09:00 aware 시각을 UTC 로 변환해야 함 (tzinfo 단순 제거 금지)
+    kst = timezone(timedelta(hours=9))
+    dt_kst = datetime(2026, 12, 7, 19, 0, tzinfo=kst)
+    dt_utc = clock.as_utc(dt_kst)
+    assert dt_utc.hour == 10
+    assert dt_utc.tzinfo == UTC
+
+    # BE-LOGIC-16: '일정 미정' 에 포함된 '일' 글자를 일요일로 오인하지 않음
+    assert resolve_deadline("일정 미정", date(2026, 12, 7)).value is None
+    assert resolve_deadline("일요일까지", date(2026, 12, 7)).value == date(2026, 12, 13)
+
+
+def test_long_password_rejected_before_db_and_report_after_activity_drift(
+    client: TestClient, qa_workspace
+):
+    # BE-SEC-01: 1024B 초과 비밀번호는 즉시 거부 (422)
+    resp = client.post(
+        "/api/auth/login",
+        json={"email": "owner@example.com", "password": "a" * 1025},
+    )
+    assert resp.status_code == 422
+
+    # BE-LOGIC-07: 확정 당시 구간 안 참고값은 이후 구간이 이동해도 최종 보고서 201 성공
+    login_as(client, qa_workspace["owner_id"])
+    pid = qa_workspace["project_id"]
+    c1 = client.get(f"/api/projects/{pid}/contributions")
+    assert c1.status_code == 200
+    body = c1.json()
+    entries = []
+    for m_item in body["members"]:
+        mid_val = (
+            round((m_item["range_low"] + m_item["range_high"]) / 2, 1)
+            if m_item.get("measured")
+            else 0.0
+        )
+        entries.append({"user_id": m_item["user_id"], "final_value": mid_val, "reason": ""})
+    # 팀원 합이 100이 되도록 조정 (전원 미측정이면 건너뜀)
+    if body["members"] and any(m_item.get("measured") for m_item in body["members"]):
+        total = sum(e["final_value"] for e in entries)
+        if total > 0:
+            entries[0]["final_value"] = round(entries[0]["final_value"] + (100.0 - total), 1)
+            fin = client.post(f"/api/projects/{pid}/contributions/final", json={"entries": entries})
+            assert fin.status_code in (200, 201)
+            rep = client.post(f"/api/projects/{pid}/reports/final")
+            assert rep.status_code == 201

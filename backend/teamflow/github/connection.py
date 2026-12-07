@@ -431,21 +431,39 @@ def _closest_near_miss(facts: ConnectionFacts) -> NearMiss | None:
     return max(facts.near_misses, key=lambda n: (n.count, n.last_seen_at))
 
 
+def _similar_owner(a: str, b: str) -> bool:
+    """두 GitHub 소유자명이 오타 수준으로 유사한지 검사한다.
+
+    완전히 무관한 소유자(`attacker` vs `victim-org`)가 같은 저장소명만 적어서
+    타 테넌트 비공개 저장소명을 유추·열거하는 것을 차단한다.
+    """
+    if a == b:
+        return True
+    if not a or not b:
+        return False
+    # 접두사 일치(예: tjgksmf ↔ tjgksmf1012, 최소 4자 이상 공통 접두사)
+    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+    if len(shorter) >= 4 and longer.startswith(shorter) and len(longer) - len(shorter) <= 5:
+        return True
+    # 편집 거리(Levenshtein) 2 이하
+    if abs(len(a) - len(b)) > 2:
+        return False
+    prev = list(range(len(b) + 1))
+    for i, ch_a in enumerate(a, start=1):
+        curr = [i]
+        for j, ch_b in enumerate(b, start=1):
+            cost = 0 if ch_a == ch_b else 1
+            curr.append(min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost))
+        prev = curr
+    return prev[-1] <= 2
+
+
 def looks_like_typo_of(claimed: str, delivered: str) -> bool:
     """`delivered` 가 `claimed` 의 오타로 볼 만한가.
 
     ⚠️ 여기서 느슨하게 잡으면 **남의 저장소 이름을 알아내는 도구**가 됩니다.
-    이 프로젝트의 구성원이면 누구나 진단 화면을 볼 수 있으므로, 아무
-    저장소나 보여 주면 "우리 App 이 설치된 저장소 목록" 을 한 글자씩
-    맞춰 가며 캐낼 수 있습니다.
-
-    그래서 **절반은 정확히 맞아야** 보여 줍니다 — 소유자가 같거나
-    저장소 이름이 같을 때만. 이미 알고 있는 이름의 나머지 반쪽만
-    알려 주는 셈이라, 실제로 흔한 오타(소유자 오타, 이름 오타)는
-    전부 잡으면서 캐내기에는 쓸모가 없습니다.
-
-    대소문자 차이는 여기 오지 않습니다 — `repo_key` 가 이미 같은 것으로
-    묶어 주므로 그건 애초에 배달이 정상으로 붙습니다.
+    소유자가 같을 때의 저장소명 오타, 또는 저장소명이 같으면서 소유자도
+    오타 범위(접두사/편집거리 ≤2)로 유사할 때만 힌트로 제시합니다.
     """
     if same_repo(claimed, delivered):
         return False
@@ -453,4 +471,6 @@ def looks_like_typo_of(claimed: str, delivered: str) -> bool:
     d_owner, d_name = split_repo(repo_key(delivered) or "")
     if not c_name or not d_name:
         return False
-    return c_owner == d_owner or c_name == d_name
+    if c_owner == d_owner:
+        return True
+    return c_name == d_name and _similar_owner(c_owner, d_owner)

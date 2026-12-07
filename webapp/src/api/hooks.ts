@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from './client.ts';
+import { shouldRetryQuery } from '@lib/ui/load.ts';
 import type {
   Me,
   MeetingSummary,
@@ -98,7 +99,8 @@ export function useMe() {
       }
     },
     staleTime: 60_000,
-    retry: false,
+    retry: (failureCount, error) =>
+      shouldRetryQuery(error instanceof ApiError ? error.status : null, failureCount),
   });
 }
 
@@ -106,6 +108,7 @@ export function useProjects(enabled = true) {
   return useQuery({
     queryKey: ['projects'],
     queryFn: () => api.get<ProjectSummary[]>('/api/projects'),
+    staleTime: 60_000,
     enabled,
   });
 }
@@ -122,6 +125,7 @@ export function useMembers(projectId: number | undefined) {
   return useQuery({
     queryKey: ['projects', projectId, 'members'],
     queryFn: () => api.get<Member[]>(`/api/projects/${projectId}/members`),
+    staleTime: 60_000,
     enabled: positiveId(projectId),
   });
 }
@@ -259,11 +263,15 @@ export interface MeetingProgress {
  * `can_reprocess` 가 화면에 닿지 않았고, 처리에 실패한 회의가
  * 「아래 트랙이 온전한지 확인하세요」 라고만 하고 **누를 것을 안 줬습니다.**
  */
-export function useMeetingProgress(meetingId: number | undefined, refetchMs?: number) {
+export function useMeetingProgress(
+  meetingId: number | undefined,
+  refetchMs?: number,
+  enabled = true,
+) {
   return useQuery({
     queryKey: ['meetings', meetingId, 'progress'],
     queryFn: () => api.get<MeetingProgress>(`/api/meetings/${meetingId}/progress`),
-    enabled: positiveId(meetingId),
+    enabled: enabled && positiveId(meetingId),
     refetchInterval: refetchMs ?? false,
   });
 }
@@ -279,7 +287,8 @@ export function useReprocess(meetingId: number | undefined) {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['meetings', meetingId] });
       void queryClient.invalidateQueries({ queryKey: ['meetings', meetingId, 'progress'] });
-      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      void queryClient.invalidateQueries({ queryKey: ['projects'], exact: true });
+      void queryClient.invalidateQueries({ predicate: (q) => q.queryKey[2] === 'meetings' });
     },
   });
 }
@@ -312,7 +321,10 @@ export function useDiscardMeeting(meetingId: number | undefined) {
     onSuccess: () => {
       queryClient.removeQueries({ queryKey: ['meetings', meetingId] });
       void queryClient.invalidateQueries({ queryKey: ['meetings'], exact: true });
-      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      void queryClient.invalidateQueries({ queryKey: ['projects'], exact: true });
+      void queryClient.invalidateQueries({
+        predicate: (q) => q.queryKey[2] === 'meetings' || q.queryKey[2] === 'calendar',
+      });
     },
   });
 }
@@ -408,7 +420,7 @@ export function useSettingsMutations(projectId: number | undefined) {
       mutationFn: () => api.post<void>(`/api/projects/${projectId}/members/me/leave`),
       onSuccess: () => {
         queryClient.removeQueries({ queryKey: ['projects', projectId] });
-        void queryClient.invalidateQueries({ queryKey: ['projects'] });
+        void queryClient.invalidateQueries({ queryKey: ['projects'], exact: true });
       },
     }),
     changeRole: useMutation({
@@ -521,7 +533,14 @@ export function useSubmitReview(meetingId: number | undefined) {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['meetings', meetingId, 'candidates'] });
       void queryClient.invalidateQueries({ queryKey: ['meetings', meetingId] });
-      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      void queryClient.invalidateQueries({ queryKey: ['projects'], exact: true });
+      void queryClient.invalidateQueries({
+        predicate: (q) =>
+          q.queryKey[2] === 'tasks' ||
+          q.queryKey[2] === 'meetings' ||
+          q.queryKey[2] === 'contributions' ||
+          q.queryKey[2] === 'analytics',
+      });
     },
   });
 }
@@ -541,7 +560,8 @@ export function useCreateCandidate(meetingId: number | undefined) {
       );
       void queryClient.invalidateQueries({ queryKey: ['meetings', meetingId, 'candidates'] });
       void queryClient.invalidateQueries({ queryKey: ['meetings', meetingId] });
-      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      void queryClient.invalidateQueries({ queryKey: ['projects'], exact: true });
+      void queryClient.invalidateQueries({ predicate: (q) => q.queryKey[2] === 'meetings' });
     },
   });
 }
@@ -608,6 +628,7 @@ export interface ConsentResponse {
   roster: RosterEntry[];
   all_confirmed: boolean;
   message: string;
+  capture_mode?: string;
 }
 
 export function useConsent(meetingId: number | undefined, refetchMs?: number) {
@@ -634,7 +655,8 @@ export function useLobbyMutations(meetingId: number | undefined) {
       mutationFn: () => api.post<unknown>(`/api/meetings/${meetingId}/finish`),
       onSuccess: () => {
         refresh();
-        void queryClient.invalidateQueries({ queryKey: ['projects'] });
+        void queryClient.invalidateQueries({ queryKey: ['projects'], exact: true });
+        void queryClient.invalidateQueries({ predicate: (q) => q.queryKey[2] === 'meetings' });
       },
     }),
     rename: useMutation({
@@ -642,7 +664,7 @@ export function useLobbyMutations(meetingId: number | undefined) {
         api.patch<unknown>(`/api/scheduled-meetings/${meetingId}`, { title }),
       onSuccess: () => {
         refresh();
-        void queryClient.invalidateQueries({ queryKey: ['meetings'] });
+        void queryClient.invalidateQueries({ queryKey: ['meetings'], exact: true });
         void queryClient.invalidateQueries({
           predicate: (q) => q.queryKey[2] === 'meetings' || q.queryKey[2] === 'calendar',
         });

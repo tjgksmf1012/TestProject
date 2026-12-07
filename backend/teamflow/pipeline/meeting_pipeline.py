@@ -170,6 +170,15 @@ def process_meeting(
                 )
         elif raw_direct:
             step(Stage.ALIGN, f"서버리스 원시 트랙 {len(tracks)}개")
+            result.alignment = [
+                mt.TrackOffset(
+                    track_index=idx,
+                    offset_sec=max(0.0, float(t.started_at_offset_sec)),
+                    confidence=1.0,
+                    method="server_timestamp",
+                )
+                for idx, t in enumerate(tracks)
+            ]
             step(Stage.TRANSCRIBE)
             result.segments = _transcribe_raw_tracks(
                 tracks, transcriber, reporter, meeting_id
@@ -435,6 +444,8 @@ def _transcribe_raw_tracks(
             track.raw_audio_bytes,
             mime_type=track.raw_audio_mime,
             raw_chunks=track.raw_audio_chunks,
+            chunk_offsets_ms=track.raw_chunk_offsets_ms,
+            duration_ms_hint=track.duration_ms or max(5_000, len(track.raw_audio_chunks) * 5_000),
         )
         for start_ms, end_ms, text, confidence in raw_segments:
             cleaned = text.strip()

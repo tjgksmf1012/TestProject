@@ -1247,7 +1247,7 @@ export default function Review() {
                         </div>
                         {candError !== null && <Problem inline>{candError}</Problem>}
                         <div className="tlrow__cand-row">
-                          <button type="submit" className="btn btn--primary btn--sm">
+                          <button type="submit" className="btn btn--primary btn--sm" disabled={createCandidate.isPending}>
                             {createCandidate.isPending ? '추가 중…' : '후보에 추가'}
                           </button>
                           <button
@@ -1284,7 +1284,7 @@ export default function Review() {
                 <button
                   type="button"
                   className="btn btn--secondary btn--sm"
-                  style={{ marginLeft: 'auto', fontSize: '11px', padding: '0 8px', minHeight: '26px' }}
+                  style={{ marginLeft: 'auto' }}
                   onClick={batchApproveReady}
                   title="담당자와 마감이 채워진 후보를 일괄 승인 표시합니다"
                 >
@@ -1293,7 +1293,6 @@ export default function Review() {
                 <button
                   type="button"
                   className="btn btn--ghost btn--sm"
-                  style={{ fontSize: '11px', padding: '0 8px', minHeight: '26px' }}
                   onClick={batchRejectRemaining}
                   title="아직 결정하지 않은 후보를 모두 거절 표시합니다"
                 >
@@ -1580,7 +1579,9 @@ export default function Review() {
                           if (gap !== null) {
                             document
                               .getElementById(`cand-${gap}-${candidate.id}`)
-                              ?.querySelector<HTMLElement>('button, select, input')
+                              ?.querySelector<HTMLElement>(
+                                '[role="combobox"], .picker__trigger, input, select, button',
+                              )
                               ?.focus();
                           }
                           return;
