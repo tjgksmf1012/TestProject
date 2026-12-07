@@ -159,7 +159,7 @@ export function DatePicker({ value, onChange, ariaLabel, id, clearLabel = 'ë‚ ì§
             ref={gridRef}
             onKeyDown={onGridKey}
           >
-            <div role="row" style={{ display: 'contents' }}>
+            <div role="row" className="cal__row">
               {WEEKDAY_LABELS.map((w) => (
                 <span className="cal__wd" key={w} role="columnheader">
                   {w}
@@ -174,11 +174,11 @@ export function DatePicker({ value, onChange, ariaLabel, id, clearLabel = 'ë‚ ì§
                 ? cursor
                 : (all.find((c) => c.inMonth)?.date ?? all[0]?.date ?? today);
               return rows.map((week, wIdx) => (
-                <div key={week[0]?.date ?? wIdx} role="row" style={{ display: 'contents' }}>
+                <div key={week[0]?.date ?? wIdx} role="row" className="cal__row">
                   {week.map((cell) => {
                     const picked = cell.date === value;
                     return (
-                      <div key={cell.date} role="gridcell" style={{ display: 'contents' }}>
+                      <div key={cell.date} role="gridcell" className="cal__gridcell">
                         <button
                           type="button"
                           className={[

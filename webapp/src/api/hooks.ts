@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from './client.ts';
 import { shouldRetryQuery } from '@lib/ui/load.ts';
 import type {
@@ -1125,6 +1125,7 @@ export function useCalendar(
       return api.get<CalendarItem[]>(`/api/projects/${projectId}/calendar?${qs.toString()}`);
     },
     enabled: positiveId(projectId),
+    placeholderData: keepPreviousData,
   });
 }
 

@@ -68,7 +68,7 @@ export function Chain({ links, size = 'sm' }: ChainProps) {
               <span
                 className={`chain__link${empty ? ' chain__link--empty' : ''}`}
                 title={link.hint}
-                aria-label={empty ? `${link.label} — 아직 이어지지 않았습니다` : undefined}
+                aria-label={link.hint ?? (empty ? `${link.label} — 아직 이어지지 않았습니다` : undefined)}
               >
                 {body}
               </span>

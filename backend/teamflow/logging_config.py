@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import logging
 import logging.config
+import re
 from typing import Any
 
 from teamflow.config import Settings, get_settings
@@ -42,6 +43,41 @@ TEXT_FORMAT = "%(asctime)s %(levelname)-7s %(name)s %(message)s"
 # LogRecord 의 나머지 속성은 넣지 않는다 — args 에 사용자 데이터가 들어 있고,
 # 그걸 통째로 직렬화하면 로그 수집기로 개인정보가 흘러간다 (docs/07 P4).
 _JSON_FIELDS = ("levelname", "name", "module", "funcName", "lineno")
+
+_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._\-+/=]{8,}"), r"\1[REDACTED]"),
+    (re.compile(r"\b(vercel_blob_rw_|gsk_|ghp_|ghs_|sk-)[A-Za-z0-9_\-]{8,}"), r"\1[REDACTED]"),
+    (
+        re.compile(
+            r"(?i)\b(password|passwd|secret|api_key|access_token|refresh_token|authorization)"
+            r"(\s*[:=]\s*['\"]?)([^\s'\",;}{]{4,})"
+        ),
+        r"\1\2[REDACTED]",
+    ),
+)
+
+
+def redact_secrets(text: str) -> str:
+    """로그 출력 전 인증 토큰·API 키·비밀번호를 일괄 마스킹한다."""
+    out = text
+    for pattern, repl in _SECRET_PATTERNS:
+        out = pattern.sub(repl, out)
+    return out
+
+
+class SecretRedactingFilter(logging.Filter):
+    """모든 콘솔 로그 레코드의 최종 메시지를 시크릿 마스킹한다."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+            redacted = redact_secrets(rendered)
+            if redacted != rendered:
+                record.msg = redacted
+                record.args = ()
+        except Exception:
+            pass
+        return True
 
 
 class JsonFormatter(logging.Formatter):
@@ -54,12 +90,12 @@ class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
             "ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),
-            "message": record.getMessage(),
+            "message": redact_secrets(record.getMessage()),
         }
         for field in _JSON_FIELDS:
             payload[field] = getattr(record, field, None)
         if record.exc_info:
-            payload["exc"] = self.formatException(record.exc_info)
+            payload["exc"] = redact_secrets(self.formatException(record.exc_info))
         # ensure_ascii=False 여야 한국어 로그가 \uXXXX 로 깨지지 않는다.
         return json.dumps(payload, ensure_ascii=False, default=str)
 
@@ -76,6 +112,9 @@ def build_config(settings: Settings | None = None) -> dict[str, Any]:
         # 로거 — 즉 `teamflow.*` 모듈들이 import 시점에 만든 로거 전부 —
         # 가 비활성화된다. 설정을 켰는데 로그가 사라지는 최악의 조합이다.
         "disable_existing_loggers": False,
+        "filters": {
+            "redact_secrets": {"()": f"{__name__}.SecretRedactingFilter"},
+        },
         "formatters": {
             "text": {"format": TEXT_FORMAT},
             "json": {"()": f"{__name__}.JsonFormatter"},
@@ -84,6 +123,7 @@ def build_config(settings: Settings | None = None) -> dict[str, Any]:
             "console": {
                 "class": "logging.StreamHandler",
                 "formatter": formatter,
+                "filters": ["redact_secrets"],
                 # stdout 이다. stderr 로 보내면 컨테이너 로그에서 정상 동작이
                 # 전부 오류처럼 보인다.
                 "stream": "ext://sys.stdout",

@@ -334,3 +334,16 @@ def test_env_example_documents_the_log_settings():
     text = (BACKEND.parent / ".env.example").read_text(encoding="utf-8")
     assert "LOG_LEVEL" in text
     assert "LOG_FORMAT" in text
+
+
+def test_secret_redacting_filter_masks_tokens_and_passwords():
+    stream = apply(settings())
+    lg = logging.getLogger("teamflow.security.test")
+    lg.warning(
+        "auth failed Bearer supersecret-jwt-token-12345 gsk_live_abc123456789 password=mySecret99!"
+    )
+    out = stream.getvalue()
+    assert "supersecret-jwt-token-12345" not in out
+    assert "abc123456789" not in out
+    assert "mySecret99!" not in out
+    assert "[REDACTED]" in out

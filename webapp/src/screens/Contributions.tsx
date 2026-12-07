@@ -624,14 +624,6 @@ export default function Contributions() {
                   )}
                 </div>
               )}
-              <span className="appbar__spacer" />
-              {/* ⚠️ `disabled` 가 아니라 `aria-disabled` 입니다 — 검토 화면의
-                  `검토 끝내기` 와 같은 규칙입니다. 비활성 버튼은 **초점을 못
-                  받아** 낭독기에 사유를 전할 수 없고(GOV.UK), 탭으로 닿지
-                  않으니 키보드만 쓰는 사람은 "왜 안 되는지" 를 들을 방법이
-                  없습니다. 여기만 HTML `disabled` 로 남아 있었고, 하필 팀이
-                  값을 확정하는 이 화면에서 가장 중요한 버튼이었습니다.
-                  누르면 아직 안 채운 첫 칸으로 데려다 줍니다. */}
               <button
                 type="button"
                 className={`btn btn--primary${

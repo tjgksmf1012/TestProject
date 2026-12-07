@@ -6602,8 +6602,8 @@ async def delete_message(
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST, "보관된 채널의 메시지는 지울 수 없습니다"
             )
-        keys_to_remove = [
-            att.storage_key
+        atts_to_remove = [
+            (att.id, att.storage_key)
             for att in session.scalars(
                 select(m.ChatAttachment).where(
                     m.ChatAttachment.message_id == message.id,
@@ -6618,10 +6618,20 @@ async def delete_message(
 
         result = _messages_out(session, [message], user.id)[0]
         session.commit()
-        if keys_to_remove:
+        if atts_to_remove:
             store = chat_attachments.AttachmentStore(settings.resolved_chat_attachment_root())
-            for key in keys_to_remove:
-                store.remove(key)
+            removed_ids: list[int] = []
+            for att_id, key in atts_to_remove:
+                _removed, _freed, err = store.remove(key)
+                if err is None:
+                    removed_ids.append(att_id)
+            if removed_ids:
+                session.execute(
+                    update(m.ChatAttachment)
+                    .where(m.ChatAttachment.id.in_(removed_ids))
+                    .values(blob_deleted_at=datetime.now(UTC))
+                )
+                session.commit()
         return message.channel_id, result
 
     ch_id, out = await run_in_threadpool(_delete)
@@ -7249,20 +7259,21 @@ class _SpaStaticFiles(StaticFiles):
     async def get_response(self, path: str, scope):  # type: ignore[override]
         from starlette.exceptions import HTTPException as StarletteHTTPException
 
+        is_asset = path.startswith(("assets/", "fonts/"))
         try:
             response = await super().get_response(path, scope)
         except StarletteHTTPException as exc:
-            if exc.status_code == 404:
+            if exc.status_code == 404 and not is_asset:
                 response = await super().get_response("index.html", scope)
             else:
                 raise
 
         content_type = response.headers.get("content-type", "")
-        if path.startswith(("assets/", "fonts/")):
-            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-        elif path in ("", "index.html") or content_type.startswith("text/html"):
+        if path in ("", "index.html") or content_type.startswith("text/html"):
             for k, v in _NO_STORE_HEADERS.items():
                 response.headers[k] = v
+        elif is_asset:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         else:
             response.headers["Cache-Control"] = "no-cache, must-revalidate"
         return response

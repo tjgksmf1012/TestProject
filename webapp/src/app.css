@@ -8692,10 +8692,10 @@ body {
 
 /* 검토 화면 — 데스크톱 기본 2열 여유 레이아웃 + 요청 시 근거 드로어 + 하단 고정 확정 바 */
 @media (min-width: 60.0625rem) {
-  .pane--evidence:not(.is-open) {
+  .tf-review-evidence:not(.is-open) {
     display: none;
   }
-  .pane--evidence.is-open {
+  .tf-review-evidence.is-open {
     flex: 0 0 min(380px, 34vw);
     border-left: 1px solid var(--c-line);
   }
@@ -8750,6 +8750,47 @@ body {
   background: var(--c-sunken);
   border: 1px solid var(--c-line);
   border-radius: var(--r-md);
+}
+
+/* 접근성 트리 보존 달력 그리드 행 (display: contents 대체) */
+.cal__grid {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.cal__row {
+  display: grid;
+  grid-template-columns: repeat(7, 32px);
+  gap: var(--sp-2);
+}
+.cal__gridcell {
+  display: flex;
+}
+.cal__gridcell > .cal__day {
+  width: 100%;
+}
+.tf-cal-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tf-cal-row {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+.tf-cal-gridcell {
+  display: flex;
+  min-width: 0;
+}
+.tf-cal-gridcell > .tf-cal-cell {
+  width: 100%;
+}
+@media (max-width: 30rem) {
+  .tf-cal-grid,
+  .tf-cal-row {
+    gap: 2px;
+  }
 }
 
 @media print {

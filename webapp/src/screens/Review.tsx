@@ -1676,7 +1676,7 @@ export default function Review() {
 
         {/* 우 — 선택된 후보의 근거 드로어 (기본 닫힘 → 2열 여유 레이아웃, 칩·근거 보기 클릭 시 열림) */}
         <section
-          className={`pane pane--evidence${evidenceDrawerOpen ? ' is-open' : ''}${mobileTab !== 'evidence' ? ' tf-mobile-pane-hidden' : ''}`}
+          className={`pane pane--evidence tf-review-evidence${evidenceDrawerOpen ? ' is-open' : ''}${mobileTab !== 'evidence' ? ' tf-mobile-pane-hidden' : ''}`}
           aria-label="근거"
         >
           <div className="pane__head">

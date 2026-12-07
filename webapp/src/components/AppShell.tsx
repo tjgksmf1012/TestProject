@@ -243,6 +243,7 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
 
   const [busy, setBusy] = useState(false);
   const [logoutProblem, setLogoutProblem] = useState<string | null>(null);
+  const [liveHint, setLiveHint] = useState<string | null>(null);
   const doLogout = async () => {
     setBusy(true);
     setLogoutProblem(null);
@@ -320,6 +321,9 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
         <p id="rail-blocked-why" className="visually-hidden">
           {RAIL_BLOCKED_WHY}
         </p>
+        <p className="visually-hidden" role="status" aria-live="polite">
+          {liveHint ?? ''}
+        </p>
       </nav>
 
       <main className="main" id={MAIN_LANDMARK_ID} tabIndex={-1}>
@@ -361,7 +365,10 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
               aria-disabled={pid === undefined}
               aria-describedby={pid === undefined ? 'rail-blocked-why' : undefined}
               onClick={() => {
-                if (pid === undefined) return;
+                if (pid === undefined) {
+                  setLiveHint(RAIL_BLOCKED_WHY);
+                  return;
+                }
                 triggerInstantCall(pid);
               }}
               title={

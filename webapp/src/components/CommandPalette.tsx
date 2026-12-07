@@ -390,6 +390,8 @@ export function CommandPalette({
           <input
             ref={inputRef}
             type="search"
+            role="combobox"
+            aria-expanded={open}
             aria-controls="cmdk-listbox"
             aria-autocomplete="list"
             aria-activedescendant={activeOptionId}

@@ -369,7 +369,7 @@ export default function Calendar() {
               <p className="t13 muted">일정을 불러오는 중입니다…</p>
             ) : (
               <div className="tf-cal-grid" role="grid" aria-label={describeMonth(at.year, at.month)}>
-                <div role="row" style={{ display: 'contents' }}>
+                <div role="row" className="tf-cal-row">
                   {WEEKDAYS.map((wd) => (
                     <div key={wd} className="tf-cal-wd" role="columnheader">
                       {wd}
@@ -377,7 +377,7 @@ export default function Calendar() {
                   ))}
                 </div>
                 {weeks.map((week, wIdx) => (
-                  <div key={week[0]?.date ?? wIdx} role="row" style={{ display: 'contents' }}>
+                  <div key={week[0]?.date ?? wIdx} role="row" className="tf-cal-row">
                     {week.map((cell, dIdx) => {
                       const cellIndex = wIdx * 7 + dIdx;
                       const isToday = cell.date === today;
@@ -390,7 +390,7 @@ export default function Calendar() {
                           : `${cell.items.length} · 지연 ${cellLateCount}`
                         : `${cell.items.length}건`;
                       return (
-                        <div key={cell.date} role="gridcell" style={{ display: 'contents' }}>
+                        <div key={cell.date} role="gridcell" className="tf-cal-gridcell">
                           <button
                             ref={(el) => {
                               if (el) cellRefs.current.set(cell.date, el);

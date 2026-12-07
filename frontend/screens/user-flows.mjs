@@ -261,7 +261,7 @@ export async function exerciseUserFlows(browser, base) {
     await page.keyboard.press('Control+k');
     const cmdDialog = page.getByRole('dialog', { name: '빠른 명령 및 통합 검색' });
     await assertDialogReadable(page, cmdDialog, '명령 팔레트(라이트)');
-    await cmdDialog.getByRole('searchbox', { name: '검색어 입력' }).fill('로그인');
+    await cmdDialog.getByRole('combobox', { name: '검색어 입력' }).fill('로그인');
     await cmdDialog.getByRole('option', { name: /로그인/ }).first().waitFor();
     await page.keyboard.press('Escape');
     await cmdDialog.waitFor({ state: 'hidden' });
