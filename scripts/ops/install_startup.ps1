@@ -1,12 +1,13 @@
 ﻿[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ws = New-Object -ComObject WScript.Shell
-$target = Join-Path $PSScriptRoot "start_live.bat"
+$repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$target = Join-Path $repoRoot "start_live.bat"
 $startupFolder = [Environment]::GetFolderPath('Startup')
 $scPath = Join-Path $startupFolder "TeamFlow-AutoLive.lnk"
 
 $s = $ws.CreateShortcut($scPath)
 $s.TargetPath = $target
-$s.WorkingDirectory = $PSScriptRoot
+$s.WorkingDirectory = $repoRoot
 $s.WindowStyle = 7 # Minimized
 $s.Description = "TeamFlow AI Auto Recovery Live Server"
 $s.Save()

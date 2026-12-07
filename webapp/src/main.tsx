@@ -19,7 +19,6 @@ const Kanban = lazy(() => import('./screens/Kanban.tsx'));
 const Contributions = lazy(() => import('./screens/Contributions.tsx'));
 const Lobby = lazy(() => import('./screens/Lobby.tsx'));
 const Review = lazy(() => import('./screens/Review.tsx'));
-const AiDemoLab = lazy(() => import('./screens/AiDemoLab.tsx'));
 const Notifications = lazy(() => import('./screens/Notifications.tsx'));
 const Reports = lazy(() => import('./screens/Reports.tsx'));
 const Chat = lazy(() => import('./screens/Chat.tsx'));
@@ -193,13 +192,11 @@ function RequireAuth() {
 const router = createBrowserRouter(
   [
     { path: '/login', element: <Login />, errorElement: <Crashed /> },
-    { path: '/demo', element: <AiDemoLab />, errorElement: <Crashed /> },
     {
       element: <RequireAuth />,
       errorElement: <Crashed />,
       children: [
         { path: '/', element: <Home /> },
-        { path: '/project/:projectId/demo', element: <Navigate to="/demo" replace /> },
         { path: '/project/:projectId/settings/:section', element: <Settings /> },
         { path: '/project/:projectId/settings', element: <Navigate to="role" replace /> },
         { path: '/project/:projectId/chat', element: <Chat /> },

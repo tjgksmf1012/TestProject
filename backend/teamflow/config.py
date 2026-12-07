@@ -21,9 +21,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 def normalize_database_url(url: str) -> str:
-    """클라우드 Postgres URL(`postgres://`, `postgresql://`)을 psycopg3 형식으로 정규화한다.
+    """Postgres URL(`postgres://`, `postgresql://`)을 psycopg3 형식으로 정규화한다.
 
-    Neon / Vercel Postgres 등은 `postgres://...` 또는 `postgresql://...` 형식을 발급한다.
     SQLAlchemy 2.x + psycopg3 조합은 `postgresql+psycopg://...` 스킴이 필요하다.
     SQLite 나 이미 드라이버가 지정된 URL 은 그대로 반환한다.
     """
@@ -65,31 +64,20 @@ class Settings(BaseSettings):
     # Celery 도 같은 값을 씁니다(`tasks/__init__.py`) — 여기서 읽어 갑니다.
     project_timezone: str = "Asia/Seoul"
 
-    # ── 인프라 ────────────────────────────────────────────
-    database_url: str = "postgresql+psycopg://teamflow:teamflow@localhost:5432/teamflow"
-    # Vercel 서버리스/Fluid Compute 또는 PgBouncer(Neon Pooled) 환경에서는
-    # NullPool 을 사용해 인스턴스 간 커넥션 누수를 방지한다.
-    db_use_null_pool: bool = False
+    # ── 인프라 (로컬 서버 중심) ────────────────────────────
+    database_url: str = "sqlite:///./data/teamflow.db"
     redis_url: str = "redis://localhost:6379/0"
-    # 멀티 인스턴스(Vercel Fluid Compute / 다중 컨테이너) 실시간 채팅·통화 중계용.
-    # 미활성화 시 기존 단일 프로세스 메모리 브로커로 동작한다.
+    # 다중 컨테이너 구성 시 실시간 채팅·통화 Redis Pub/Sub 중계 옵션.
+    # 로컬 단일 프로세스 서버에서는 기본값(False) 메모리 브로커를 사용한다.
     redis_pubsub_enabled: bool = False
-    # Vercel Cron 유지보수 엔드포인트 인증 시크릿 (`/api/internal/cron/maintenance`).
-    cron_secret: str | None = Field(default=None, repr=False)
-    # Windows 로컬 실행은 별도 직렬 워커가 DB에 남은 큐를 처리합니다.
-    local_processing: bool = False
+    # 로컬 서버 실행은 별도 직렬 워커가 DB에 남은 회의 큐를 처리합니다.
+    local_processing: bool = True
 
     def resolved_database_url(self) -> str:
         return normalize_database_url(self.database_url)
 
-    def uses_null_pool(self) -> bool:
-        return self.db_use_null_pool
-
-    # ── 스토리지 백엔드 (로컬 디스크 | Vercel Blob Private) ─
-    # storage_backend: local | vercel_blob
+    # ── 스토리지 (로컬 디스크 AES-256-GCM 암호화 저장) ──────
     storage_backend: str = "local"
-    blob_read_write_token: str | None = Field(default=None, repr=False)
-    blob_api_base_url: str = "https://vercel.com/api/blob"
 
     # ── 오디오 저장 ───────────────────────────────────────
     # 개인정보보호법상 생체인식정보는 다른 개인정보와 분리 보관해야 한다.
@@ -144,30 +132,32 @@ class Settings(BaseSettings):
     smtp_use_tls: bool = True
     app_public_url: str = "http://127.0.0.1:8811"
 
-    # ── AI ────────────────────────────────────────────────
+    # ── AI (로컬 RTX 4090 GPU 허브 중심) ───────────────────
     hf_token: str | None = Field(default=None, repr=False)  # pyannote community-1은 gated
 
-    # llm_backend: vllm | llamacpp | transformers | openai | vercel_gateway | fake
-    # RAM 32GB 환경에서는 llamacpp(CPU)가 1순위. docs/02 §5 전략 C
-    # GPU 24GB(RTX 4090)에서는 transformers(인프로세스 GPU) 또는 vllm 지원
-    # Vercel 클라우드 배포에서는 vercel_gateway 또는 openai(OpenAI 호환 API) 사용
+    # 공유 로컬 GPU 추론 허브 주소 (`packages/teamflow_ai/hub_server.py`).
+    # 실사용 TeamFlow(:8811)와 독립 AI Showcase(:8820)가 동일 RTX 4090 VRAM 을 공유한다.
+    ai_hub_url: str = "http://127.0.0.1:8830"
+    ai_hub_timeout_sec: float = 120.0
+    # 실시간 자막/번역 활성화 여부 및 기본 엔진
+    live_captions_enabled: bool = True
+    live_asr_model: str = "large-v3-turbo"
+    live_translation_engine: str = "translategemma"  # translategemma | nllb | qwen | fake
+    embedding_model: str = "BAAI/bge-m3"
+
+    # llm_backend: transformers | llamacpp | vllm | openai | ai_hub | fake
+    # RTX 4090(24GB VRAM) 로컬 서버에서는 transformers / ai_hub / llamacpp 를 사용한다.
     llm_backend: str = "llamacpp"
     llm_base_url: str = "http://localhost:8080/v1"
     llm_model: str = "local"
     llm_api_key: str | None = Field(default=None, repr=False)
-    ai_gateway_api_key: str | None = Field(default=None, repr=False)
     llm_timeout_sec: float = 120.0
 
     def resolved_llm_api_key(self) -> str | None:
-        return (self.llm_api_key or self.ai_gateway_api_key or "").strip() or None
+        return (self.llm_api_key or "").strip() or None
 
-    # asr_backend: qwen3 | openai_api | groq | fake
-    #
-    # "fake" 는 오디오를 보지 않고 대본을 돌려준다. GPU 도 모델도 없이
-    # **업로드부터 칸반 등록까지 전 구간을 실제로 돌려 보기 위한 것**이다
-    # (scripts/seed_demo.py). 시연·개발용이며 운영에서 쓰면 안 된다 —
-    # `/health` 가 이 값을 그대로 노출하므로 켜져 있으면 바로 보인다.
-    # "openai_api" | "groq" 는 OpenAI 호환 `/audio/transcriptions` 외부 API를 호출한다.
+    # asr_backend: qwen3 | ai_hub | openai_api | groq | fake
+    # "fake" 는 테스트 전용이며 운영에서 쓰면 안 된다 — `/health` 가 그대로 노출한다.
     asr_backend: str = "qwen3"
     asr_model: str = "Qwen/Qwen3-ASR-1.7B"
     asr_api_base_url: str = "https://api.openai.com/v1"

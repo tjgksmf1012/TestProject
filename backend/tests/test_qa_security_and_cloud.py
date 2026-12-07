@@ -34,7 +34,6 @@ from teamflow.pipeline import runtime as pipeline_runtime
 from teamflow.pipeline.meeting_pipeline import process_meeting
 from teamflow.pipeline.stt_api import OpenAICompatibleTranscriber
 from teamflow.services import auth_service
-from teamflow.storage import blob as blob_mod
 
 from .conftest import login_as
 
@@ -60,7 +59,6 @@ def client(engine, tmp_path: Path) -> Iterator[TestClient]:
     app.dependency_overrides[get_settings] = lambda: Settings(
         environment="test",
         github_webhook_secret="test-secret",
-        cron_secret="cron-secret-1234",
         database_url="sqlite://",
         audio_storage_root=tmp_path / "audio",
         audio_encryption_secret="qa-test-encryption-secret",
@@ -487,16 +485,8 @@ def test_unmeasured_member_zero_final_contribution_requires_reason(
 
 
 # ══════════════════════════════════════════════════════════════
-# 5. Cron · Stale Processing 복구 · Blob 첨부 파기 · 로그 인젝션 · OAuth 방어
+# 5. Stale Processing 복구 · 첨부 파기 · 로그 인젝션 · OAuth 방어
 # ══════════════════════════════════════════════════════════════
-
-
-def test_cron_get_rejects_migrate_flag_with_405(client: TestClient):
-    res = client.get(
-        "/api/internal/cron/maintenance?migrate=true",
-        headers={"Authorization": "Bearer cron-secret-1234"},
-    )
-    assert res.status_code == 405
 
 
 def test_stale_processing_meeting_recovered_and_reprocessable(
@@ -810,20 +800,6 @@ def test_llm_client_retries_429_and_recovers_malformed_json():
         assert fallback.tasks == []
 
 
-def test_blob_delete_batches_100_and_retries_503():
-    store = blob_mod.VercelBlobStorage(token="vercel_blob_rw_store123_secret")
-    urls = [f"https://store123.public.blob.vercel-storage.com/f{i}" for i in range(150)]
-    r503 = MagicMock(status_code=503, headers={})
-    r200 = MagicMock(status_code=200, headers={})
-    with (
-        patch("httpx.Client.request", side_effect=[r503, r200, r200]) as mock_req,
-        patch("time.sleep"),
-    ):
-        store.delete_urls(urls)
-    # 150개 → 100개(재시도 1회 포함 2번) + 50개(1번) = 총 3회 호출
-    assert mock_req.call_count == 3
-
-
 def test_smtp_uses_verified_ssl_context():
     settings = Settings(
         environment="test",
@@ -886,41 +862,6 @@ def test_stt_api_transport_error_retries():
         segs = stt.transcribe_raw(b"\x1a\x45\xdf\xa3" + b"\x02" * 64)
     assert len(segs) == 1
     assert segs[0][2] == "복구됨"
-
-
-def test_vercel_json_does_not_override_attachment_csp():
-    import json
-    import re
-
-    from teamflow.api.main import _DEFAULT_CSP, _PERMISSIONS_POLICY
-
-    repo_root = Path(__file__).resolve().parents[2]
-    config = json.loads((repo_root / "vercel.json").read_text(encoding="utf-8"))
-
-    csp_rules = [
-        (rule["source"], h["value"])
-        for rule in config.get("headers", [])
-        for h in rule.get("headers", [])
-        if h.get("key", "").lower() == "content-security-policy"
-    ]
-    assert csp_rules, "vercel.json 에 Content-Security-Policy 규칙이 있어야 합니다"
-    for source, value in csp_rules:
-        pattern = re.compile(f"^{source}$")
-        assert pattern.match("/app/")
-        assert pattern.match("/call.html")
-        assert pattern.match("/health")
-        assert not pattern.match("/api/attachments/123"), (
-            "vercel.json 기본 CSP 가 /api/attachments/* 의 sandbox CSP 를 덮어쓰면 안 됩니다"
-        )
-        assert value == _DEFAULT_CSP
-
-    perm_values = [
-        h["value"]
-        for rule in config.get("headers", [])
-        for h in rule.get("headers", [])
-        if h.get("key", "").lower() == "permissions-policy"
-    ]
-    assert perm_values == [_PERMISSIONS_POLICY]
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1325,15 +1266,3 @@ def test_phase2_track_audio_invalid_range_and_blank_consent_ip_and_cron_500(
             headers={"Range": bad_range},
         )
         assert r.status_code == 416
-
-    # Cron maintenance 실패 시 HTTP 500 반환
-    with patch(
-        "teamflow.jobs.local_maintenance.run_once",
-        return_value={"failed": 1, "errors": ["boom"]},
-    ):
-        cron_res = client.post(
-            "/api/internal/cron/maintenance",
-            headers={"Authorization": "Bearer cron-secret-1234"},
-        )
-        assert cron_res.status_code == 500
-        assert cron_res.json()["ok"] is False

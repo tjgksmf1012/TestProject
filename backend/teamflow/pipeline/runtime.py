@@ -276,9 +276,9 @@ class FallbackAudioLoader(FileSystemAudioLoader):
 
 @dataclass
 class RawChunkAudioLoader:
-    """`ffmpeg` 이 없는 서버리스(Vercel + Groq/OpenAI STT) 환경용 원시 청크 로더.
+    """`ffmpeg` 없이 원시 인코딩 청크를 그대로 읽는 로더.
 
-    로컬 디코딩 대신 `ChunkStore`(Vercel Blob/디스크)에서 청크 바이트를 순서대로 읽어
+    로컬 디코딩 대신 `ChunkStore` 에서 청크 바이트를 순서대로 읽어
     `LoadedTrack.raw_audio_bytes` 로 싣는다. 커버리지 판정과 미측정 표시 규칙은
     `ChunkAudioLoader` 와 동일하게 유지한다.
     """
@@ -302,8 +302,6 @@ class RawChunkAudioLoader:
             earliest = min(t.started_at for t in tracks)
             from concurrent.futures import ThreadPoolExecutor
 
-            from teamflow.storage.blob import BlobStorageError
-
             loaded: list[LoadedTrack] = []
             for track in tracks:
                 plan = recording_service.build_plan(session, track, timeslice_ms=self.timeslice_ms)
@@ -317,7 +315,7 @@ class RawChunkAudioLoader:
                     try:
                         data = self.store.read(_mid, _tid, p_seq)
                         return data if data else None
-                    except (OSError, ValueError, BlobStorageError):
+                    except (OSError, ValueError):
                         logger.warning(
                             "원시 청크를 읽지 못했습니다 track=%s seq=%s",
                             _tid,

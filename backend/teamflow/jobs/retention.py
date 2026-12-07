@@ -28,11 +28,6 @@ from sqlalchemy.orm import Session
 
 from teamflow.db import models as m
 from teamflow.db import vocab
-from teamflow.storage.blob import (
-    BlobStorageError,
-    get_vercel_blob_storage,
-    validate_relative_blob_key,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -87,15 +82,6 @@ def _safe_remove(root: Path, storage_key: str) -> tuple[bool, int, str | None]:
     재귀 삭제(`rmtree`)를 쓰지 않는 이유는, `storage_key` 가 잘못됐을 때
     지우는 범위가 걷잡을 수 없어지기 때문이다.
     """
-    try:
-        blob = get_vercel_blob_storage()
-        if blob is not None:
-            safe_key = validate_relative_blob_key(storage_key)
-            count, freed = blob.delete_prefix(safe_key)
-            return count > 0, freed, None
-    except BlobStorageError as exc:
-        return False, 0, str(exc)
-
     try:
         target = (root / storage_key).resolve()
         root_resolved = root.resolve()

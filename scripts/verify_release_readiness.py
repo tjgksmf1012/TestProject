@@ -202,47 +202,22 @@ def _check_settings(*, strict_prod: bool) -> list[CheckResult]:
             ),
         )
     )
-    add(
-        "cron_secret",
-        non_empty(settings.cron_secret),
-        "CRON_SECRET 설정됨 (내부 유지보수 크론 보호)",
-        "CRON_SECRET 미설정 (/api/internal/cron/maintenance 비활성화)",
+    results.append(
+        CheckResult(
+            category="config",
+            name="storage_backend",
+            status="PASS" if settings.storage_backend == "local" else "WARN",
+            detail=f"로컬 디스크 AES-256-GCM 암호화 저장소 ({settings.audio_storage_root})",
+        )
     )
-    if settings.storage_backend == "vercel_blob":
-        add(
-            "storage_backend",
-            non_empty(settings.blob_read_write_token),
-            "Vercel Blob 스토리지 토큰 설정됨",
-            "STORAGE_BACKEND=vercel_blob 이지만 BLOB_READ_WRITE_TOKEN 미설정",
+    results.append(
+        CheckResult(
+            category="config",
+            name="local_processing",
+            status="PASS" if settings.local_processing else "WARN",
+            detail="로컬 직렬 GPU 회의 워커 활성화됨" if settings.local_processing else "LOCAL_PROCESSING=false (Celery/외부 브로커 모드)",
         )
-    else:
-        results.append(
-            CheckResult(
-                category="config",
-                name="storage_backend",
-                status="PASS",
-                detail=f"스토리지 백엔드: {settings.storage_backend} (클라우드 서버리스 배포 시 vercel_blob 권장)",
-            )
-        )
-    if settings.redis_pubsub_enabled:
-        redis_ok = non_empty(settings.redis_url) and (
-            not strict_prod or "localhost" not in settings.redis_url
-        )
-        add(
-            "redis_pubsub",
-            redis_ok,
-            "Redis Pub/Sub 활성화됨 (멀티 인스턴스 실시간 중계·분산 레이트 리밋)",
-            "REDIS_PUBSUB_ENABLED=true 이지만 운영 REDIS_URL 미설정",
-        )
-    else:
-        results.append(
-            CheckResult(
-                category="config",
-                name="redis_pubsub",
-                status="WARN",
-                detail="인메모리 브로커 사용 중 (멀티 인스턴스 클라우드 배포 시 REDIS_PUBSUB_ENABLED=true 권장)",
-            )
-        )
+    )
     add(
         "google_oauth",
         non_empty(settings.google_client_id) and non_empty(settings.google_client_secret),
@@ -262,18 +237,17 @@ def _check_settings(*, strict_prod: bool) -> list[CheckResult]:
     add(
         "asr_backend_real",
         asr_ok,
-        f"ASR 백엔드: {settings.asr_backend}",
-        "ASR_BACKEND=fake 또는 클라우드 API 키(ASR_API_KEY) 미설정 (실배포 시 groq/openai_api 또는 로컬 GPU 모델 필요)",
+        f"ASR 백엔드: {settings.asr_backend} ({settings.asr_model})",
+        "ASR_BACKEND=fake (실운영 시 로컬 GPU qwen3 또는 ai_hub 필요)",
     )
     llm_ok = settings.llm_backend != "fake" and (
-        settings.llm_backend not in {"openai", "vercel_gateway"}
-        or non_empty(settings.resolved_llm_api_key())
+        settings.llm_backend != "openai" or non_empty(settings.resolved_llm_api_key())
     )
     add(
         "llm_backend_real",
         llm_ok,
-        f"LLM 백엔드: {settings.llm_backend}",
-        "LLM_BACKEND=fake 또는 클라우드 API 키(LLM_API_KEY) 미설정 (실배포 시 openai/vercel_gateway 또는 vLLM/llamacpp 필요)",
+        f"LLM 백엔드: {settings.llm_backend} ({settings.llm_model})",
+        "LLM_BACKEND=fake (실운영 시 로컬 GPU transformers / llamacpp / ai_hub 필요)",
     )
     return results
 

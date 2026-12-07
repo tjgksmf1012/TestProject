@@ -3672,9 +3672,18 @@ describe('상태 화면 (지시서 §7)', () => {
 describe('문서 참조', () => {
   const DOCS = join(ROOT, '..', 'docs');
 
-  /** `docs/19` → 그 번호로 시작하는 실제 파일. */
-  const docFile = (n: string): string | null =>
-    readdirSync(DOCS).find((name) => name.startsWith(`${n}-`)) ?? null;
+  /** `docs/19` → 그 번호로 시작하는 실제 파일(현행 `docs/` 또는 `docs/archive/`). */
+  const docFile = (n: string): string | null => {
+    const direct = readdirSync(DOCS).find((name) => name.startsWith(`${n}-`));
+    if (direct) return direct;
+    const archiveDir = join(DOCS, 'archive');
+    try {
+      const archived = readdirSync(archiveDir).find((name) => name.startsWith(`${n}-`));
+      return archived ? `archive/${archived}` : null;
+    } catch {
+      return null;
+    }
+  };
 
   /**
    * 그 문서가 실제로 가진 절 번호. `## 24. 제목` · `### 24.1 제목` 둘 다.

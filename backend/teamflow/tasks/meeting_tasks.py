@@ -87,15 +87,9 @@ def _build_steps(capture_mode: str):
         client = LlamaCppClient(base_url=settings.llm_base_url, model=settings.llm_model)
     elif settings.llm_backend == "transformers":
         client = TransformersLLMClient(model_id=settings.llm_model)
-    elif settings.llm_backend in ("openai", "vercel_gateway"):
-        base_url = settings.llm_base_url
-        if (
-            settings.llm_backend == "vercel_gateway"
-            and base_url.rstrip("/") == "http://localhost:8080/v1"
-        ):
-            base_url = "https://ai-gateway.vercel.sh/v1"
+    elif settings.llm_backend == "openai":
         client = OpenAICompatibleLLMClient(
-            base_url=base_url,
+            base_url=settings.llm_base_url,
             model=settings.llm_model,
             api_key=settings.resolved_llm_api_key() or "",
             timeout=settings.llm_timeout_sec,

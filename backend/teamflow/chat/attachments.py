@@ -22,19 +22,10 @@ from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
-from teamflow.storage.blob import (
-    BlobStorageError,
-    VercelBlobStorage,
-    get_vercel_blob_storage,
-    validate_relative_blob_key,
-)
-
-#: 이미지 첨부 최대 크기 (4 MiB — Vercel 서버리스 요청/응답 4.5 MB 상한 안전 여백).
-#: 프런트 `lib/chat/attachments.ts` 와 짝입니다.
+#: 이미지 첨부 최대 크기 (4 MiB). 프런트 `lib/chat/attachments.ts` 와 짝입니다.
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 
-#: 일반 파일 첨부 최대 크기 (4 MiB — Vercel 서버리스 요청/응답 4.5 MB 상한 안전 여백).
-#: 프런트 `lib/chat/attachments.ts` 와 짝입니다.
+#: 일반 파일 첨부 최대 크기 (4 MiB). 프런트 `lib/chat/attachments.ts` 와 짝입니다.
 MAX_FILE_BYTES = 4 * 1024 * 1024
 
 #: 원본 파일명 최대 길이.
@@ -211,20 +202,9 @@ def _atomic_replace(source: Path, target: Path) -> None:
 
 @dataclass(frozen=True, slots=True)
 class AttachmentStore:
-    """채팅 첨부 파일의 안전한 저장소 (로컬 디스크 또는 Vercel Blob Private)."""
+    """채팅 첨부 파일의 안전한 로컬 디스크 저장소."""
 
     root: Path
-    blob: VercelBlobStorage | None = None
-
-    def _active_blob(self) -> VercelBlobStorage | None:
-        return self.blob if self.blob is not None else get_vercel_blob_storage()
-
-    def _blob_key(self, storage_key: str) -> str:
-        try:
-            safe = validate_relative_blob_key(storage_key)
-        except BlobStorageError as exc:
-            raise AttachmentError(str(exc)) from exc
-        return f"chat-attachments/{safe}"
 
     def storage_key(self, project_id: int, channel_id: int, attachment_id: int) -> str:
         return f"projects/{int(project_id)}/channels/{int(channel_id)}/{int(attachment_id)}.bin"
@@ -240,20 +220,6 @@ class AttachmentStore:
         self, project_id: int, channel_id: int, attachment_id: int, data: bytes
     ) -> str:
         key = self.storage_key(project_id, channel_id, attachment_id)
-        blob = self._active_blob()
-        if blob is not None:
-            try:
-                blob.put_bytes(self._blob_key(key), data)
-            except BlobStorageError as exc:
-                import logging
-
-                logging.getLogger(__name__).error(
-                    "채팅 첨부 Blob 업로드 실패 key=%s err=%s", key, exc
-                )
-                raise AttachmentError(
-                    "첨부 파일 저장소에 업로드하지 못했습니다. 잠시 후 다시 시도해 주세요."
-                ) from exc
-            return key
         target = self._resolve(key)
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_suffix(f".part.{os.getpid()}.{uuid4().hex}")
@@ -265,25 +231,12 @@ class AttachmentStore:
         return key
 
     def read(self, storage_key: str) -> bytes:
-        blob = self._active_blob()
-        if blob is not None:
-            try:
-                return blob.get_bytes(self._blob_key(storage_key))
-            except BlobStorageError as exc:
-                raise AttachmentError(str(exc)) from exc
         target = self._resolve(storage_key)
         if not target.is_file():
             raise FileNotFoundError(storage_key)
         return target.read_bytes()
 
     def remove(self, storage_key: str) -> tuple[bool, int, str | None]:
-        blob = self._active_blob()
-        if blob is not None:
-            try:
-                count, freed = blob.delete_prefix(self._blob_key(storage_key))
-                return count > 0, freed, None
-            except (AttachmentError, BlobStorageError) as exc:
-                return False, 0, str(exc)
         try:
             target = self._resolve(storage_key)
             if not target.exists():

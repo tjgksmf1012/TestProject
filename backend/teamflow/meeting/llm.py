@@ -290,18 +290,18 @@ class TransformersLLMClient:
 
 
 class OpenAICompatibleLLMClient:
-    """OpenAI 호환 클라우드 API / Vercel AI Gateway LLM 클라이언트.
+    """OpenAI 호환 API LLM 클라이언트.
 
-    `LLM_BACKEND=openai` 또는 `LLM_BACKEND=vercel_gateway` 에서 사용한다.
-    Bearer 토큰 헤더(`LLM_API_KEY` 또는 `AI_GATEWAY_API_KEY`)와
+    `LLM_BACKEND=openai` 에서 사용한다.
+    Bearer 토큰 헤더(`LLM_API_KEY`)와
     `response_format: json_schema` 구조화 출력을 지원하며, 공급자가 마크다운
     코드펜스로 감싸 응답해도 안전하게 JSON 을 추출한다.
     """
 
     def __init__(
         self,
-        base_url: str = "https://ai-gateway.vercel.sh/v1",
-        model: str = "openai/gpt-4o-mini",
+        base_url: str = "http://127.0.0.1:8830/v1",
+        model: str = "Qwen/Qwen2.5-3B-Instruct",
         *,
         api_key: str,
         timeout: float = 120.0,
@@ -311,8 +311,7 @@ class OpenAICompatibleLLMClient:
         cleaned_key = api_key.strip()
         if not cleaned_key:
             raise ValueError(
-                "클라우드 LLM(openai/vercel_gateway) 을 사용하려면 "
-                "LLM_API_KEY 또는 AI_GATEWAY_API_KEY 환경변수가 필요합니다"
+                "OpenAI 호환 LLM 을 사용하려면 LLM_API_KEY 환경변수가 필요합니다"
             )
         self.base_url = base_url.rstrip("/")
         self.model = model

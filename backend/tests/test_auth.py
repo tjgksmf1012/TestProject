@@ -501,8 +501,6 @@ PUBLIC: set[tuple[str, str]] = {
     # 오류 메시지·스택·`?…` 를 뗀 경로뿐이고(`lib/diag/report.ts`), 길이와
     # 빈도에 상한이 있어 로그를 채우는 데도 쓸 수 없습니다.
     ("POST", "/api/client-errors"),
-    ("POST", "/api/ai/demo/voice-match"),
-    ("POST", "/api/ai/demo/analyze"),
 }
 
 #: 경로 파라미터에 넣을 값. 실제로 존재하는 id 를 넣어야 "없어서 404"

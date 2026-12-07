@@ -785,41 +785,6 @@ export function useLogout() {
   });
 }
 
-export interface VoiceMatchResult {
-  similarity: number;
-  speaker_verdict: string;
-  dimension: number;
-}
-
-export interface DemoCandidateTask {
-  title: string;
-  evidence_text: string;
-}
-
-export interface DemoAnalyzeResult {
-  decisions: string[];
-  tasks: DemoCandidateTask[];
-  diarization_summary: string;
-}
-
-export function useDemoVoiceMatchMutation() {
-  return useMutation({
-    mutationFn: (payload: {
-      sample_a: number[];
-      sample_b: number[];
-      speaker_names?: string[];
-    }) => api.post<VoiceMatchResult>('/api/ai/demo/voice-match', payload),
-  });
-}
-
-export function useDemoAnalyzeMutation() {
-  return useMutation({
-    mutationFn: (payload: {
-      script: Array<{ speaker: string; text: string; start_sec: number; end_sec: number }>;
-    }) => api.post<DemoAnalyzeResult>('/api/ai/demo/analyze', payload),
-  });
-}
-
 export interface ChatMessageSearchHit {
   channel_id: number;
   channel_name: string;

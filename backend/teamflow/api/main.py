@@ -5,7 +5,6 @@ docs/03-시스템-아키텍처.md §1 — Spring Boot 없이 FastAPI 단일 백�
 
 from __future__ import annotations
 
-import hmac
 import ipaddress
 import json
 import logging
@@ -343,11 +342,7 @@ def _sanitize_log_text(raw: str, *, allow_newlines: bool = False) -> str:
 
 
 def _client_ip(request: Request) -> str:
-    """Vercel/Cloudflare 신뢰 프록시 환경에서만 프록시 IP 헤더를 신뢰한다 (BE-SEC-02)."""
-    if os.environ.get("VERCEL") == "1":
-        raw = (request.headers.get("x-vercel-forwarded-for") or "").split(",")[0].strip()
-        if raw:
-            return raw
+    """Cloudflare 신뢰 프록시 환경에서만 프록시 IP 헤더를 신뢰한다 (BE-SEC-02)."""
     if os.environ.get("TRUST_CF_PROXY") == "1":
         raw = (request.headers.get("cf-connecting-ip") or "").split(",")[0].strip()
         if raw:
@@ -481,83 +476,6 @@ AppSettings = Annotated[Settings, Depends(get_settings)]
 def health(settings: AppSettings) -> dict[str, Any]:
     # safe_dump 를 쓴다 — 시크릿이 헬스체크로 새는 사고가 흔하다
     return {"status": "ok", **safe_dump(settings)}
-
-
-def _verify_cron_bearer(authorization: str | None, settings: Settings) -> None:
-    prefix = "Bearer "
-    if not authorization or not authorization.startswith(prefix):
-        raise HTTPException(
-            status.HTTP_401_UNAUTHORIZED,
-            "유효한 Cron 인증 토큰이 필요합니다",
-        )
-    expected = (settings.cron_secret or "").strip()
-    if not expected:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "CRON_SECRET 환경변수가 설정되지 않았습니다",
-        )
-    provided = authorization[len(prefix) :].strip()
-    if not hmac.compare_digest(provided, expected):
-        raise HTTPException(
-            status.HTTP_401_UNAUTHORIZED,
-            "유효한 Cron 인증 토큰이 필요합니다",
-        )
-
-
-def _run_alembic_upgrade_head(settings: Settings) -> str:
-    """Neon/Postgres 등 원격 DB에 최신 Alembic 스키마를 안전하게 적용한다."""
-    import os
-
-    from alembic import command as alembic_command
-    from alembic.config import Config as AlembicConfig
-
-    repo_root = Path(__file__).resolve().parents[3]
-    ini_path = repo_root / "alembic.ini"
-    cfg = AlembicConfig(str(ini_path))
-    cfg.set_main_option("script_location", str(repo_root / "backend" / "migrations"))
-    target_url = (
-        os.environ.get("DATABASE_URL_UNPOOLED")
-        or os.environ.get("POSTGRES_URL_NON_POOLING")
-        or settings.resolved_database_url()
-    )
-    # 프로세스 전역 os.environ 을 변조하지 않고 Alembic config attributes 로 전달한다.
-    cfg.attributes["database_url"] = target_url
-    cfg.attributes["skip_logging_config"] = True
-    alembic_command.upgrade(cfg, "head")
-    return "alembic upgrade head 완료"
-
-
-@app.get("/api/internal/cron/maintenance")
-@app.post("/api/internal/cron/maintenance")
-async def run_cron_maintenance(
-    request: Request,
-    settings: AppSettings,
-    authorization: Annotated[str | None, Header()] = None,
-    migrate: bool = False,
-) -> dict[str, Any]:
-    """Vercel Cron / 외부 스케줄러용 보존기간 삭제·만료 알림 유지보수 실행 갈래."""
-    _verify_cron_bearer(authorization, settings)
-    if migrate and request.method.upper() != "POST":
-        raise HTTPException(
-            status.HTTP_405_METHOD_NOT_ALLOWED,
-            "스키마 마이그레이션(?migrate=true)은 POST 요청으로만 실행할 수 있습니다",
-        )
-    from teamflow.jobs import local_maintenance
-
-    migrated: str | None = None
-    if migrate:
-        migrated = await run_in_threadpool(_run_alembic_upgrade_head, settings)
-    summary = await run_in_threadpool(local_maintenance.run_once)
-    failed_count = int(summary.get("failed", 0) or 0) if isinstance(summary, dict) else 0
-    payload: dict[str, Any] = {"ok": failed_count == 0, "summary": summary}
-    if migrated is not None:
-        payload["migrated"] = migrated
-    if failed_count > 0:
-        return JSONResponse(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            content=payload,
-        )
-    return payload
 
 
 # ══════════════════════════════════════════════════════════════
@@ -4617,11 +4535,7 @@ def track_audio(
             )
         ).all()
     )
-    if store._active_blob() is not None:
-        db_plain = sum(int(v or 0) for v in chunk_byte_map.values())
-        total = db_plain or store.total_plaintext_bytes(meeting_id, track_id)
-    else:
-        total = store.total_plaintext_bytes(meeting_id, track_id)
+    total = store.total_plaintext_bytes(meeting_id, track_id)
     can_jump = (
         bool(seqs)
         and all(chunk_byte_map.get(seq, 0) > 0 for seq in seqs)
@@ -7294,151 +7208,6 @@ class _WebStaticFiles(StaticFiles):
             for k, v in _NO_STORE_HEADERS.items():
                 response.headers[k] = v
         return response
-
-
-class VoiceMatchIn(BaseModel):
-    sample_a: list[float] = Field(min_length=1, max_length=192)
-    sample_b: list[float] = Field(min_length=1, max_length=192)
-    speaker_names: list[str] = Field(default_factory=lambda: ["화자 A", "화자 B"], max_length=2)
-
-
-class VoiceMatchOut(BaseModel):
-    similarity: float
-    speaker_verdict: str
-    dimension: int
-
-
-@app.post("/api/ai/demo/voice-match", response_model=VoiceMatchOut)
-def demo_voice_match(
-    payload: VoiceMatchIn, request: Request, settings: AppSettings
-) -> VoiceMatchOut:
-    """데모의 주파수 벡터를 비교합니다. 사람의 신원은 판정하지 않습니다."""
-    import math
-
-    _enforce_rate_limit(
-        bucket="ai_demo",
-        key=_client_ip(request),
-        limit=60,
-        window_sec=60.0,
-        settings=settings,
-        detail="체험 요청이 너무 많습니다 — 잠시 뒤 다시 시도해 주세요",
-    )
-
-    a = payload.sample_a
-    b = payload.sample_b
-    if not a or not b:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "샘플 벡터가 비어 있습니다")
-
-    if len(a) != len(b) or not all(math.isfinite(v) for v in [*a, *b]):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "같은 차원의 유한한 벡터가 필요합니다")
-    min_len = len(a)
-    dot = sum(a[i] * b[i] for i in range(min_len))
-    norm_a = math.sqrt(sum(x * x for x in a[:min_len]))
-    norm_b = math.sqrt(sum(y * y for y in b[:min_len]))
-
-    sim = 0.0
-    if norm_a > 1e-9 and norm_b > 1e-9:
-        sim = max(-1.0, min(1.0, dot / (norm_a * norm_b)))
-
-    score = sim
-    name_a = (
-        (payload.speaker_names[0].strip()[:80] or "샘플 A")
-        if payload.speaker_names
-        else "샘플 A"
-    )
-    name_b = (
-        (payload.speaker_names[1].strip()[:80] or "샘플 B")
-        if len(payload.speaker_names) > 1
-        else "샘플 B"
-    )
-    verdict = (f"{name_a}와 {name_b} 벡터의 코사인 유사도입니다. "
-               "사람의 신원을 판정하지 않습니다.")
-
-    return VoiceMatchOut(
-        similarity=round(score, 4),
-        speaker_verdict=verdict,
-        dimension=min_len,
-    )
-
-
-class DemoUtteranceIn(BaseModel):
-    speaker: str = Field(min_length=1, max_length=100)
-    text: str = Field(min_length=1, max_length=2000)
-    start_sec: float = 0.0
-    end_sec: float = 5.0
-
-
-class DemoAnalyzeIn(BaseModel):
-    script: list[DemoUtteranceIn] = Field(max_length=100)
-
-
-class DemoCandidateTaskOut(BaseModel):
-    title: str
-    evidence_text: str
-
-
-class DemoAnalyzeOut(BaseModel):
-    decisions: list[str]
-    tasks: list[DemoCandidateTaskOut]
-    diarization_summary: str
-
-
-@app.post("/api/ai/demo/analyze", response_model=DemoAnalyzeOut)
-def demo_analyze_meeting(
-    payload: DemoAnalyzeIn, request: Request, settings: AppSettings
-) -> DemoAnalyzeOut:
-    """입력된 문장의 키워드 규칙 예시입니다. 업무나 기여도에 저장하지 않습니다."""
-    _enforce_rate_limit(
-        bucket="ai_demo",
-        key=_client_ip(request),
-        limit=30,
-        window_sec=60.0,
-        settings=settings,
-        detail="요청이 너무 많습니다 — 잠시 뒤 다시 시도해 주세요",
-    )
-    speakers = list(dict.fromkeys(u.speaker for u in payload.script))
-
-    decisions: list[str] = []
-    tasks: list[DemoCandidateTaskOut] = []
-
-    for u in payload.script:
-        txt = u.text
-        if "결정" in txt or "하기로" in txt or "확정" in txt:
-            decisions.append(f"[{u.speaker}] {txt.strip()}")
-
-        keywords = ("까지", "구현", "작성", "검토", "맡을게요", "하겠습니다")
-        if any(kw in txt for kw in keywords):
-            title = txt.strip()
-            # 문장 중간 단어 조각이 잘리지 않도록 선두 기한 표현과 문말 어미만 정밀하게 정리한다.
-            title = re.sub(
-                r"^(?:오늘|내일|모레|이번\s*주|다음\s*주|[월화수목금토일]요일|\d{1,2}일)까지\s+",
-                "",
-                title,
-            )
-            title = re.sub(
-                r"(?:하기로\s*하죠|하겠습니다|맡을게요|할게요|부탁드립니다)[.!?]*$",
-                "",
-                title,
-            ).strip()
-            if not title:
-                title = txt.strip()
-
-            tasks.append(
-                DemoCandidateTaskOut(
-                    title=title[:80],
-                    evidence_text=f'{u.speaker}: "{txt}"',
-                )
-            )
-
-    sp_list = ", ".join(speakers)
-    summary = (f"입력에 적힌 발언자 {len(speakers)}명({sp_list})을 묶었습니다. "
-               "음성 모델을 실행한 결과는 아닙니다.")
-
-    return DemoAnalyzeOut(
-        decisions=decisions,
-        tasks=tasks,
-        diarization_summary=summary,
-    )
 
 
 def _mount_frontend(application: FastAPI) -> Path | None:

@@ -283,36 +283,15 @@ export async function exerciseUserFlows(browser, base) {
 
     assert.deepEqual(errors, []);
     const denied = await context();
-    const demo = await denied.newPage();
-    await demo.goto(`${base}/app/demo`);
-    await demo.evaluate(() => {
-      navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('denied', 'NotAllowedError'));
-    });
-    await demo.getByRole('button', { name: '샘플 A 녹음', exact: true }).click();
-    await demo.getByText(/샘플은 생성하지 않았습니다/).waitFor();
-    assert.equal(await demo.getByRole('button', { name: '벡터 유사도 계산', exact: true }).isDisabled(), true);
-    await demo.route('**/api/ai/demo/analyze', (route) => route.abort('connectionfailed'));
-    await demo.getByRole('button', { name: '규칙 예시 실행', exact: true }).click();
-    await demo.getByText(/서버에 연결하지 못했습니다/).waitFor();
-    assert.equal(await demo.getByRole('heading', { name: '업무 키워드가 있는 발언' }).count(), 0);
-    await demo.unroute('**/api/ai/demo/analyze');
-    await demo.getByRole('button', { name: '예시: 스프린트 회의', exact: true }).click();
-    await demo.getByRole('button', { name: '규칙 예시 실행', exact: true }).click();
-    await demo.getByRole('heading', { name: '업무 키워드가 있는 발언' }).waitFor();
-    const demoScrollable = await demo.locator('main.demo-lab__standalone .pane__body').evaluate((el) => ({
-      overflowY: getComputedStyle(el).overflowY,
-      canScroll: el.scrollHeight > el.clientHeight,
-    }));
-    assert.equal(demoScrollable.overflowY, 'auto', '로그아웃 AI 데모 랩 본문 세로 스크롤 확인');
-    assert.equal(demoScrollable.canScroll, true, '로그아웃 AI 데모 랩 본문 실제 스크롤 가능 확인');
+    const anon = await denied.newPage();
 
     // ?next= 로그인 복귀 흐름 검증
-    await demo.goto(`${base}/app/project/1/kanban`);
-    await demo.waitForURL(/\/app\/login\?next=%2Fproject%2F1%2Fkanban/);
-    await demo.getByLabel('이메일', { exact: true }).fill('minsu@example.com');
-    await demo.getByLabel('비밀번호', { exact: true }).fill('teamflow-demo');
-    await demo.getByRole('button', { name: '로그인', exact: true }).click();
-    await demo.waitForURL(/\/app\/project\/1\/kanban/);
+    await anon.goto(`${base}/app/project/1/kanban`);
+    await anon.waitForURL(/\/app\/login\?next=%2Fproject%2F1%2Fkanban/);
+    await anon.getByLabel('이메일', { exact: true }).fill('minsu@example.com');
+    await anon.getByLabel('비밀번호', { exact: true }).fill('teamflow-demo');
+    await anon.getByRole('button', { name: '로그인', exact: true }).click();
+    await anon.waitForURL(/\/app\/project\/1\/kanban/);
 
     // CHAT-006·007 첨부 업로드·구성원 인증 다운로드·외부인 차단 + 멘션 집계
     const tinyPng = Buffer.from(
