@@ -505,10 +505,15 @@ def purge_expired_attachments(
     now = now or datetime.now(UTC)
     report = PurgeReport()
 
+    from sqlalchemy import or_
+
     expired = session.scalars(
         select(m.ChatAttachment).where(
             m.ChatAttachment.retention_until <= now,
-            m.ChatAttachment.deleted_at.is_(None),
+            or_(
+                m.ChatAttachment.deleted_at.is_(None),
+                m.ChatAttachment.blob_deleted_at.is_(None),
+            ),
         )
     ).all()
 
@@ -530,9 +535,15 @@ def purge_expired_attachments(
         if not removed:
             report.missing_files.append(att.id)
 
-        att.deleted_at = now
+        already_marked = att.deleted_at is not None
+        if not already_marked:
+            att.deleted_at = now
+        att.blob_deleted_at = now
         report.deleted_assets.append(att.id)
         report.freed_bytes += size or att.size_bytes
+
+        if already_marked:
+            continue
 
         msg = session.get(m.Message, att.message_id)
         channel = session.get(m.Channel, msg.channel_id) if msg is not None else None
@@ -582,7 +593,12 @@ def recover_stale_processing_meetings(
                 m.MeetingTrack.meeting_id == meeting.id
             )
         )
-        ref_time = latest_track_end or meeting.started_at or meeting.created_at
+        ref_time = (
+            meeting.processing_started_at
+            or latest_track_end
+            or meeting.started_at
+            or meeting.created_at
+        )
         if ref_time is None or as_utc(ref_time) <= as_utc(cutoff):
             meeting.status = m.MeetingStatus.FAILED.value
             recovered.append(meeting.id)

@@ -76,7 +76,14 @@ export interface Track {
 }
 
 export interface TracksResponse {
-  consent: { required: boolean; agreed_user_ids: number[] };
+  meeting_id: number;
+  recording_frozen: boolean;
+  consent: {
+    total: number;
+    granted: number;
+    refused: number;
+    all_confirmed: boolean;
+  };
   tracks: Track[];
 }
 

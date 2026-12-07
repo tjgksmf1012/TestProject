@@ -32,7 +32,7 @@ from teamflow.contribution.profiles import (
     blended_profile,
 )
 from teamflow.contribution.scoring import MeasurementGap, TeamScoreResult, score_team
-from teamflow.db import assignees, vocab
+from teamflow.db import assignees, live, vocab
 from teamflow.db import models as m
 from teamflow.jobs import retention
 from teamflow.meeting import utterance_types as ut
@@ -88,6 +88,7 @@ def kept_promises(session: Session, project_id: int) -> set[tuple[int, int]]:
         #    두 벌이 되면 한쪽만 고쳐집니다.
         .join(m.TaskAssignee, assignees.joined_to_tasks())
         .where(
+            live.not_deleted(),
             m.Task.project_id == project_id,
             m.Task.status == task_service.DONE,
         )
@@ -271,126 +272,118 @@ def _remembered_role_shares(session: Session, project_id: int) -> dict[int, dict
     return out
 
 
-def load_coverage(session: Session, project_id: int) -> CoverageStats:
+def load_coverage(
+    session: Session,
+    project_id: int,
+    *,
+    member_count: int | None = None,
+    track_stats: tuple[int, int] | None = None,
+    utterance_classifier_stats: tuple[int, int] | None = None,
+) -> CoverageStats:
     """신뢰도 계산의 입력. 데이터가 얼마나 갖춰졌는지."""
     now_utc = datetime.now(UTC)
-    # 아직 열리지 않은 미래 예약 회의는 신뢰도 분모(meetings_total)에서 제외한다.
-    meetings_total = (
-        session.scalar(
-            select(func.count(m.Meeting.id)).where(
-                m.Meeting.project_id == project_id,
-                or_(
-                    m.Meeting.started_at.is_not(None),
-                    m.Meeting.scheduled_at.is_(None),
-                    m.Meeting.scheduled_at <= now_utc,
-                ),
-            )
-        )
-        or 0
-    )
-    meetings_recorded = (
-        session.scalar(
-            select(func.count(m.Meeting.id)).where(
-                m.Meeting.project_id == project_id,
-                m.Meeting.status.in_(("confirmed", "needs_review")),
-            )
-        )
-        or 0
-    )
+    # 1) 회의 수 집계 (total + recorded 단일 쿼리 통합)
+    m_row = session.execute(
+        select(
+            func.sum(
+                case(
+                    (
+                        or_(
+                            m.Meeting.started_at.is_not(None),
+                            m.Meeting.scheduled_at.is_(None),
+                            m.Meeting.scheduled_at <= now_utc,
+                        ),
+                        1,
+                    ),
+                    else_=0,
+                )
+            ),
+            func.sum(
+                case(
+                    (m.Meeting.status.in_(("confirmed", "needs_review")), 1),
+                    else_=0,
+                )
+            ),
+        ).where(m.Meeting.project_id == project_id)
+    ).one()
+    meetings_total = int(m_row[0] or 0)
+    meetings_recorded = int(m_row[1] or 0)
 
     meeting_ids = select(m.Meeting.id).where(m.Meeting.project_id == project_id)
-    utterances_total = (
-        session.scalar(
-            select(func.count(m.Utterance.id)).where(m.Utterance.meeting_id.in_(meeting_ids))
-        )
-        or 0
-    )
-    # 화자가 확정된 발화. 무엇이 확정인가는 `db/vocab.CERTAIN` 한 곳에만
-    # 적혀 있다 — 여기와 `meeting_pipeline` 에 같은 튜플이 두 벌 있었다.
-    utterances_certain = (
-        session.scalar(
-            select(func.count(m.Utterance.id)).where(
-                m.Utterance.meeting_id.in_(meeting_ids),
-                m.Utterance.speaker_id.is_not(None),
-                m.Utterance.speaker_source.in_(vocab.certain_values()),
-            )
-        )
-        or 0
-    )
+    # 2) 발화 수 집계 (total + speaker_certain 단일 쿼리 통합)
+    u_row = session.execute(
+        select(
+            func.count(m.Utterance.id),
+            func.sum(
+                case(
+                    (
+                        (m.Utterance.speaker_id.is_not(None))
+                        & (m.Utterance.speaker_source.in_(vocab.certain_values())),
+                        1,
+                    ),
+                    else_=0,
+                )
+            ),
+        ).where(m.Utterance.meeting_id.in_(meeting_ids))
+    ).one()
+    utterances_total = int(u_row[0] or 0)
+    utterances_certain = int(u_row[1] or 0)
 
-    # 녹음 트랙 품질. 이 신호가 없으면 망가진 녹음이 오히려 높은 신뢰도로
-    # 보인다 — 멀티트랙에서는 화자 확정도가 항상 1.0 이기 때문이다.
-    tracks_total = (
-        session.scalar(
-            select(func.count(m.MeetingTrack.id)).where(
+    # 3) 녹음 트랙 품질 (사전 집계값이 있으면 재사용, 없으면 단일 쿼리 집계)
+    if track_stats is not None:
+        tracks_total, tracks_usable = track_stats
+    else:
+        t_row = session.execute(
+            select(
+                func.count(m.MeetingTrack.id),
+                func.sum(case((m.MeetingTrack.status == "completed", 1), else_=0)),
+            ).where(
                 m.MeetingTrack.meeting_id.in_(meeting_ids),
                 m.MeetingTrack.ended_at.is_not(None),
             )
-        )
-        or 0
-    )
-    tracks_usable = (
-        session.scalar(
-            select(func.count(m.MeetingTrack.id)).where(
-                m.MeetingTrack.meeting_id.in_(meeting_ids),
-                m.MeetingTrack.status == "completed",
-            )
-        )
-        or 0
-    )
+        ).one()
+        tracks_total = int(t_row[0] or 0)
+        tracks_usable = int(t_row[1] or 0)
 
-    # 점수가 매겨진 발화를 무엇이 분류했는가.
-    #
-    # ⚠️ 분모가 **점수 매겨진 발화**인 이유: `social`·`other` 는 0점이라
-    # 분류가 틀려도 점수가 안 움직입니다. 그것까지 세면 잡담이 많은 회의가
-    # 분류 신뢰도를 끌어내립니다 — 잡담을 잡담으로 맞게 분류한 것인데도.
-    scored_events = session.execute(
-        select(
-            m.ContributionEventRow.event_metadata, m.ContributionEventRow.event_type
-        ).where(
-            m.ContributionEventRow.project_id == project_id,
-            m.ContributionEventRow.source_kind == "utterance",
-        )
-    ).all()
-    utterances_scored = 0
-    utterances_model = 0
-    for metadata, event_type in scored_events:
-        if event_type in ("utt_social", "utt_other"):
-            continue
-        utterances_scored += 1
-        if (metadata or {}).get("classifier") == CLASSIFIER_MODEL:
-            utterances_model += 1
+    # 4) 발언 유형 분류기 통계 (load_events 가 읽은 이벤트에서 사전 집계 가능)
+    if utterance_classifier_stats is not None:
+        utterances_scored, utterances_model = utterance_classifier_stats
+    else:
+        scored_events = session.execute(
+            select(
+                m.ContributionEventRow.event_metadata, m.ContributionEventRow.event_type
+            ).where(
+                m.ContributionEventRow.project_id == project_id,
+                m.ContributionEventRow.source_kind == "utterance",
+            )
+        ).all()
+        utterances_scored = 0
+        utterances_model = 0
+        for metadata, event_type in scored_events:
+            if event_type in ("utt_social", "utt_other"):
+                continue
+            utterances_scored += 1
+            if (metadata or {}).get("classifier") == CLASSIFIER_MODEL:
+                utterances_model += 1
 
     project = session.get(m.Project, project_id)
     project_days = 0
     github_days = 0
-    # GitHub 연동 UI가 제거된 프로젝트(github_repo 미설정)는
-    # 연결 전 커버리지 감점을 적용하지 않는다.
     if project and project.started_at and project.github_repo:
         started_utc = as_utc(project.started_at)
         end_utc = as_utc(project.deadline) if project.deadline is not None else now_utc
         project_days = max(0, (end_utc - started_utc).days)
-        # ⚠️ `github_connected_at`(이름을 **적어 넣은** 시각)이 아니라
-        # `github_verified_at`(서명된 배달이 **처음 도착한** 시각)입니다.
-        #
-        # 예전에는 앞엣것을 썼습니다. 그래서 저장소 이름을 적기만 하면 —
-        # 오타여도, App 을 설치하지 않았어도 — `github_coverage` 가 1.0 이
-        # 됐습니다. GitHub 이벤트가 **0건**인 프로젝트가 "신뢰도 보통" 으로
-        # 나왔습니다.
-        #
-        # 신뢰도는 "얼마나 많은 근거로 계산했는가" 입니다. 근거가 없는데
-        # 높게 나오면 그건 신뢰도가 아니라 거짓말이고, 이 시스템에서는
-        # 성적에 쓰일 수 있는 값을 뒷받침하는 숫자입니다.
         if project.github_verified_at:
             verified_days = (end_utc - as_utc(project.github_verified_at)).days
             github_days = max(0, min(project_days, verified_days))
 
-    member_count = (
-        session.scalar(
-            select(func.count(m.Member.id)).where(m.Member.project_id == project_id)
+    if member_count is None:
+        member_count = (
+            session.scalar(
+                select(func.count(m.Member.id)).where(m.Member.project_id == project_id)
+            )
+            or 0
         )
-        or 0
-    )
     peer_submitted = (
         session.scalar(
             select(func.count(m.PeerReview.id)).where(
@@ -399,27 +392,6 @@ def load_coverage(session: Session, project_id: int) -> CoverageStats:
         )
         or 0
     )
-    # ⚠️ **제출할 화면이 없습니다** (결함 105).
-    #
-    # `compute_confidence` 의 docstring 은 이렇게 약속합니다 — "데이터가
-    # 아예 없는 신호(분모 0)는 계산에서 제외한다. 예를 들어 동료평가
-    # 모듈을 안 쓰는 팀은 그 항목 때문에 신뢰도가 깎이지 않는다."
-    #
-    # 그런데 기대치를 `팀원 수 × (팀원 수 - 1)` 로 무조건 세우고 있었고,
-    # `PeerReview` 를 만드는 라우트도 화면도 **저장소에 0곳**이라
-    # 제출 수는 영원히 0 이었습니다. 그래서 분모가 0 이 아니게 되고,
-    # 신호가 제외되지 않고 **0.0 으로 신뢰도를 깎았습니다.**
-    #
-    #     다른 신호가 전부 완벽해도   0.9286  (1.0 이 아님)
-    #     사유에 영구히              "동료평가 미제출자가 있습니다"
-    #
-    # 사람이 **할 수 없는 일**을 안 했다고 깎는 것이고, 이 저장소가
-    # 지키는 "측정 불가 ≠ 0점" 을 정면으로 어깁니다. 기여도는 성적에
-    # 쓰일 수 있는 값입니다.
-    #
-    # 제출된 것이 하나라도 있으면 그때는 기대치를 셉니다 — **기능이
-    # 생기면 이 조건이 저절로 열립니다.** 그때는 안 낸 사람이 신뢰도를
-    # 깎는 것이 맞습니다.
     peer_expected = member_count * max(0, member_count - 1) if peer_submitted else 0
 
     return CoverageStats(
@@ -449,14 +421,9 @@ def load_coverage(session: Session, project_id: int) -> CoverageStats:
 MIN_MEASURABLE_TRACK_RATIO = 0.5
 
 
-def load_measurement_gaps(
+def _load_measurement_gaps_with_totals(
     session: Session, project_id: int
-) -> dict[int, list[MeasurementGap]]:
-    """녹음이 끊겨 발언량을 측정할 수 없는 사람을 찾는다.
-
-    **0점을 주지 않기 위한 함수다.** 폰이 잠긴 사람을 "말을 안 한 사람"으로
-    처리하면 측정이 아니라 오답이다 (docs/04 §2.6).
-    """
+) -> tuple[dict[int, list[MeasurementGap]], tuple[int, int]]:
     meeting_ids = select(m.Meeting.id).where(m.Meeting.project_id == project_id)
     rows = session.execute(
         select(
@@ -472,9 +439,13 @@ def load_measurement_gaps(
     ).all()
 
     gaps: dict[int, list[MeasurementGap]] = {}
+    tracks_total = 0
+    tracks_usable = 0
     for user_id, total, usable in rows:
         total = int(total or 0)
         usable = int(usable or 0)
+        tracks_total += total
+        tracks_usable += usable
         if total == 0 or usable / total >= MIN_MEASURABLE_TRACK_RATIO:
             continue
         gaps[user_id] = [
@@ -489,9 +460,15 @@ def load_measurement_gaps(
         ]
 
     for user_id, gap in _gaps_from_deleted_audio(session, project_id).items():
-        # 녹음이 끊긴 사람이 삭제까지 했으면 둘 다 적는다. 둘은 다른
-        # 사실이고, 화면이 한쪽만 보여주면 나머지 하나가 사라진다.
         gaps.setdefault(user_id, []).append(gap)
+    return gaps, (tracks_total, tracks_usable)
+
+
+def load_measurement_gaps(
+    session: Session, project_id: int
+) -> dict[int, list[MeasurementGap]]:
+    """녹음이 끊겨 발언량을 측정할 수 없는 사람을 찾는다."""
+    gaps, _ = _load_measurement_gaps_with_totals(session, project_id)
     return gaps
 
 
@@ -615,17 +592,40 @@ def compute(session: Session, project_id: int) -> TeamScoreResult:
     profiles = load_profiles(session, project_id)
     events = load_events(session, project_id)
 
+    # 이미 읽은 이벤트에서 발언 분류기 통계를 바로 집계해 중복 풀스캔을 없앤다.
+    utt_scored = 0
+    utt_model = 0
+    for ev_list in events.values():
+        for ev in ev_list:
+            if ev.source_kind == SourceKind.UTTERANCE and ev.event_type not in (
+                EventType.UTT_SOCIAL,
+                EventType.UTT_OTHER,
+            ):
+                utt_scored += 1
+                if ev.metadata.get("classifier") == CLASSIFIER_MODEL:
+                    utt_model += 1
+
     # 이벤트가 없는 멤버도 결과에 포함되어야 한다 (0%로 표시).
-    # 빠뜨리면 "내가 왜 목록에 없냐"는 문의가 온다.
     for user_id in profiles:
         events.setdefault(user_id, [])
+
+    gaps, track_stats = _load_measurement_gaps_with_totals(session, project_id)
+    # 퇴장자가 실제로 이벤트에 남아 있을 때만 감사 로그에서 과거 역할 비중을 조회한다.
+    has_former = any(uid not in profiles for uid in events)
+    former_profiles = load_former_profiles(session, project_id) if has_former else {}
 
     return score_team(
         events,
         profiles,
-        load_coverage(session, project_id),
-        unmeasurable=load_measurement_gaps(session, project_id),
-        former_profiles=load_former_profiles(session, project_id),
+        load_coverage(
+            session,
+            project_id,
+            member_count=len(profiles),
+            track_stats=track_stats,
+            utterance_classifier_stats=(utt_scored, utt_model),
+        ),
+        unmeasurable=gaps,
+        former_profiles=former_profiles,
     )
 
 

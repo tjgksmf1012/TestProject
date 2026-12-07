@@ -1190,3 +1190,150 @@ def test_long_password_rejected_before_db_and_report_after_activity_drift(
             assert fin.status_code in (200, 201)
             rep = client.post(f"/api/projects/{pid}/reports/final")
             assert rep.status_code == 201
+
+
+# ══════════════════════════════════════════════════════════════
+# 7. QA Phase 2 회귀 검증 — 캘린더/ICS·오디오 Range·soft-delete·INET·Cron 실패
+# ══════════════════════════════════════════════════════════════
+
+
+def test_phase2_calendar_no_ghost_planned_and_stable_ics_uid(
+    client: TestClient, qa_workspace
+):
+    from teamflow.calendar_ics import render_ics
+    from teamflow.services.calendar_service import CalendarItem
+
+    pid = qa_workspace["project_id"]
+    uid = qa_workspace["owner_id"]
+    with db_session.session_scope() as s:
+        mt = m.Meeting(
+            project_id=pid,
+            title="예정 후 시작 회의",
+            status=m.MeetingStatus.NEEDS_REVIEW.value,
+            scheduled_at=NOW + timedelta(days=1),
+            started_at=NOW,
+            started_by=uid,
+            created_at=NOW,
+        )
+        s.add(mt)
+        s.flush()
+        mt_id = mt.id
+
+    login_as(client, uid)
+    cal = client.get(
+        f"/api/projects/{pid}/calendar",
+        params={
+            "since": (NOW - timedelta(days=1)).isoformat(),
+            "until": (NOW + timedelta(days=3)).isoformat(),
+        },
+    )
+    assert cal.status_code == 200
+    items = [it for it in cal.json() if it.get("meeting_id") == mt_id]
+    kinds = {it["kind"] for it in items}
+    assert "meeting_held" in kinds
+    assert "meeting_planned" not in kinds
+
+    # ICS UID 는 일정 변경 시에도 동일하며 C0 제어 문자는 제거된다.
+    e1 = CalendarItem(
+        kind="meeting_planned",
+        at=NOW,
+        title="주간\x00회의\x07정기",
+        meeting_id=99,
+        who="담당\x0b테스트",
+    )
+    e2 = CalendarItem(
+        kind="meeting_planned",
+        at=NOW + timedelta(days=1),
+        title="주간회의정기",
+        meeting_id=99,
+        who="담당테스트",
+    )
+    ics1 = render_ics("테스트", [e1], now=NOW, project_id=1)
+    ics2 = render_ics("테스트", [e2], now=NOW, project_id=1)
+    assert "UID:teamflow-p1-meeting_planned-99@teamflow.local" in ics1
+    assert "UID:teamflow-p1-meeting_planned-99@teamflow.local" in ics2
+    assert "\x00" not in ics1 and "\x07" not in ics1 and "\x0b" not in ics1
+
+
+def test_phase2_track_audio_invalid_range_and_blank_consent_ip_and_cron_500(
+    client: TestClient, qa_workspace, tmp_path: Path
+):
+    from teamflow.services import recording_service
+
+    mid = qa_workspace["meeting_id"]
+    uid = qa_workspace["owner_id"]
+    pid = qa_workspace["project_id"]
+
+    # BE-CLD-04: 빈 문자열 ip_address 는 None 으로 정규화되어 저장된다.
+    with db_session.session_scope() as s:
+        rec = recording_service.submit_consent(
+            s,
+            meeting_id=mid,
+            user_id=uid,
+            consent_type=recording_service.RECORDING_CONSENT,
+            consented=True,
+            ip_address="   ",
+        )
+        assert rec.ip_address is None
+
+    # BE-LOGIC-10: soft-deleted 업무는 kept_promises 집계에서 제외된다.
+    with db_session.session_scope() as s:
+        t = m.Task(
+            project_id=pid,
+            title="삭제된 완료 업무",
+            status=vocab.TaskStatus.DONE,
+            deadline=NOW,
+            completed_at=NOW,
+            deleted_at=NOW,
+            created_at=NOW,
+        )
+        s.add(t)
+        s.flush()
+        s.add(m.TaskAssignee(task_id=t.id, user_id=uid))
+        from teamflow.services.scoring_service import kept_promises
+
+        assert kept_promises(s, pid) == set()
+
+    # BE-LOGIC-22: 잘못된 Range 헤더(bytes=-, bytes=-0) 는 416 반환
+    store = ChunkStore(tmp_path / "audio")
+    with db_session.session_scope() as s:
+        track = m.MeetingTrack(
+            meeting_id=mid,
+            user_id=uid,
+            status="completed",
+            started_at=NOW,
+            ended_at=NOW + timedelta(seconds=5),
+        )
+        s.add(track)
+        s.flush()
+        track_id = track.id
+        store.write(mid, track_id, 0, b"1234567890")
+        s.add(
+            m.TrackChunk(
+                track_id=track_id,
+                seq=0,
+                client_at_ms=int(NOW.timestamp() * 1000),
+                bytes=10,
+                received_at=NOW,
+            )
+        )
+
+    login_as(client, uid)
+    for bad_range in ("bytes=-", "bytes=-0"):
+        r = client.get(
+            f"/api/meetings/{mid}/tracks/{track_id}/audio",
+            headers={"Range": bad_range},
+        )
+        assert r.status_code == 416
+
+    # Cron maintenance 실패 시 HTTP 500 반환
+    with patch(
+        "teamflow.jobs.local_maintenance.run_once",
+        return_value={"failed": 1, "errors": ["boom"]},
+    ):
+        cron_res = client.post(
+            "/api/internal/cron/maintenance",
+            headers={"Authorization": "Bearer cron-secret-1234"},
+        )
+        assert cron_res.status_code == 500
+        assert cron_res.json()["ok"] is False

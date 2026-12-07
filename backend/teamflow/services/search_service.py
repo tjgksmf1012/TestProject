@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from teamflow.clock import as_utc
@@ -154,14 +154,11 @@ def search_meetings(
         conditions.append(m.Meeting.title.ilike(_like(query.strip()), escape="\\"))
     if since is not None and until is not None and as_utc(until) < as_utc(since):
         raise SearchError("끝나는 날이 시작하는 날보다 앞섭니다")
+    effective_at = func.coalesce(m.Meeting.started_at, m.Meeting.scheduled_at)
     if since is not None:
-        conditions.append(
-            or_(m.Meeting.started_at >= since, m.Meeting.scheduled_at >= since)
-        )
+        conditions.append(effective_at >= since)
     if until is not None:
-        conditions.append(
-            or_(m.Meeting.started_at <= until, m.Meeting.scheduled_at <= until)
-        )
+        conditions.append(effective_at <= until)
 
     if not conditions:
         return []

@@ -1599,7 +1599,13 @@ function MeetingRoom({
                                   {testingMic ? '점검 중지' : '마이크 점검'}
                                 </button>
                                 <div className="tf-audio-meter" aria-hidden="true">
-                                  <span style={{ width: `${micLevel}%` }} />
+                                  <span
+                                    style={{
+                                      width: '100%',
+                                      transformOrigin: 'left center',
+                                      transform: `scaleX(${Math.max(0, Math.min(1, micLevel / 100))})`,
+                                    }}
+                                  />
                                 </div>
                                 <span className="t12 num muted">{micLevel}%</span>
                               </div>

@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
@@ -35,9 +36,12 @@ _KIND_LABEL: dict[str, str] = {
 _DEFAULT_MEETING_DURATION = timedelta(hours=1)
 
 
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
 def _escape_text(value: str) -> str:
-    """RFC 5545 §3.3.11 TEXT 이스케이프."""
-    clean = value.replace("\r\n", "\n").replace("\r", "\n")
+    """RFC 5545 §3.3.11 TEXT 이스케이프 (제어 문자 제거 포함)."""
+    clean = _CTRL_RE.sub("", value.replace("\r\n", "\n").replace("\r", "\n"))
     return (
         clean.replace("\\", "\\\\")
         .replace(";", "\\;")
@@ -73,13 +77,16 @@ def _utc_stamp(at: datetime) -> str:
     return as_utc(at).astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 
-def _uid_for(item: CalendarItem) -> str:
+def _uid_for(item: CalendarItem, project_id: int | None = None) -> str:
+    # 일정 시각을 UID 에 넣으면 날짜를 변경했을 때 기존 일정이 갱신되지 않고 중복 생성됩니다.
     ref = item.meeting_id if item.meeting_id is not None else (item.task_id or 0)
-    stamp = _utc_stamp(item.at)
-    return f"teamflow-{item.kind}-{ref}-{stamp}@teamflow.local"
+    scope = f"p{project_id}-" if project_id is not None else ""
+    return f"teamflow-{scope}{item.kind}-{ref}@teamflow.local"
 
 
-def _event_lines(item: CalendarItem, dtstamp: str) -> list[str]:
+def _event_lines(
+    item: CalendarItem, dtstamp: str, *, project_id: int | None = None
+) -> list[str]:
     prefix = _KIND_LABEL.get(item.kind, item.kind)
     summary = f"[{prefix}] {item.title}"
     details: list[str] = []
@@ -92,7 +99,7 @@ def _event_lines(item: CalendarItem, dtstamp: str) -> list[str]:
 
     lines = [
         "BEGIN:VEVENT",
-        f"UID:{_uid_for(item)}",
+        f"UID:{_uid_for(item, project_id)}",
         f"DTSTAMP:{dtstamp}",
     ]
     if item.kind in ("meeting_planned", "meeting_held"):
@@ -121,6 +128,7 @@ def render_ics(
     items: Sequence[CalendarItem],
     *,
     now: datetime | None = None,
+    project_id: int | None = None,
 ) -> str:
     """`CalendarItem` 목록을 RFC 5545 `.ics` 문자열(CRLF 종료)로 직렬화한다."""
     dtstamp = _utc_stamp(now if now is not None else datetime.now(UTC))
@@ -135,6 +143,6 @@ def render_ics(
         f"X-WR-TIMEZONE:{_escape_text(tz_name)}",
     ]
     for item in items:
-        lines.extend(_event_lines(item, dtstamp))
+        lines.extend(_event_lines(item, dtstamp, project_id=project_id))
     lines.append("END:VCALENDAR")
     return "\r\n".join(_fold_line(line) for line in lines) + "\r\n"

@@ -59,14 +59,16 @@ def _members(session: Session, project_id: int) -> list[risk.Member]:
     return [risk.Member(user_id=uid, name=name) for uid, name in rows]
 
 
-def _edges(session: Session, project_id: int) -> list[tuple[int, int]]:
-    """이 프로젝트 안의 의존성만.
-
-    ⚠️ 프로젝트 밖 업무를 가리키는 변은 버립니다 — 남의 프로젝트 업무를
-    "우리가 막혀 있다" 의 근거로 쓰면 그 업무를 열어 볼 수도 없습니다.
-    """
-    mine = set(
-        session.scalars(live.live_task_ids().where(m.Task.project_id == project_id))
+def _edges(
+    session: Session, project_id: int, *, task_ids: set[int] | None = None
+) -> list[tuple[int, int]]:
+    """이 프로젝트 안의 의존성만."""
+    mine = (
+        task_ids
+        if task_ids is not None
+        else set(
+            session.scalars(live.live_task_ids().where(m.Task.project_id == project_id))
+        )
     )
     if not mine:
         return []
@@ -110,7 +112,7 @@ def read(session: Session, project_id: int, *, today: date | None = None) -> dic
     signals = risk.all_signals(
         tasks,
         members,
-        _edges(session, project_id),
+        _edges(session, project_id, task_ids={t.id for t in tasks}),
         _activity_days(session, project_id),
         today=when,
         started_at=risk.as_date(project.started_at),

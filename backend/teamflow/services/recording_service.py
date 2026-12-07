@@ -336,6 +336,7 @@ def submit_consent(
         )
     ).one_or_none()
 
+    clean_ip = (ip_address or "").strip() or None
     if row is None:
         try:
             with session.begin_nested():
@@ -344,7 +345,7 @@ def submit_consent(
                     user_id=user_id,
                     consent_type=consent_type,
                     consented=consented,
-                    ip_address=ip_address,
+                    ip_address=clean_ip,
                 )
                 session.add(row)
                 session.flush()
@@ -358,14 +359,14 @@ def submit_consent(
             ).one()
             row.consented = consented
             row.consented_at = datetime.now(UTC)
-            if ip_address:
-                row.ip_address = ip_address
+            if clean_ip:
+                row.ip_address = clean_ip
             session.flush()
     else:
         row.consented = consented
         row.consented_at = datetime.now(UTC)
-        if ip_address:
-            row.ip_address = ip_address
+        if clean_ip:
+            row.ip_address = clean_ip
         session.flush()
 
     return row

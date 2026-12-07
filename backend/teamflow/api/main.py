@@ -39,7 +39,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, PlainSerializer
-from sqlalchemy import delete, event, func, select
+from sqlalchemy import delete, event, func, select, update
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session
 
@@ -548,9 +548,15 @@ async def run_cron_maintenance(
     if migrate:
         migrated = await run_in_threadpool(_run_alembic_upgrade_head, settings)
     summary = await run_in_threadpool(local_maintenance.run_once)
-    payload: dict[str, Any] = {"ok": True, "summary": summary}
+    failed_count = int(summary.get("failed", 0) or 0) if isinstance(summary, dict) else 0
+    payload: dict[str, Any] = {"ok": failed_count == 0, "summary": summary}
     if migrated is not None:
         payload["migrated"] = migrated
+    if failed_count > 0:
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content=payload,
+        )
     return payload
 
 
@@ -3409,7 +3415,12 @@ def _is_stale_processing_meeting(session: Session, meeting: m.Meeting) -> bool:
             m.MeetingTrack.meeting_id == meeting.id
         )
     )
-    ref_time = latest_track_end or meeting.started_at or meeting.created_at
+    ref_time = (
+        meeting.processing_started_at
+        or latest_track_end
+        or meeting.started_at
+        or meeting.created_at
+    )
     return ref_time is not None and (datetime.now(UTC) - as_utc(ref_time)) >= timedelta(minutes=10)
 
 
@@ -4436,15 +4447,37 @@ def patch_utterance_speaker(
         {"id": t.id, "speaker_id": t.speaker_id, "speaker_source": t.speaker_source}
         for t in targets
     ]
-    for target in targets:
-        if payload.speaker_id is not None:
+    if len(targets) > 1:
+        target_ids = [t.id for t in targets]
+        new_source = (
+            "manual"
+            if payload.speaker_id is not None
+            else ("diarization" if utterance.speaker_label else "manual")
+        )
+        new_conf = 1.0 if payload.speaker_id is not None else None
+        session.execute(
+            update(m.Utterance)
+            .where(m.Utterance.id.in_(target_ids))
+            .values(
+                speaker_id=payload.speaker_id,
+                speaker_source=new_source,
+                speaker_confidence=new_conf,
+            )
+        )
+        for target in targets:
             target.speaker_id = payload.speaker_id
-            target.speaker_source = "manual"
-            target.speaker_confidence = 1.0
-        else:
-            target.speaker_id = None
-            target.speaker_source = "diarization" if target.speaker_label else "manual"
-            target.speaker_confidence = None
+            target.speaker_source = new_source
+            target.speaker_confidence = new_conf
+    else:
+        for target in targets:
+            if payload.speaker_id is not None:
+                target.speaker_id = payload.speaker_id
+                target.speaker_source = "manual"
+                target.speaker_confidence = 1.0
+            else:
+                target.speaker_id = None
+                target.speaker_source = "diarization" if target.speaker_label else "manual"
+                target.speaker_confidence = None
 
     session.add(
         m.AuditLog(
@@ -4575,24 +4608,42 @@ def track_audio(
             status.HTTP_404_NOT_FOUND, "이 트랙은 소리가 보관돼 있지 않습니다"
         )
 
-    # 암호화(`TFGCM1:`) 저장 시 디스크/Blob 크기가 청크당 +35B 크므로 평문 총 바이트를 산출한다.
-    if store._active_blob() is not None:
-        db_plain = session.scalar(
-            select(func.coalesce(func.sum(m.TrackChunk.bytes), 0)).where(
+    # 청크별 평문 바이트 맵을 확보해 Range 탐색 시 앞 청크를 읽지 않고 건너뛴다.
+    chunk_byte_map: dict[int, int] = dict(
+        session.execute(
+            select(m.TrackChunk.seq, m.TrackChunk.bytes).where(
                 m.TrackChunk.track_id == track_id,
                 m.TrackChunk.seq.in_(seqs),
             )
-        )
-        total = int(db_plain or 0) or store.total_plaintext_bytes(meeting_id, track_id)
+        ).all()
+    )
+    if store._active_blob() is not None:
+        db_plain = sum(int(v or 0) for v in chunk_byte_map.values())
+        total = db_plain or store.total_plaintext_bytes(meeting_id, track_id)
     else:
         total = store.total_plaintext_bytes(meeting_id, track_id)
+    can_jump = (
+        bool(seqs)
+        and all(chunk_byte_map.get(seq, 0) > 0 for seq in seqs)
+        and sum(chunk_byte_map[seq] for seq in seqs) == total
+    )
     range_header = request.headers.get("range")
     if range_header and total > 0:
         match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
         if match:
             start_s, end_s = match.groups()
+            if start_s == "" and end_s == "":
+                return Response(
+                    status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+                    headers={"Content-Range": f"bytes */{total}"},
+                )
             if start_s == "" and end_s != "":
                 suffix = int(end_s)
+                if suffix == 0:
+                    return Response(
+                        status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+                        headers={"Content-Range": f"bytes */{total}"},
+                    )
                 start = max(0, total - suffix)
                 end = total - 1
             else:
@@ -4609,6 +4660,23 @@ def track_audio(
             def _iter_slice():
                 offset = 0
                 remaining = length
+                if can_jump:
+                    for seq in seqs:
+                        c_len = chunk_byte_map[seq]
+                        if offset + c_len <= start:
+                            offset += c_len
+                            continue
+                        chunk = store.read(meeting_id, track_id, seq)
+                        actual_len = len(chunk)
+                        s_idx = max(0, start - offset)
+                        take = min(actual_len - s_idx, remaining)
+                        if take > 0:
+                            yield chunk[s_idx : s_idx + take]
+                            remaining -= take
+                        offset += actual_len
+                        if remaining <= 0:
+                            break
+                    return
                 for chunk in recording_service.iter_track_audio(
                     store, meeting_id=meeting_id, track_id=track_id
                 ):
@@ -6819,7 +6887,9 @@ def export_calendar_ics(
     except calendar_service.CalendarError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
-    body = calendar_ics.render_ics(project.title, items, now=now)
+    body = calendar_ics.render_ics(
+        project.title, items, now=now, project_id=project_id
+    )
     return Response(
         content=body.encode("utf-8"),
         media_type="text/calendar; charset=utf-8",

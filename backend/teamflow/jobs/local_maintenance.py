@@ -6,7 +6,7 @@ import logging
 import time
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from teamflow.config import get_settings
 from teamflow.db import models as m
@@ -24,6 +24,23 @@ def run_once() -> dict[str, int]:
     settings = get_settings()
     now = datetime.now(UTC)
     with session_scope() as session:
+        # PostgreSQL 멀티 인스턴스 Cron 동시 실행 방지를 위한 트랜잭션 범위 advisory lock
+        bind = session.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            acquired = bool(
+                session.scalar(text("SELECT pg_try_advisory_xact_lock(74192831)"))
+            )
+            if not acquired:
+                logger.info("다른 인스턴스에서 유지보수 크론이 실행 중이라 건너뜁니다")
+                return {
+                    "skipped": 1,
+                    "deleted": 0,
+                    "deleted_attachments": 0,
+                    "failed": 0,
+                    "revoked": 0,
+                    "recovered_meetings": 0,
+                    "notices": 0,
+                }
         purged = retention.purge_expired_audio(
             session, storage_root=settings.audio_storage_root, now=now,
         )

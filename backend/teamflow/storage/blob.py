@@ -11,6 +11,7 @@ Vercel Serverless / Fluid Compute 환경은 로컬 디스크(`/tmp` 외)가 비�
 
 from __future__ import annotations
 
+import contextlib
 import time
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -112,12 +113,27 @@ class VercelBlobStorage:
                     continue
                 raise
             if response.status_code in _RETRYABLE_STATUS and attempt < 2:
-                time.sleep(0.25 * (2**attempt))
+                delay = 0.25 * (2**attempt)
+                retry_after = (response.headers.get("retry-after") or "").strip()
+                if retry_after:
+                    with contextlib.suppress(ValueError):
+                        delay = min(10.0, max(delay, float(retry_after)))
+                time.sleep(delay)
                 continue
             return response
         if last_exc is not None:
             raise last_exc
         raise BlobStorageError("Vercel Blob 요청에 실패했습니다")
+
+    @staticmethod
+    def _parse_json(response: httpx.Response, context: str) -> dict:
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise BlobStorageError(f"Vercel Blob {context} JSON 응답 오류") from exc
+        if not isinstance(data, dict):
+            raise BlobStorageError(f"Vercel Blob {context} 응답 형식이 올바르지 않습니다")
+        return data
 
     def put_bytes(
         self,
@@ -135,6 +151,7 @@ class VercelBlobStorage:
                 "x-allow-overwrite": "1",
                 "x-content-type": content_type,
                 "x-vercel-blob-access": access,
+                "x-cache-control-max-age": "0",
                 "Content-Type": content_type,
             }
         )
@@ -152,7 +169,7 @@ class VercelBlobStorage:
             raise BlobStorageError(
                 f"Vercel Blob 업로드 오류 ({response.status_code}): {response.text[:200]}"
             )
-        payload = response.json()
+        payload = self._parse_json(response, "업로드")
         return BlobObject(
             pathname=str(payload.get("pathname") or safe_key),
             url=str(payload.get("url") or url),
@@ -180,7 +197,7 @@ class VercelBlobStorage:
                     raise BlobStorageError(
                         f"Vercel Blob 목록 조회 오류 ({response.status_code})"
                     )
-                payload = response.json()
+                payload = self._parse_json(response, "목록 조회")
                 for raw in payload.get("blobs", []):
                     items.append(
                         BlobObject(
@@ -211,7 +228,10 @@ class VercelBlobStorage:
             response = self._request_with_retry(
                 "GET",
                 target_url,
-                headers={"Authorization": f"Bearer {self._token}"},
+                headers={
+                    "Authorization": f"Bearer {self._token}",
+                    "Cache-Control": "no-store",
+                },
                 follow_redirects=True,
             )
         except httpx.HTTPError as exc:

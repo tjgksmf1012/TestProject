@@ -196,28 +196,44 @@ def announce_upcoming_meetings(session: Session, *, now: datetime) -> int:
         select(m.Meeting).where(
             m.Meeting.scheduled_at.is_not(None),
             m.Meeting.started_at.is_(None),
+            m.Meeting.scheduled_at >= now,
+            m.Meeting.scheduled_at <= edge,
         )
     ).all()
 
-    made = 0
-    for meeting in meetings:
-        at = as_utc(meeting.scheduled_at) if meeting.scheduled_at is not None else None
-        if at is None or not (now <= at <= edge):
-            continue
+    due_meetings = [
+        mt
+        for mt in meetings
+        if mt.scheduled_at is not None and now <= as_utc(mt.scheduled_at) <= edge
+    ]
+    if not due_meetings:
+        return 0
 
-        already = session.scalar(
-            select(m.Notification.id).where(
-                m.Notification.meeting_id == meeting.id,
+    meeting_ids = [mt.id for mt in due_meetings]
+    already_notified = set(
+        session.scalars(
+            select(m.Notification.meeting_id).where(
+                m.Notification.meeting_id.in_(meeting_ids),
                 m.Notification.kind == str(NotificationKind.MEETING_SOON),
             )
-        )
-        if already is not None:
-            continue
-
-        member_ids = session.scalars(
-            select(m.Member.user_id).where(m.Member.project_id == meeting.project_id)
         ).all()
-        for user_id in member_ids:
+    )
+    pending_meetings = [mt for mt in due_meetings if mt.id not in already_notified]
+    if not pending_meetings:
+        return 0
+
+    project_ids = {mt.project_id for mt in pending_meetings}
+    members_by_project: dict[int, list[int]] = {}
+    for pid, uid in session.execute(
+        select(m.Member.project_id, m.Member.user_id).where(
+            m.Member.project_id.in_(project_ids)
+        )
+    ).all():
+        members_by_project.setdefault(int(pid), []).append(int(uid))
+
+    made = 0
+    for meeting in pending_meetings:
+        for user_id in members_by_project.get(meeting.project_id, ()):
             record(
                 session,
                 user_id=user_id,

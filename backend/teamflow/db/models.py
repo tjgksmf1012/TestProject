@@ -27,6 +27,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, INET, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, validates
@@ -138,7 +139,10 @@ class UserSession(Base):
     #: ⚠️ 요청마다 쓰지 않습니다 — `presence.should_touch` 를 지납니다.
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    __table_args__ = (Index("ix_user_sessions_user", "user_id"),)
+    __table_args__ = (
+        Index("ix_user_sessions_user", "user_id"),
+        Index("ix_user_sessions_user_active", "user_id", "revoked_at", "expires_at"),
+    )
 
 
 class Project(Base):
@@ -320,6 +324,8 @@ class MessageMention(Base):
     )
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
 
+    __table_args__ = (Index("ix_message_mentions_user", "user_id", "message_id"),)
+
 
 class MessageReaction(Base):
     """메시지에 다는 반응 (CHAT-008).
@@ -375,6 +381,7 @@ class ChatAttachment(Base):
     )
     created_at: Mapped[datetime] = _now()
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    blob_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         CheckConstraint("kind IN ('file','image')", name="ck_chat_attachment_kind"),
@@ -412,6 +419,7 @@ class Member(Base):
             + ")",
             name="ck_member_project_role",
         ),
+        Index("ix_members_user", "user_id"),
     )
 
 
@@ -473,6 +481,15 @@ class Task(Base):
             + ")",
             name="ck_task_priority",
         ),
+        Index("ix_tasks_project_deleted_status", "project_id", "deleted_at", "status"),
+        Index("ix_tasks_project_deadline", "project_id", "deadline"),
+        Index(
+            "uq_tasks_origin_candidate_live",
+            "origin_candidate_id",
+            unique=True,
+            sqlite_where=text("origin_candidate_id IS NOT NULL AND deleted_at IS NULL"),
+            postgresql_where=text("origin_candidate_id IS NOT NULL AND deleted_at IS NULL"),
+        ),
     )
 
 
@@ -495,6 +512,8 @@ class TaskAssignee(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
     #: 언제 맡았는가. 알림·감사용이고 **순서를 뜻하지 않습니다.**
     assigned_at: Mapped[datetime] = _now()
+
+    __table_args__ = (Index("ix_task_assignees_user", "user_id", "task_id"),)
 
 
 class TaskDeadlineChange(Base):
@@ -525,6 +544,7 @@ class TaskDependency(Base):
 
     __table_args__ = (
         CheckConstraint("predecessor_id <> successor_id", name="ck_no_self_dependency"),
+        Index("ix_task_dependencies_successor", "successor_id"),
     )
 
 
@@ -691,7 +711,13 @@ class Meeting(Base):
     next_agenda: Mapped[list | None] = mapped_column(JSONType)
     # 녹음을 시작한 사람. 통신비밀보호법상 반드시 회의 참석자여야 한다 (docs/07 L1).
     started_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    processing_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _now()
+
+    __table_args__ = (
+        Index("ix_meetings_project_status", "project_id", "status"),
+        Index("ix_meetings_project_scheduled", "project_id", "scheduled_at"),
+    )
 
 
 class MeetingTrack(Base):
@@ -731,7 +757,11 @@ class MeetingTrack(Base):
     # 녹음 중단 사유: user | consent_revoked | backpressure | error
     stop_reason: Mapped[str | None] = mapped_column(String(30))
 
-    __table_args__ = (UniqueConstraint("meeting_id", "user_id", name="uq_track_user"),)
+    __table_args__ = (
+        UniqueConstraint("meeting_id", "user_id", name="uq_track_user"),
+        Index("ix_meeting_tracks_meeting_status", "meeting_id", "status"),
+        Index("ix_meeting_tracks_user", "user_id"),
+    )
 
 
 class TrackChunk(Base):
@@ -810,6 +840,7 @@ class Utterance(Base):
             name="ck_utterance_type",
         ),
         Index("ix_utterances_meeting_time", "meeting_id", "start_ms"),
+        Index("ix_utterances_track", "track_id"),
     )
 
 
@@ -838,6 +869,11 @@ class Decision(Base):
     evidence_utterance_ids: Mapped[list | None] = mapped_column(BigIntArray)
     confirmed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = _now()
+
+    __table_args__ = (
+        Index("ix_decisions_project_status", "project_id", "status"),
+        Index("ix_decisions_meeting", "meeting_id"),
+    )
 
 
 class MeetingTaskCandidate(Base):
@@ -873,6 +909,11 @@ class MeetingTaskCandidate(Base):
     reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id"))
     created_at: Mapped[datetime] = _now()
+
+    __table_args__ = (
+        Index("ix_candidates_meeting_status", "meeting_id", "review_status"),
+        Index("ix_candidates_created_task", "created_task_id"),
+    )
 
 
 class Notification(Base):
@@ -914,7 +955,9 @@ class Notification(Base):
     #: 확정으로 바꾸면 그 글자만 옛말이 됩니다 — 이 표가 문장을 저장하지
     #: 않는 이유 그대로입니다. 읽을 때 `task_github_links.relevance` 를
     #: 봅니다.
-    github_event_id: Mapped[int | None] = mapped_column(ForeignKey("github_events.id"))
+    github_event_id: Mapped[int | None] = mapped_column(
+        PkType, ForeignKey("github_events.id")
+    )
     created_at: Mapped[datetime] = _now()
     #: 읽은 시각. ⚠️ **행을 지우지 않습니다** — 지우면 "언제 알렸는가" 가
     #: 사라지고, 기여도 분쟁에서 그게 확인할 거리가 됩니다.
@@ -926,6 +969,7 @@ class Notification(Base):
             name="ck_notification_kind",
         ),
         Index("ix_notifications_inbox", "user_id", "project_id", "id"),
+        Index("ix_notifications_unread", "user_id", "project_id", "read_at"),
     )
 
 
@@ -960,6 +1004,7 @@ class MeetingEvent(Base):
             name="ck_meeting_event_type",
         ),
         CheckConstraint("end_ms >= start_ms", name="ck_meeting_event_span"),
+        Index("ix_meeting_events_meeting_type", "meeting_id", "event_type"),
     )
 
 
@@ -1187,6 +1232,7 @@ class AudioAsset(Base):
 
     __table_args__ = (
         Index("ix_audio_retention", "retention_until", "deleted_at"),
+        Index("ix_audio_assets_track", "track_id"),
     )
 
 
@@ -1236,7 +1282,10 @@ class AuditLog(Base):
     after: Mapped[dict | None] = mapped_column(JSONType)
     at: Mapped[datetime] = _now()
 
-    __table_args__ = (Index("ix_audit_project_time", "project_id", "at"),)
+    __table_args__ = (
+        Index("ix_audit_project_time", "project_id", "at"),
+        Index("ix_audit_project_action", "project_id", "action", "at"),
+    )
 
 
 class Report(Base):
@@ -1287,4 +1336,5 @@ class Report(Base):
         UniqueConstraint(
             "project_id", "report_type", "scope_key", name="uq_report_scope"
         ),
+        Index("ix_reports_project_type_time", "project_id", "report_type", "generated_at"),
     )

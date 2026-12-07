@@ -12,13 +12,13 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from functools import wraps
 from inspect import signature
 
 from celery import Task
 from celery.exceptions import Retry
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from teamflow.clock import local_date
@@ -126,6 +126,37 @@ def _build_steps(capture_mode: str):
     )
 
 
+def _claim_meeting_for_processing(session: Session, meeting_id: int) -> bool:
+    """원자적 CAS 로 회의 처리 권한을 선점한다 (중복 워커 동시 실행 차단)."""
+    now_utc = datetime.now(UTC)
+    stale_before = now_utc - timedelta(minutes=10)
+    res = session.execute(
+        update(m.Meeting)
+        .where(
+            m.Meeting.id == meeting_id,
+            or_(
+                m.Meeting.status.in_(
+                    (
+                        m.MeetingStatus.QUEUED.value,
+                        m.MeetingStatus.FAILED.value,
+                        m.MeetingStatus.PENDING.value,
+                        m.MeetingStatus.NEEDS_REVIEW.value,
+                    )
+                ),
+                (
+                    (m.Meeting.status == m.MeetingStatus.PROCESSING.value)
+                    & or_(
+                        m.Meeting.processing_started_at.is_(None),
+                        m.Meeting.processing_started_at <= stale_before,
+                    )
+                ),
+            ),
+        )
+        .values(status=m.MeetingStatus.PROCESSING.value, processing_started_at=now_utc)
+    )
+    return res.rowcount == 1
+
+
 @app.task(
     bind=True,
     name="teamflow.tasks.meeting_tasks.process_meeting_task",
@@ -146,7 +177,10 @@ def process_meeting_task(self: Task, meeting_id: int) -> dict:
         if meeting.status == m.MeetingStatus.CONFIRMED:
             return {"meeting_id": meeting_id, "status": "already_done"}
 
-        meeting.status = "processing"
+        if not _claim_meeting_for_processing(session, meeting_id):
+            return {"meeting_id": meeting_id, "status": "already_processing"}
+        session.expire(meeting)
+        meeting.status = m.MeetingStatus.PROCESSING.value
         project_id = meeting.project_id
         capture_mode = meeting.capture_mode
         # ⚠️ **팀 달력의 날짜여야 합니다** (결함 108). 이 값은 곧바로
@@ -201,13 +235,23 @@ def process_meeting_task(self: Task, meeting_id: int) -> dict:
 
     diarizer = runtime.build_diarizer(settings) if capture_mode == "single" else None
 
-    try:
-        import redis as redis_lib
+    from teamflow.services import progress_service
 
-        lock_backend = redis_lib.Redis.from_url(settings.redis_url, decode_responses=True)
-    except Exception:
-        logger.warning("Redis 연결 실패. GPU 락 없이 진행합니다.")
-        lock_backend = None
+    lock_backend = None
+    if not progress_service.is_redis_circuit_open():
+        try:
+            import redis as redis_lib
+
+            lock_backend = redis_lib.Redis.from_url(
+                settings.redis_url,
+                decode_responses=True,
+                socket_connect_timeout=1.5,
+                socket_timeout=1.5,
+            )
+        except Exception:
+            progress_service.mark_redis_failed()
+            logger.warning("Redis 연결 실패. GPU 락 없이 진행합니다.")
+            lock_backend = None
 
     from teamflow.pipeline.steps import RedisProgress
 
@@ -256,7 +300,9 @@ def process_meeting_sync(meeting_id: int) -> dict:
         if meeting.status == m.MeetingStatus.CONFIRMED:
             return {"meeting_id": meeting_id, "status": "already_done"}
 
-        meeting.status = "processing"
+        if not _claim_meeting_for_processing(session, meeting_id):
+            return {"meeting_id": meeting_id, "status": "already_processing"}
+        session.expire(meeting)
         project_id = meeting.project_id
         capture_mode = meeting.capture_mode
         # 예약 회의(`scheduled_at`만 있고 `started_at`이 비어 있을 수 있음)도 안전하게 처리
@@ -501,9 +547,18 @@ def persist_results_task(meeting_id: int, payload: dict) -> dict:
         meeting_decisions = session.scalars(
             select(m.Decision).where(m.Decision.meeting_id == meeting_id)
         ).all()
+        meeting_decision_ids = [d.id for d in meeting_decisions]
         superseded_prior_ids = [
             d.supersedes_id for d in meeting_decisions if d.supersedes_id is not None
         ]
+        if meeting_decision_ids:
+            # 다른 회의의 결정이 이 회의 결정을 supersedes_id 로 참조하고 있으면
+            # PostgreSQL FK 제약 위반을 막기 위해 먼저 참조를 해제한다.
+            session.execute(
+                update(m.Decision)
+                .where(m.Decision.supersedes_id.in_(meeting_decision_ids))
+                .values(supersedes_id=None)
+            )
         for d in meeting_decisions:
             d.supersedes_id = None
         session.flush()
@@ -518,15 +573,11 @@ def persist_results_task(meeting_id: int, payload: dict) -> dict:
             for prior in prior_rows:
                 prior.status = vocab.DecisionStatus.ACTIVE
         for model in (m.Utterance, m.MeetingTaskCandidate, m.Decision, m.MeetingEvent):
-            for row in session.scalars(
-                select(model).where(model.meeting_id == meeting_id)
-            ).all():
-                session.delete(row)
+            session.execute(delete(model).where(model.meeting_id == meeting_id))
         session.flush()
 
-        utterance_ids: list[int] = []
-        for seg in payload["segments"]:
-            row = m.Utterance(
+        utt_rows = [
+            m.Utterance(
                 meeting_id=meeting_id,
                 speaker_id=seg["user_id"],
                 speaker_label=seg.get("speaker_label"),
@@ -538,9 +589,12 @@ def persist_results_task(meeting_id: int, payload: dict) -> dict:
                 speaker_confidence=seg["confidence"],
                 is_overlap=seg["is_overlap"],
             )
-            session.add(row)
+            for seg in payload["segments"]
+        ]
+        if utt_rows:
+            session.add_all(utt_rows)
             session.flush()
-            utterance_ids.append(row.id)
+        utterance_ids = [row.id for row in utt_rows]
 
         # 파이프라인은 1부터 시작하는 순번으로 근거를 매긴다.
         # 저장된 실제 행 ID로 바꿔준다.

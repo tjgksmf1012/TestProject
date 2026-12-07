@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from teamflow import clock
@@ -90,9 +91,26 @@ def _upsert(
         period_end=period_end,
         content=content,
     )
-    session.add(report)
-    session.flush()
-    return report
+    try:
+        with session.begin_nested():
+            session.add(report)
+            session.flush()
+        return report
+    except IntegrityError:
+        existing = session.scalars(
+            select(m.Report).where(
+                m.Report.project_id == project_id,
+                m.Report.report_type == str(report_type),
+                m.Report.scope_key == key,
+            )
+        ).one()
+        existing.content = content
+        existing.meeting_id = meeting_id
+        existing.period_start = period_start
+        existing.period_end = period_end
+        existing.generated_at = datetime.now(UTC)
+        session.flush()
+        return existing
 
 
 # ══════════════════════════════════════════════════════════════
@@ -423,19 +441,12 @@ def generate_period(
         period_start, period_end = clock.team_week()
 
     counts = _counts(session, project_id, period_start, period_end)
-    confirmed = (
-        session.scalar(
-            select(func.count(m.FinalContribution.user_id)).where(
-                m.FinalContribution.project_id == project_id
-            )
-        )
-        or 0
-    ) > 0
-
     result = scoring_service.compute(session, project_id)
+    people = _people(session, project_id, scoring_result=result)
+    confirmed = any(p.final_value is not None for p in people)
     data = period_builder.PeriodInput(
         project_name=project.title,
-        people=_people(session, project_id, scoring_result=result),
+        people=people,
         period_start=period_start,
         period_end=period_end,
         github_backfilled=True,

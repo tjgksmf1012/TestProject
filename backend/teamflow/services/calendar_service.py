@@ -179,7 +179,7 @@ def collect(
                     channel_name=channel_name,
                 )
             )
-        elif within(meeting.scheduled_at):
+        elif meeting.started_at is None and within(meeting.scheduled_at):
             items.append(
                 CalendarItem(
                     kind="meeting_planned",
