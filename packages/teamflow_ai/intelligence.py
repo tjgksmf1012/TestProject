@@ -2058,22 +2058,51 @@ def draft_task_from_chat(
     raw = message_text.strip()
     due_date = parse_korean_due_date(raw, today=today)
 
-    # 1) 담당자 힌트 추출 (@멘션 또는 팀원 이름 일치)
+    # 1) 담당자 힌트 추출 (@멘션 우선, 공백 포함 팀원명 '@발언자 1'도 온전히 매칭)
     assignee_hint: str | None = None
-    mention_match = re.search(r"@([가-힣a-zA-Z0-9_]+)", raw)
-    if mention_match:
-        assignee_hint = mention_match.group(1)
-    elif member_names:
-        for name in sorted(member_names, key=len, reverse=True):
-            if name and name in raw:
+    matched_mention_span: str | None = None
+    if member_names:
+        sorted_names = sorted(
+            (n.strip() for n in member_names if n and n.strip()),
+            key=len,
+            reverse=True,
+        )
+        for name in sorted_names:
+            at_pat = re.search(
+                rf"@{re.escape(name)}(?=$|[\s,.!?~]|님|씨|께서|에게|한테|이|가|은|는|을|를)",
+                raw,
+            )
+            if at_pat:
                 assignee_hint = name
+                matched_mention_span = at_pat.group(0)
                 break
+    if assignee_hint is None:
+        mention_match = re.search(r"@([가-힣a-zA-Z0-9_]+)", raw)
+        if mention_match:
+            assignee_hint = mention_match.group(1)
+            matched_mention_span = mention_match.group(0)
+        elif member_names:
+            for name in sorted(
+                (n.strip() for n in member_names if n and n.strip()), key=len, reverse=True
+            ):
+                if name in raw:
+                    assignee_hint = name
+                    break
 
     # 2) 깔끔한 업무 제목 정리 (멘션·이름+호칭+조사·기한·구어체 어미 동반 제거)
+    title = raw
+    if matched_mention_span:
+        title = re.sub(
+            rf"{re.escape(matched_mention_span)}(?:\s*(?:님|씨))?"
+            r"(?:께서|에게|한테|이|가|은|는|을|를)?\s*",
+            "",
+            title,
+            count=1,
+        )
     title = re.sub(
         r"@[가-힣a-zA-Z0-9_]+(?:\s*(?:님|씨))?(?:께서|에게|한테|이|가|은|는|을|를)?\s*",
         "",
-        raw,
+        title,
     )
     if assignee_hint:
         title = re.sub(

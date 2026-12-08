@@ -1284,13 +1284,87 @@ details.disc > .disc__body {
 .crow__id { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .crow__name { font-weight: var(--fw-semibold); font-size: var(--fs-14); }
 .crow__role { font-size: var(--fs-11); color: var(--c-ink-faint); }
+.crow__active-hint {
+  display: inline-flex;
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--c-line);
+  background: var(--c-sunken);
+  color: var(--c-ink-muted);
+  font-size: var(--fs-11);
+  font-weight: var(--fw-medium, 500);
+}
+.crow__chain-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  flex-wrap: wrap;
+  min-width: 0;
+  width: 100%;
+}
+.crow__trace-btn { white-space: nowrap; }
+.crow__trace {
+  grid-column: 1 / -1;
+  border-top: 1px solid var(--c-line);
+  padding-top: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+.crow__trace-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.crow__trace-label {
+  font-size: var(--fs-11);
+  font-weight: var(--fw-semibold);
+  color: var(--c-ink-faint);
+}
+.crow__trace-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.crow__trace-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--fs-13);
+}
+.crow__trace-status {
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--c-line);
+  font-size: var(--fs-11);
+  color: var(--c-ink-faint);
+}
+.crow__trace-title { font-weight: var(--fw-medium, 500); color: var(--c-ink); }
+.crow__trace-link {
+  font-size: var(--fs-12);
+  color: var(--c-evidence);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.crow__trace-meetings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
 .crow__range-cell { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
 .crow__flags { color: var(--c-unknown); }
 
 @media (max-width: 68.75rem) {
   /* 좁아지면 사슬을 아래 줄로 — 값을 줄이지 않고 접습니다. */
   .crow { grid-template-columns: 9rem 8.5rem 1fr; }
-  .crow .chain { grid-column: 2 / -1; }
+  .crow .chain, .crow__chain-wrap { grid-column: 2 / -1; }
 }
 
 .confirmbar {
@@ -1365,7 +1439,7 @@ details.disc > .disc__body {
 @media (max-width: 36rem) {
   /* 고정 폭 세 칸은 반쪽 창에서 모름 값과 근거를 상자 밖으로 밀었습니다. */
   .crow { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-5); }
-  .crow__id, .crow .chain { grid-column: 1 / -1; }
+  .crow__id, .crow .chain, .crow__chain-wrap { grid-column: 1 / -1; }
   .crow__name { overflow-wrap: anywhere; }
   /* 사람 입력칸을 합계·확정 버튼이 먹고 남은 몇 px 안에 접지 않습니다. */
   .confirmbar__people { flex-basis: 100%; }

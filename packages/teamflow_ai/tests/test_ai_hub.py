@@ -1051,3 +1051,13 @@ def test_schema_placeholder_cjk_and_host_checkin_guards(monkeypatch: pytest.Monk
         s["utterance_ids"][0] for s in res["signals"] if s["kind"] == "unanswered_question"
     ]
     assert unanswered_ids == [3]
+
+    # 4) 공백 포함 팀원명('@발언자 1') 멘션 추출 시 제목에 숫자 잔여물('1 ')이 남지 않는다
+    draft = intelligence.draft_task_from_chat(
+        "@발언자 1 내일까지 3주 개발 계획서 공유 부탁드려요",
+        member_names=["발언자 1", "발언자 7"],
+        today=date(2026, 12, 8),
+    )
+    assert draft["suggested_assignee_hint"] == "발언자 1"
+    assert draft["suggested_title"] == "3주 개발 계획서 공유"
+    assert draft["suggested_due_date"] == "2026-12-09"

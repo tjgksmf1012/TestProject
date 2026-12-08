@@ -14,30 +14,34 @@ interface LocalGpuStoryProps {
 const BRAIN_ROLES = [
   {
     id: 'asr',
-    role: '듣기 · 음성 인식',
-    metaphor: '회의 목소리를 1초 만에 한국어·외국어 글자로 받아씁니다',
-    modelHint: '기본 상주: faster-whisper (선택 전환: Qwen3-ASR)',
+    role: '① 듣기 · 고속 음성 인식 (STT)',
+    metaphor:
+      '한국어·영어 회의 음성을 실시간 자막 및 회의록으로 받아씁니다. VAD 무음 필터와 추임새 반복 축약으로 긴 회의도 안정적으로 처리합니다.',
+    modelHint: 'faster-whisper large-v3-turbo (선택: Qwen3-ASR-1.7B) · 32~49분 회의 16~48배속 실측',
     matchKeys: ['whisper', 'asr', 'qwen3-asr'],
   },
   {
     id: 'diar',
-    role: '발언자 구분',
-    metaphor: '목소리 특징을 구분해 “누가 말했는지” 자동으로 나눕니다',
-    modelHint: '기본 상주: pyannote 3.1',
+    role: '② 발언자 구분 (Diarization)',
+    metaphor:
+      '온라인 회의는 각자 트랙으로 100% 화자를 확정하고, 단일 마이크 대면 녹음만 목소리 특징으로 발언자를 자동 분리합니다(개인 성문 미저장).',
+    modelHint: '멀티트랙 GCC-PHAT + 대면 pyannote/speaker-diarization-3.1',
     matchKeys: ['pyannote', 'diar'],
   },
   {
     id: 'llm',
-    role: '이해 · 정리 · 번역',
-    metaphor: '요약, 할 일 추출, 근거 답변, 다국어 번역을 맡습니다',
-    modelHint: '기본 상주: Qwen2.5-3B (일반 번역 비교: NLLB-200)',
+    role: '③ 회의 이해 · 업무 추출 (LLM)',
+    metaphor:
+      '요약·결정·업무 후보(담당자·마감일·근거 #ID)를 JSON으로 추출합니다. 30~60분 회의는 Map-Reduce 분할, 근거 없는 환각·예시 복사는 검증기가 차단합니다.',
+    modelHint: 'Qwen/Qwen2.5-3B-Instruct (Map-Reduce + 환각 검증기 · 번역 비교: NLLB-200)',
     matchKeys: ['qwen2.5', 'llm', 'translate', 'nllb'],
   },
   {
     id: 'embed',
-    role: '기억 · 근거 검색',
-    metaphor: '과거 회의에서 관련 발언을 찾고 삼천포·중복 업무를 감지합니다',
-    modelHint: '기본 상주: BAAI/bge-m3',
+    role: '④ 의미 검색 · 중복 경고 · 비효율 (Embedding)',
+    metaphor:
+      '단어 표기가 달라도 의미 벡터로 기존 칸반 중복 업무(예: 판넬↔패널)를 20ms 내에 경고하고, 근거 기반 Q&A와 반복·주제이탈을 탐지합니다.',
+    modelHint: 'BAAI/bge-m3 다국어 밀집 임베딩 · 본체/체험관 단일 허브(:8830) VRAM 공유',
     matchKeys: ['bge', 'embed'],
   },
 ] as const;

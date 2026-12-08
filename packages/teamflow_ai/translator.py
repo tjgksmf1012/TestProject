@@ -196,10 +196,18 @@ def _translate_with_causal_lm(
         pairs = ", ".join(f'"{k}" -> "{v}"' for k, v in effective_pairs[:20])
         glossary_hint = f" Preserve these exact glossary terms when present: {pairs}."
 
+    ko_guard = (
+        " Translate weekdays literally (Monday=월요일, Tuesday=화요일, Wednesday=수요일, "
+        "Thursday=목요일, Friday=금요일, Saturday=토요일, Sunday=일요일), "
+        "and write natural pure Korean without mixed English-Korean words or Chinese characters."
+        if target_lang == "ko"
+        else ""
+    )
     system_msg = (
         f"You are a real-time meeting subtitle translator. "
         f"Translate accurately and naturally from {src_name} into {tgt_name}. "
         f"Output ONLY the translated text with no explanation, quotes, or extra commentary."
+        f"{ko_guard}"
         f"{glossary_hint}"
     )
 

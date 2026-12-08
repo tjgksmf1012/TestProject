@@ -8,7 +8,9 @@ import { TrackRibbon } from '../components/TrackRibbon.tsx';
 import { Chain, type ChainLink } from '../components/Chain.tsx';
 import { Stat } from '../components/Stat.tsx';
 import { Why } from '../components/Why.tsx';
-import { useConfirmFinals, useContributions, useFinals, useMe, useMembers } from '../api/hooks.ts';
+import { useConfirmFinals, useContributions, useFinals, useMe, useMeetings, useMembers, useTasks } from '../api/hooks.ts';
+import { describeStatus, type Task } from '@lib/kanban/board.ts';
+import { meetingLabel } from '@lib/ui/naming.ts';
 import { ApiError } from '../api/client.ts';
 import { describeActionFailure, describeLoadFailure } from '@lib/ui/load.ts';
 import {
@@ -67,7 +69,11 @@ function csvCell(value: string | number): string {
 /**
  * 이 사람의 근거를 **사슬**로 — 회의 → 업무 → 일정 준수.
  */
-function evidenceChain(member: MemberScore, projectId: number): ChainLink[] {
+function evidenceChain(
+  member: MemberScore,
+  projectId: number,
+  latestReviewMeetingId: number | null,
+): ChainLink[] {
   const gaps = new Set((member.measurement_gaps ?? []).map((g) => g.category));
   const counts = new Map(categoriesForDisplay(member).map((c) => [c.category, c.event_count]));
   return ['meeting', 'task', 'schedule'].map((category) => {
@@ -81,7 +87,9 @@ function evidenceChain(member: MemberScore, projectId: number): ChainLink[] {
     const n = counts.get(category) ?? 0;
     const to =
       category === 'meeting'
-        ? `/?project=${projectId}`
+        ? latestReviewMeetingId !== null
+          ? `/meeting/${latestReviewMeetingId}/review`
+          : `/?project=${projectId}`
         : `/project/${projectId}/kanban?assignee=${member.user_id}`;
     return {
       label,
@@ -91,7 +99,7 @@ function evidenceChain(member: MemberScore, projectId: number): ChainLink[] {
         n === 0
           ? `${label} 활동 기록이 0건입니다 — 측정은 됐고, 값이 0입니다`
           : category === 'meeting'
-            ? `회의 발언 근거 ${n}건 — 프로젝트 회의 목록에서 확인`
+            ? `회의 발언 근거 ${n}건 — 최근 처리된 회의 원문·녹음에서 확인`
             : `${label} 근거 ${n}건 — 이 팀원의 칸반 업무 보기`,
     };
   });
@@ -111,7 +119,10 @@ export default function Contributions() {
   const score = useContributions(validProjectId ? projectId : undefined);
   const finals = useFinals(validProjectId ? projectId : undefined);
   const membersQuery = useMembers(validProjectId ? projectId : undefined);
+  const board = useTasks(validProjectId ? projectId : undefined);
+  const meetingsQuery = useMeetings(validProjectId ? projectId : undefined);
   const { data: me } = useMe();
+  const [expandedTraceUid, setExpandedTraceUid] = useState<number | null>(null);
 
   const people: Person[] = useMemo(
     () =>
@@ -178,7 +189,43 @@ export default function Contributions() {
     setReasons({});
     setRestored(false);
     setDirty(false);
+    setExpandedTraceUid(null);
   }, [projectId]);
+
+  const allTasks = useMemo(() => board.data?.tasks ?? [], [board.data]);
+  const processedMeetings = useMemo(
+    () =>
+      (meetingsQuery.data ?? []).filter(
+        (mt) => mt.status === 'confirmed' || mt.status === 'needs_review',
+      ),
+    [meetingsQuery.data],
+  );
+  const latestReviewMeetingId = processedMeetings[0]?.meeting_id ?? null;
+
+  const tasksByMember = useMemo(() => {
+    const map = new Map<number, { done: Task[]; active: Task[] }>();
+    for (const task of allTasks) {
+      for (const uid of task.assignee_ids ?? []) {
+        const entry = map.get(uid) ?? { done: [], active: [] };
+        if (task.status === 'done') entry.done.push(task);
+        else entry.active.push(task);
+        map.set(uid, entry);
+      }
+    }
+    return map;
+  }, [allTasks]);
+
+  // 초기 표본 쏠림 감지: 완료된 회의 출처 업무가 팀원 수보다 적고 진행·예정 업무가 남아 있는 초기 단계
+  const earlySampleNote = useMemo(() => {
+    if (members.length < 2) return null;
+    const meetingTasks = allTasks.filter((t) => t.origin !== null);
+    const doneCount = meetingTasks.filter((t) => t.status === 'done').length;
+    const activeCount = meetingTasks.filter((t) => t.status !== 'done').length;
+    if (doneCount > 0 && doneCount < members.length && activeCount > 0) {
+      return `초기 표본 참고: 현재 완료된 회의 업무가 ${doneCount}건뿐이고 진행 중·예정 업무가 ${activeCount}건 남아 있습니다. 초기에는 먼저 완료한 팀원에게 업무·일정 비중이 크게 몰려 보이므로, 팀원당 최소 1건 이상 완료된 뒤 함께 비교하세요.`;
+    }
+    return null;
+  }, [allTasks, members.length]);
 
   const systemValues = useMemo(
     () => new Map(members.map((m) => [m.user_id, m.share])),
@@ -439,6 +486,14 @@ export default function Contributions() {
             </div>
           )}
 
+          {earlySampleNote && (
+            <div className="warnband warnband--early" role="note">
+              <p>
+                <strong>ℹ</strong> {earlySampleNote}
+              </p>
+            </div>
+          )}
+
           {/* ⭐ 확신도는 **팀 값 하나**입니다 — 사람 줄마다 그리면 팀에 대해
               아는 것을 사람에 대해 아는 것처럼 말하게 됩니다 (결함 248).
               값이 갈라지는 날이 오면 `sharedConfidence` 가 `null` 을 주고
@@ -490,11 +545,25 @@ export default function Contributions() {
                         `${describeCategory(c.category)} 활동은 기록이 0건입니다 — 안 한 것인지 측정이 안 닿은 것인지는 팀이 압니다.`,
                     ),
                 ];
+                const memberTasks = tasksByMember.get(member.user_id) ?? { done: [], active: [] };
+                const traceOpen = expandedTraceUid === member.user_id;
+                const hasTrace =
+                  memberTasks.done.length > 0 ||
+                  memberTasks.active.length > 0 ||
+                  processedMeetings.length > 0;
                 return (
                   <article className="crow" key={member.user_id}>
                     <div className="crow__id">
                       <span className="crow__name">{name}</span>
                       <span className="crow__role">{roleOf(member, people)}</span>
+                      {memberTasks.active.length > 0 && (
+                        <span
+                          className="crow__active-hint"
+                          title="아직 완료 전이지만 배정되어 진행 중인 업무가 있습니다"
+                        >
+                          진행·예정 {memberTasks.active.length}건
+                        </span>
+                      )}
                     </div>
 
                     {/* 구간은 **글자가 주인공**입니다. 레인은 보조이고,
@@ -521,7 +590,111 @@ export default function Contributions() {
                     </Stat>
 
                     {/* 회의 → 업무 → 일정 준수. 0 은 `0`, 못 잰 것만 빈 고리. */}
-                    <Chain links={evidenceChain(member, projectId)} />
+                    <div className="crow__chain-wrap">
+                      <Chain links={evidenceChain(member, projectId, latestReviewMeetingId)} />
+                      {hasTrace && (
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--sm crow__trace-btn"
+                          aria-expanded={traceOpen}
+                          onClick={() =>
+                            setExpandedTraceUid((prev) =>
+                              prev === member.user_id ? null : member.user_id,
+                            )
+                          }
+                        >
+                          {traceOpen ? '근거 닫기 ▲' : '근거 추적 ▾'}
+                        </button>
+                      )}
+                    </div>
+
+                    {traceOpen && (
+                      <div className="crow__trace" aria-label={`${name} 기여 근거 사슬`}>
+                        <div className="crow__trace-group">
+                          <span className="crow__trace-label">
+                            완료 업무 ({memberTasks.done.length})
+                          </span>
+                          {memberTasks.done.length === 0 ? (
+                            <span className="t12 faint">아직 완료된 업무가 없습니다.</span>
+                          ) : (
+                            <ul className="crow__trace-list">
+                              {memberTasks.done.map((t) => (
+                                <li key={t.id} className="crow__trace-item">
+                                  <span className="crow__trace-title">
+                                    #{t.id} {t.title}
+                                  </span>
+                                  {t.deadline && <span className="num faint t12">마감 {t.deadline}</span>}
+                                  {t.origin ? (
+                                    <Link
+                                      to={`/meeting/${t.origin.meeting_id}/review`}
+                                      className="crow__trace-link"
+                                    >
+                                      {meetingLabel(t.origin.meeting_title, t.origin.meeting_id)}
+                                      {t.origin.evidence_utterance_ids.length > 0
+                                        ? ` · 발언 #${t.origin.evidence_utterance_ids[0]}`
+                                        : ''}{' '}
+                                      원문 보기 →
+                                    </Link>
+                                  ) : (
+                                    <span className="t12 faint">수동 등록 (자동 점수 미포함)</span>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+
+                        <div className="crow__trace-group">
+                          <span className="crow__trace-label">
+                            진행 중 · 예정 업무 ({memberTasks.active.length})
+                          </span>
+                          {memberTasks.active.length === 0 ? (
+                            <span className="t12 faint">진행 중이거나 예정된 업무가 없습니다.</span>
+                          ) : (
+                            <ul className="crow__trace-list">
+                              {memberTasks.active.map((t) => (
+                                <li key={t.id} className="crow__trace-item">
+                                  <span className="crow__trace-status">
+                                    {describeStatus(t.status)}
+                                  </span>
+                                  <span className="crow__trace-title">
+                                    #{t.id} {t.title}
+                                  </span>
+                                  {t.deadline && <span className="num faint t12">마감 {t.deadline}</span>}
+                                  {t.origin && (
+                                    <Link
+                                      to={`/meeting/${t.origin.meeting_id}/review`}
+                                      className="crow__trace-link"
+                                    >
+                                      출처 회의 원문 →
+                                    </Link>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+
+                        {processedMeetings.length > 0 && (
+                          <div className="crow__trace-group">
+                            <span className="crow__trace-label">
+                              회의 원문 · 녹음 바로가기 ({processedMeetings.length})
+                            </span>
+                            <div className="crow__trace-meetings">
+                              {processedMeetings.slice(0, 4).map((mt) => (
+                                <Link
+                                  key={mt.meeting_id}
+                                  to={`/meeting/${mt.meeting_id}/review`}
+                                  className="crow__trace-link"
+                                >
+                                  {meetingLabel(mt.title, mt.meeting_id)} →
+                                </Link>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </article>
                 );
               })
