@@ -583,7 +583,7 @@ def _run_pyannote_diarization(
     speaker_map: dict[str, str] = {}
     for turn, _, raw_speaker in annotation.itertracks(yield_label=True):
         if raw_speaker not in speaker_map:
-            speaker_map[raw_speaker] = f"화자 {len(speaker_map) + 1}"
+            speaker_map[raw_speaker] = f"발언자 {len(speaker_map) + 1}"
         turns.append((float(turn.start), float(turn.end), speaker_map[raw_speaker]))
     return turns
 
@@ -592,8 +592,8 @@ def _assign_speaker(
     start: float, end: float, turns: list[tuple[float, float, str]]
 ) -> str:
     if not turns:
-        return "화자 1"
-    best_speaker = "화자 1"
+        return "발언자 1"
+    best_speaker = "발언자 1"
     best_overlap = -1.0
     for t_start, t_end, spk in turns:
         overlap = max(0.0, min(end, t_end) - max(start, t_start))
@@ -625,7 +625,7 @@ def transcribe_audio_file(
         segs = [
             FileTranscriptSegment(
                 seq=0,
-                speaker="화자 1",
+                speaker="발언자 1",
                 start_sec=0.0,
                 end_sec=round(duration_sec * 0.5, 2),
                 text="이번 주 금요일까지 로그인 API 리팩토링을 마무리하기로 결정했습니다.",
@@ -634,7 +634,7 @@ def transcribe_audio_file(
             ),
             FileTranscriptSegment(
                 seq=1,
-                speaker="화자 2",
+                speaker="발언자 2",
                 start_sec=round(duration_sec * 0.5, 2),
                 end_sec=duration_sec,
                 text="네, 제가 테스트 코드 작성과 배포 점검을 맡아서 진행하겠습니다.",
@@ -650,7 +650,7 @@ def transcribe_audio_file(
             "latency_ms": latency_ms,
             "rtf": round((latency_ms / 1000.0) / duration_sec, 4),
             "diarization_used": diarize,
-            "speakers": ["화자 1", "화자 2"] if diarize else ["화자 1"],
+            "speakers": ["발언자 1", "발언자 2"] if diarize else ["발언자 1"],
             "segments": [asdict(s) for s in segs],
         }
 
@@ -722,7 +722,7 @@ def transcribe_audio_file(
     out_segments: list[FileTranscriptSegment] = []
     speakers_seen: list[str] = []
     for idx, (st, en, txt, conf) in enumerate(raw_segments):
-        spk = _assign_speaker(st, en, turns) if diarization_used else "화자 1"
+        spk = _assign_speaker(st, en, turns) if diarization_used else "발언자 1"
         if spk not in speakers_seen:
             speakers_seen.append(spk)
         out_segments.append(

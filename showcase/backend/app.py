@@ -451,6 +451,34 @@ class SynthMeetingIn(_StrippedModel):
     filename_hint: str = Field(default="teamflow_custom_meeting.wav", max_length=80)
 
 
+_FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0%" stop-color="#4F46E5"/><stop offset="100%" stop-color="#06B6D4"/>'
+    "</linearGradient></defs>"
+    '<rect width="64" height="64" rx="16" fill="url(#g)"/>'
+    '<path d="M18 22h28v6H35v18h-6V28H18z" fill="#fff"/>'
+    "</svg>"
+)
+
+
+def _clip_preview(text: str, limit: int) -> str:
+    cleaned = " ".join(str(text or "").split())
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: max(1, limit - 1)].rstrip() + "…"
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def showcase_favicon() -> Response:
+    """초기 진입 시 /favicon.ico 404 콘솔 오류 방지 (D-05)."""
+    return Response(
+        content=_FAVICON_SVG,
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 @app.get("/health")
 @app.get("/api/showcase/health")
 async def showcase_health() -> dict[str, Any]:
@@ -784,7 +812,7 @@ def _save_translate_run(
                 params_json={
                     "source_lang": source_lang,
                     "target_lang": target_lang,
-                    "preview": f"{source_lang}→{target_lang} · {text[:36]}",
+                    "preview": f"{source_lang}→{target_lang} · {_clip_preview(text, 36)}",
                     "cached": bool(res.get("cached")),
                 },
                 latency_ms=int(res.get("latency_ms") or 0),
@@ -864,7 +892,7 @@ def _save_translate_compare_run(
                 params_json={
                     "source_lang": source_lang,
                     "target_lang": target_lang,
-                    "preview": f"{source_lang}→{target_lang} 비교 · {text[:32]}",
+                    "preview": f"{source_lang}→{target_lang} 비교 · {_clip_preview(text, 32)}",
                     "cached": bool(results) and all(bool(it.get("cached")) for it in results),
                 },
                 latency_ms=total_ms,
@@ -932,7 +960,7 @@ async def showcase_analyze_meeting(
         [u.model_dump() for u in payload.utterances],
         mode=payload.mode,
     )
-    first_text = payload.utterances[0].text[:40] if payload.utterances else ""
+    first_text = _clip_preview(payload.utterances[0].text, 40) if payload.utterances else ""
     run_id = await run_in_threadpool(
         _save_analysis_run,
         session_id=sid,
@@ -956,7 +984,7 @@ async def showcase_utterance_types(
         [u.model_dump() for u in payload.utterances],
         mode=payload.mode,
     )
-    first_text = payload.utterances[0].text[:36] if payload.utterances else ""
+    first_text = _clip_preview(payload.utterances[0].text, 36) if payload.utterances else ""
     run_id = await run_in_threadpool(
         _save_analysis_run,
         session_id=sid,
@@ -1020,7 +1048,7 @@ async def showcase_semantic_qa(
         model_name=combined_model,
         latency_ms=int(res.get("latency_ms") or 0),
         result=res,
-        preview=payload.question[:52],
+        preview=_clip_preview(payload.question, 52),
     )
     return {"run_id": run_id, **res}
 
@@ -1071,7 +1099,7 @@ async def showcase_chat_to_task(
         model_name=str(res.get("embedding_engine") or "bge-m3"),
         latency_ms=int(res.get("latency_ms") or 0),
         result=res,
-        preview=payload.message_text[:52],
+        preview=_clip_preview(payload.message_text, 52),
     )
     return {"run_id": run_id, **res}
 
@@ -1571,7 +1599,7 @@ def _save_analysis_run(
                 module_type=module_type,
                 status="done",
                 model_name=model_name,
-                params_json={"preview": preview[:80]} if preview else None,
+                params_json={"preview": _clip_preview(preview, 80)} if preview else None,
                 latency_ms=latency_ms,
                 completed_at=datetime.now(UTC),
             )

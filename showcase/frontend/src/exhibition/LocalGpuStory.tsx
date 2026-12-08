@@ -16,28 +16,28 @@ const BRAIN_ROLES = [
     id: 'asr',
     role: '듣기 · 음성 인식',
     metaphor: '회의 목소리를 1초 만에 한국어·외국어 글자로 받아씁니다',
-    modelHint: 'faster-whisper / Qwen3-ASR',
+    modelHint: '기본 상주: faster-whisper (선택 전환: Qwen3-ASR)',
     matchKeys: ['whisper', 'asr', 'qwen3-asr'],
   },
   {
     id: 'diar',
     role: '발언자 구분',
     metaphor: '목소리 특징을 구분해 “누가 말했는지” 자동으로 나눕니다',
-    modelHint: 'pyannote 3.1',
+    modelHint: '기본 상주: pyannote 3.1',
     matchKeys: ['pyannote', 'diar'],
   },
   {
     id: 'llm',
     role: '이해 · 정리 · 번역',
     metaphor: '요약, 할 일 추출, 근거 답변, 다국어 번역을 맡습니다',
-    modelHint: 'Qwen2.5-3B / NLLB-200',
+    modelHint: '기본 상주: Qwen2.5-3B (일반 번역 비교: NLLB-200)',
     matchKeys: ['qwen2.5', 'llm', 'translate', 'nllb'],
   },
   {
     id: 'embed',
     role: '기억 · 근거 검색',
     metaphor: '과거 회의에서 관련 발언을 찾고 삼천포·중복 업무를 감지합니다',
-    modelHint: 'BAAI/bge-m3',
+    modelHint: '기본 상주: BAAI/bge-m3',
     matchKeys: ['bge', 'embed'],
   },
 ] as const;
@@ -59,9 +59,12 @@ export function LocalGpuStory({
       : 0;
   const vramUsedGb = gpu ? (gpu.gpu.vram_used_mb / 1024).toFixed(1) : '-';
   const vramTotalGb = gpu ? (gpu.gpu.vram_total_mb / 1024).toFixed(0) : '-';
-  const deviceShort = gpu?.gpu.available
-    ? (gpu.gpu.device_name || '로컬 GPU').replace(/^NVIDIA\s+GeForce\s+/i, '')
-    : 'CPU 모드';
+  const deviceShort =
+    gpu === null
+      ? '확인 중…'
+      : gpu.gpu.available
+        ? (gpu.gpu.device_name || '내 PC 그래픽카드').replace(/^NVIDIA\s+GeForce\s+/i, '')
+        : 'CPU 모드';
 
   return (
     <div className="ex-tour">
@@ -124,12 +127,13 @@ export function LocalGpuStory({
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div>
-            <strong>이 PC 안에서 함께 일하는 4가지 AI 역할 (총 {loaded.length}개 즉시 대기 중)</strong>
+            <strong>이 PC 그래픽카드에서 함께 일하는 4가지 AI 역할</strong>
             <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>
-              초록색 표시가 켜진 AI는 지금 그래픽카드 메모리에 대기 중이라 1~3초 안에 응답합니다.
+              현재 {loaded.length}개 AI 모델이 그래픽카드 메모리에 상주해 4가지 역할을 나누어 맡고
+              있으며, 초록색 역할은 1~3초 안에 즉시 응답합니다.
             </p>
           </div>
-          <span className="badge badge--ok">즉시 대기 {loaded.length}개</span>
+          <span className="badge badge--ok">상주 모델 {loaded.length}개 대기 중</span>
         </div>
 
         <div className="grid-2">

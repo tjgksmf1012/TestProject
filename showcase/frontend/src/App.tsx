@@ -85,7 +85,7 @@ const EXHIBITION_COURSES: ReadonlyArray<{
   { id: 'meeting', num: '01', shortLabel: '회의 정리', hash: '#tour-meeting' },
   { id: 'voice', num: '02', shortLabel: '자막·번역', hash: '#tour-voice' },
   { id: 'assistant', num: '03', shortLabel: '근거 Q&A', hash: '#tour-assistant' },
-  { id: 'gpu', num: '04', shortLabel: '로컬 GPU', hash: '#tour-gpu' },
+  { id: 'gpu', num: '04', shortLabel: '내 PC GPU', hash: '#tour-gpu' },
 ];
 
 const DEFAULT_CONFIG: ShowcaseConfig = {
@@ -403,9 +403,12 @@ export default function App() {
     gpu && gpu.gpu.vram_total_mb > 0
       ? Math.max(0, Math.min(100, Math.round((gpu.gpu.vram_used_mb / gpu.gpu.vram_total_mb) * 100)))
       : 0;
-  const gpuShortName = gpu?.gpu.available
-    ? (gpu.gpu.device_name || '로컬 GPU').replace(/^NVIDIA\s+GeForce\s+/i, '')
-    : 'CPU 모드';
+  const gpuShortName =
+    gpu === null
+      ? 'GPU 확인 중…'
+      : gpu.gpu.available
+        ? (gpu.gpu.device_name || '내 PC 그래픽카드').replace(/^NVIDIA\s+GeForce\s+/i, '')
+        : 'CPU 모드';
   const hubStatusText =
     gpu?.hub_status === 'busy'
       ? '허브 추론 중 (응답 지연)'
@@ -541,7 +544,7 @@ export default function App() {
                     <div className="seg-row__head">
                       <strong>{s.speaker}</strong>
                       <span className="mono muted">
-                        {s.start_sec.toFixed(1)}s – {s.end_sec.toFixed(1)}s
+                        {s.start_sec.toFixed(1)}초 – {s.end_sec.toFixed(1)}초
                       </span>
                     </div>
                     <p className="seg-row__text">{s.text}</p>

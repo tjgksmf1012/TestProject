@@ -670,9 +670,36 @@ def parse_korean_due_date(text: str, *, today: date | None = None) -> str | None
     return None
 
 
+_TRAILING_ACTION_NOUNS = (
+    "정리",
+    "작성",
+    "준비",
+    "검토",
+    "수정",
+    "점검",
+    "세팅",
+    "발주",
+    "예약",
+    "구현",
+    "개발",
+    "배포",
+    "테스트",
+    "연동",
+    "업데이트",
+    "제작",
+    "디자인",
+    "인쇄",
+    "초안",
+    "공유",
+    "제출",
+    "완료",
+    "확정",
+)
+
+
 def _clean_task_title(raw: str) -> str:
     """할 일 제목에서 구어체 서두·마감 부사구·종결 어미를 걷어 깔끔한 업무명으로 다듬는다."""
-    cleaned = raw.strip()
+    cleaned = " ".join(raw.strip().split())
     # 앞쪽 구어체 추임새/동의/인칭 반복 제거 ("네. 동의합니다. 제가 이번 주 금요일까지 ...")
     filler_re = re.compile(
         r"^(?:(?:네|예|응|어|아|좋아요|좋습니다|고맙습니다|감사합니다|맞아요|알겠습니다|"
@@ -682,39 +709,85 @@ def _clean_task_title(raw: str) -> str:
         re.IGNORECASE,
     )
     cleaned = filler_re.sub("", cleaned).strip()
+    # 앞쪽 마감 부사구 제거 ("이번 주 목요일 오후 3시까지", "내일 오전까지", "수요일까지")
     cleaned = re.sub(
         r"^(?:(?:오늘|내일|모레|이번\s*주|다음\s*주)?\s*"
         r"(?:[월화수목금토일]요일|\d{1,2}\s*월\s*\d{1,2}\s*일)?\s*"
-        r"(?:오전|오후|저녁|밤)?\s*까지[\s,]*)+",
+        r"(?:오전|오후|저녁|밤)?\s*(?:\d{1,2}\s*시(?:\s*\d{1,2}\s*분)?\s*)?까지[\s,]*)+",
         "",
         cleaned,
     ).strip()
+
+    # 구어체 중간 접속 표현을 깔끔한 명사구로 정제 ("~을 정리하고 ", "~도 키워야 하고 ")
+    cleaned = re.sub(r"([가-힣a-zA-Z0-9]+)(?:을|를)\s*정리하고\s+", r"\1 정리 및 ", cleaned)
+    cleaned = re.sub(r"([가-힣a-zA-Z0-9]+)(?:도|을|를)\s*키워야\s*하고\s+", r"\1 확대 및 ", cleaned)
     cleaned = re.sub(
-        r"\s*(?:을|를)?\s*(?:맡아서\s*(?:정리|작성|진행|준비|검토|공유)(?:하겠습니다|할게요)?|"
-        r"(?:작성|정리|준비|완성)해서\s*공유(?:하겠습니다|할게요)?|"
-        r"하기로\s*했습니다|맡을게요|맡겠습니다|하겠습니다|할게요|부탁드립니다|부탁드려요|"
-        r"정리하겠습니다|작성하겠습니다|진행하겠습니다|공유하겠습니다|준비하겠습니다)[.!?~]*$",
-        "",
+        r"(?:도|을|를)?\s*(?:오늘\s*회의에서\s*)?(?:같이|함께)\s+"
+        r"(?=(?:정리|작성|준비|검토|수정|점검|공유|진행|완료|마무리))",
+        " ",
+        cleaned,
+    )
+
+    # 행동 명사를 살려야 하는 종결형 ("~을 준비해서 공유하겠습니다" -> "~ 준비")
+    def _keep_action_noun(match: re.Match[str]) -> str:
+        noun = match.group(1)
+        return f" {noun}"
+
+    cleaned = re.sub(
+        r"\s*(?:을|를|도)?\s*(준비|정리|작성|수정|점검|검토|제작|발주|세팅|업데이트)"
+        r"해서\s*(?:공유|전달|제출|올려)?(?:하겠습니다|할게요|드리겠습니다|드릴게요)[.!?~]*$",
+        _keep_action_noun,
         cleaned,
     ).strip()
     cleaned = re.sub(
-        r"\s*(?:by\s+(?:this|next)?\s*(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
+        r"\s*(?:을|를|도)?\s*(?:끝내서\s*(?:공유|전달|제출)?(?:하겠습니다|할게요|드리겠습니다|드릴게요)|"
+        r"맡아서\s*(?:정리|작성|진행|준비|검토|공유|수정|점검)(?:하겠습니다|할게요)?|"
+        r"(?:완료|마무리|진행|공유)(?:하겠습니다|할게요|드리겠습니다|드릴게요)|"
+        r"하기로\s*했습니다|맡을게요|맡겠습니다|하겠습니다|할게요|드리겠습니다|드릴게요|"
+        r"부탁드립니다|부탁드려요)[.!?~]*$",
+        "",
+        cleaned,
+    ).strip()
+    # 영어 후미 마감 표현 및 "and share it with the team" 정리
+    cleaned = re.sub(
+        r"\s*(?:and\s+share\s+it(?:\s+with\s+the\s+team)?)?\s*"
+        r"(?:by\s+(?:this|next)?\s*(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
         r"|tomorrow|today)[.!?~]*$",
         "",
         cleaned,
         flags=re.IGNORECASE,
     ).strip()
-    cleaned = re.sub(r"\s*(?:을|를)?\s*맡아서$", "", cleaned).strip()
-    cleaned = cleaned.rstrip("을를.,!?~ ").strip()
+    # 잘린 후미 조사·부사 정리 ("...오늘 회의에서 같이", "...맡아서")
+    cleaned = re.sub(r"\s*(?:오늘\s*회의에서\s*)?(?:같이|함께|맡아서)$", "", cleaned).strip()
+    # 중복 행동 명사 제거 ("초안 정리 정리" -> "초안 정리")
+    for noun in _TRAILING_ACTION_NOUNS:
+        cleaned = re.sub(rf"({noun})\s+{noun}$", r"\1", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).rstrip("을를도.,!?~ ").strip()
     if cleaned and cleaned[0].isascii() and cleaned[0].islower():
         cleaned = cleaned[0].upper() + cleaned[1:]
     return (cleaned or raw.strip())[:100]
 
 
+_EMPTY_ITEM_RE = re.compile(
+    r"^(?:없음|해당\s*없음|특이\s*사항\s*없음|별도\s*없음|"
+    r"다음\s*(?:회의\s*)?안건\s*없음|미해결\s*(?:쟁점|항목|이슈)\s*없음|"
+    r"결정\s*(?:사항)?\s*없음|none|n/a|na|null|nil|-+)$",
+    re.IGNORECASE,
+)
+
+
 def _as_str_list(raw: Any) -> list[str]:
     if not isinstance(raw, list):
         return []
-    return [str(x).strip() for x in raw if x is not None and str(x).strip()]
+    out: list[str] = []
+    for x in raw:
+        if x is None:
+            continue
+        s = str(x).strip()
+        if not s or _EMPTY_ITEM_RE.fullmatch(s):
+            continue
+        out.append(s)
+    return out
 
 
 _EMPTY_HINT_TOKENS = frozenset({"null", "none", "nil", "n/a", "na", "없음", "미정", "미지정", "-"})
@@ -728,6 +801,212 @@ def _clean_optional_hint(raw: Any) -> str | None:
     if not val or val.lower() in _EMPTY_HINT_TOKENS:
         return None
     return val
+
+
+def _parse_evidence_ids(raw_ev: Any, valid_ids: set[int]) -> list[int]:
+    """LLM 이 `[2]`, `["2"]`, `["#2"]`, `["[#2]"]` 어느 형태로 반환해도 안전하게 검증·파싱한다."""
+    if not isinstance(raw_ev, list):
+        return []
+    out: list[int] = []
+    seen: set[int] = set()
+    for eid in raw_ev:
+        if isinstance(eid, bool):
+            continue
+        parsed_id: int | None = None
+        if isinstance(eid, int):
+            parsed_id = eid
+        elif isinstance(eid, str):
+            m = re.fullmatch(r"\s*\[?#?(\d+)\]?\s*", eid)
+            if m:
+                parsed_id = int(m.group(1))
+        if parsed_id is not None and parsed_id in valid_ids and parsed_id not in seen:
+            seen.add(parsed_id)
+            out.append(parsed_id)
+    return out
+
+
+_EN_WEEKDAY_TO_KO: tuple[tuple[str, str], ...] = (
+    ("monday", "월요일"),
+    ("tuesday", "화요일"),
+    ("wednesday", "수요일"),
+    ("thursday", "목요일"),
+    ("friday", "금요일"),
+    ("saturday", "토요일"),
+    ("sunday", "일요일"),
+)
+
+_DECISION_CUES = (
+    "결정했습니다",
+    "결정했",
+    "확정하기로",
+    "확정했습니다",
+    "하기로 결정",
+    "채택했습니다",
+    "we decided",
+    "decided to",
+    "agreed to",
+)
+
+_PURE_DECISION_OR_GREETING_RE = re.compile(
+    r"(?:결정했습니다|확정하기로|확정했습니다|채택했습니다|동의합니다|"
+    r"감사합니다|고맙습니다|안녕하세요|수고하셨습니다)"
+)
+
+
+def _sanitize_summary_and_decisions(
+    summary: str,
+    decisions: list[str],
+    utterances: list[dict[str, Any]],
+) -> tuple[str, list[str]]:
+    """소형 LLM 의 영→한 음차 깨짐, 요일 오역('Monday'→'목요일'), 결정 누락을 보정한다."""
+    all_src = " ".join(str(u.get("text", "")) for u in utterances)
+    all_src_low = all_src.lower()
+
+    def _fix_text(t: str) -> str:
+        fixed = re.sub(r"보스\s*(?:Booth\s*)?디모", "부스 데모", t, flags=re.IGNORECASE)
+        fixed = re.sub(r"부스\s*디모", "부스 데모", fixed)
+        fixed = re.sub(r"Booth\s*디모", "부스 데모", fixed, flags=re.IGNORECASE)
+        if re.search(r"\bthis\s+friday\b", all_src_low):
+            fixed = fixed.replace("내일 금요일", "이번 주 금요일")
+        return fixed
+
+    summary = _fix_text(summary)
+    decisions = [_fix_text(d) for d in decisions]
+
+    # 영어 원문의 요일('next Monday', 'this Friday')과 한국어 요약 요일이 어긋난 경우 보정
+    present_en_ko = [
+        (en_w, ko_w)
+        for en_w, ko_w in _EN_WEEKDAY_TO_KO
+        if re.search(rf"\b{en_w}\b", all_src_low)
+    ]
+    absent_ko_days = [
+        ko_w
+        for en_w, ko_w in _EN_WEEKDAY_TO_KO
+        if ko_w not in all_src and not re.search(rf"\b{en_w}\b", all_src_low)
+    ]
+
+    def _fix_weekdays(t: str) -> str:
+        fixed = t
+        # 'next <weekday>' -> '다음 주 <ko_weekday>', 'this <weekday>' -> '이번 주 <ko_weekday>'
+        for en_prefix, ko_prefix, ko_pat in (
+            ("next", "다음 주", r"다음\s*주"),
+            ("this", "이번 주", r"이번\s*주"),
+        ):
+            matched_pref = [
+                ko_w
+                for en_w, ko_w in _EN_WEEKDAY_TO_KO
+                if re.search(rf"\b{en_prefix}\s+{en_w}\b", all_src_low)
+            ]
+            if len(matched_pref) == 1:
+                expected_ko = matched_pref[0]
+                for wrong_ko in absent_ko_days:
+                    fixed = re.sub(
+                        rf"{ko_pat}\s*{wrong_ko}",
+                        f"{ko_prefix} {expected_ko}",
+                        fixed,
+                    )
+        if len(present_en_ko) == 1:
+            _, expected_ko = present_en_ko[0]
+            if expected_ko not in fixed:
+                for wrong_ko in absent_ko_days:
+                    if wrong_ko in fixed:
+                        fixed = fixed.replace(wrong_ko, expected_ko)
+                        break
+        return fixed
+
+    summary = _fix_weekdays(summary)
+    decisions = [_fix_weekdays(d) for d in decisions]
+
+    # 발언에 명시적 결정 표현('decided to', '결정했습니다')이 있는데 decisions 가 비면 보완
+    if not decisions:
+        for u in utterances:
+            txt = " ".join(str(u.get("text", "")).split())
+            if not txt:
+                continue
+            low = txt.lower()
+            if any(cue in low for cue in _DECISION_CUES):
+                cleaned_dec = re.sub(
+                    r"^(?:안녕하세요|반갑습니다|hello\s+everyone|hi\s+everyone|hi\s+all)"
+                    r"[\s,.!?~]+",
+                    "",
+                    txt,
+                    flags=re.IGNORECASE,
+                ).strip()
+                if cleaned_dec:
+                    decisions.append(cleaned_dec)
+    return summary, decisions
+
+
+def _is_task_commitment_utterance(text: str) -> bool:
+    """발언이 화자 본인의 구체적 업무 수행 약속(commitment)인지 판별한다."""
+    low = text.lower().strip()
+    if not low or "?" in low:
+        return False
+    strong_kws = (
+        "맡아서",
+        "맡을게",
+        "맡겠",
+        "구현하겠",
+        "구현할게",
+        "작성해서",
+        "작성하겠",
+        "작성할게",
+        "공유하겠",
+        "공유할게",
+        "공유드릴게",
+        "공유드리겠",
+        "정리해서",
+        "정리하겠",
+        "정리할게",
+        "올려둘게",
+        "올려드리",
+        "준비해서",
+        "준비할게",
+        "준비하겠",
+        "보내드릴게",
+        "보내드리겠",
+        "만들어둘게",
+        "점검하겠",
+        "점검할게",
+        "검토하겠",
+        "검토할게",
+        "제출하겠",
+        "제출할게",
+        "완료하겠",
+        "완료할게",
+        "마무리하겠",
+        "마무리할게",
+        "끝내서",
+        "수정하겠",
+        "수정할게",
+        "수정해서",
+        "발주하겠",
+        "발주할게",
+        "예약하겠",
+        "예약할게",
+        "세팅하겠",
+        "세팅할게",
+        "업데이트하겠",
+        "업데이트할게",
+        "진행하겠",
+        "진행할게",
+        "i will ",
+        "i'll ",
+    )
+    if any(k in low for k in strong_kws):
+        # 단순 결정/인사 문장("진행하기로 결정했습니다")은 업무가 아니라 결정으로 분리
+        return not (
+            _PURE_DECISION_OR_GREETING_RE.search(text)
+            and not re.search(
+                r"(?:까지|제가|저는|맡아서|완료하|끝내서|공유드|작성하|정리하|준비하)", text
+            )
+        )
+    # 마감일('까지') 또는 1인칭('제가'/'저는') + 실행 의지 어미('하겠습니다'/'할게요'/'드릴게요')
+    return bool(
+        re.search(r"(?:까지|제가|저는)", text)
+        and re.search(r"(?:하겠습니다|할게요|드리겠습니다|드릴게요)[.!?~]*$", text)
+        and not _PURE_DECISION_OR_GREETING_RE.search(text)
+    )
 
 
 def analyze_meeting(
@@ -785,9 +1064,17 @@ def analyze_meeting(
             "반드시 제공된 발화([#ID])만 근거로 삼아 환각 없이 JSON을 출력하세요. "
             "상대 날짜(내일, 금요일, tomorrow, this Friday 등)는 반드시 오늘 기준일로 "
             "계산하고 과거 연도를 지어내지 마세요. "
-            "발표 순서·주제 확정 같은 일반 결정은 decisions에만 넣고 tasks로 중복 만들지 마세요. "
-            "tasks의 title은 구어체('네, 제가 ~하겠습니다')를 뺀 간결한 명사형으로 쓰고, "
-            "영어 용어(live caption→실시간 자막, demo→데모)는 자연스러운 한국어로 표기하세요. "
+            "영어 요일은 반드시 정확히 번역하세요(Monday=월요일, Tuesday=화요일, "
+            "Wednesday=수요일, Thursday=목요일, Friday=금요일). "
+            "발언에 결정·확정·하기로·decided to가 있으면 decisions에 반드시 1건 이상 포함하세요. "
+            "발언자가 직접 맡아서 완료·정리·작성·준비·수정·점검·발주·세팅·공유하기로 약속한 "
+            "구체적 업무는 빠짐없이 tasks에 넣고 evidence_ids에 정수 ID([2])를 적으세요. "
+            "발표 순서·주제 확정·출시일 결정 같은 일반 결정은 decisions에만 넣고 "
+            "tasks로 중복 만들지 마세요. "
+            "tasks의 title은 구어체('네, 제가 ~하겠습니다')를 뺀 간결한 완결 명사형으로 쓰고, "
+            "영어 용어(booth demo→부스 데모, live caption→실시간 자막, checklist→체크리스트)는 "
+            "자연스러운 한국어로 표기하세요. "
+            "안건이나 미해결 항목이 없으면 빈 배열([])로 두고 '없음' 문자열을 넣지 마세요. "
             "assignee_hint는 직접 맡겠다고 한 화자나 지목된 사람만 적고 불명확하면 null로 두세요. "
             "절대로 팀원을 평가하거나 순위를 매기지 마세요. "
             '스키마: {"summary":"3줄 이내 요약","decisions":["결정1"],'
@@ -813,6 +1100,11 @@ def analyze_meeting(
         "맡을",
         "하겠습니다",
         "할게요",
+        "드리겠습니다",
+        "드릴게요",
+        "완료하겠",
+        "끝내서",
+        "마무리하겠",
         "올려둘게",
         "올려드리",
         "보내드릴게",
@@ -821,6 +1113,7 @@ def analyze_meeting(
         "정리할게",
         "공유할게",
         "공유하겠",
+        "공유드릴게",
         "작성할게",
         "만들어둘게",
         "제출할게",
@@ -829,12 +1122,16 @@ def analyze_meeting(
     )
     generic_speaker_re = re.compile(r"^(?:화자|발언자|참여자)\s*\d+$")
     conversational_prefix_re = re.compile(
-        r"^(?:네|예|좋아요|좋습니다|고맙습니다|동의합니다|그럼|제가|저는)[\s,.!?~]"
+        r"^(?:네|예|좋아요|좋습니다|고맙습니다|동의합니다|그럼|그래서|제가|저는)[\s,.!?~]"
+    )
+    dangling_title_re = re.compile(
+        r"(?:같이|함께|에서|하고|맡아서|하겠습니다|할게요|드릴게요|드리겠습니다)[.!?~]*$"
     )
 
     if parsed:
         summary = str(parsed.get("summary") or "").strip()
         decisions = _as_str_list(parsed.get("decisions"))
+        summary, decisions = _sanitize_summary_and_decisions(summary, decisions, utterances)
         unresolved = _as_str_list(parsed.get("unresolved_issues"))
         next_agenda = _as_str_list(parsed.get("next_agenda"))
         tasks = []
@@ -844,12 +1141,7 @@ def analyze_meeting(
             for item in raw_tasks:
                 if not isinstance(item, dict) or not str(item.get("title", "")).strip():
                     continue
-                raw_ev = item.get("evidence_ids")
-                ev_ids = [
-                    int(eid)
-                    for eid in (raw_ev if isinstance(raw_ev, list) else [])
-                    if isinstance(eid, int) and not isinstance(eid, bool) and eid in valid_ids
-                ]
+                ev_ids = _parse_evidence_ids(item.get("evidence_ids"), valid_ids)
                 # 근거 발화 ID 가 0건인 업무는 환각 방지를 위해 폐기한다
                 if not ev_ids:
                     continue
@@ -866,7 +1158,9 @@ def analyze_meeting(
                     if non_q:
                         ev_ids = non_q
                 task_title = str(item["title"]).strip()[:120]
-                if conversational_prefix_re.match(task_title):
+                if conversational_prefix_re.match(task_title) or dangling_title_re.search(
+                    task_title
+                ):
                     task_title = _clean_task_title(task_title)
                 title_toks = set(_CONTENT_TOKEN_RE.findall(task_title.lower()))
                 # 소형 LLM 이 근거 ID 번호를 1칸 어긋나게 짚은 경우 토큰 일치 최고 발언으로 보정
@@ -939,28 +1233,7 @@ def analyze_meeting(
                         "evidence_ids": ev_ids,
                     }
                 )
-        # 소형 LLM 이 명시적·구어체 담당 약속(commitment)을 누락한 경우 근거 발언 기반으로 보완
-        commit_kws = (
-            "맡아서",
-            "맡을게",
-            "구현하겠습니다",
-            "작성해서",
-            "작성할게",
-            "공유하겠습니다",
-            "공유할게",
-            "정리하겠습니다",
-            "정리할게",
-            "올려둘게",
-            "올려드리",
-            "준비할게",
-            "준비하겠",
-            "보내드릴게",
-            "만들어둘게",
-            "점검할게",
-            "제출할게",
-            "i will ",
-            "i'll ",
-        )
+        # 소형 LLM 이 명시적·구어체 담당 약속을 누락한 경우 근거 발언으로 보완 (D-01)
         existing_title_tok_sets = [
             set(_CONTENT_TOKEN_RE.findall(t["title"].lower())) for t in tasks
         ]
@@ -969,7 +1242,7 @@ def analyze_meeting(
             if uid in covered_ev_ids:
                 continue
             txt = str(u.get("text", "")).strip()
-            if any(k in txt.lower() for k in commit_kws):
+            if _is_task_commitment_utterance(txt):
                 txt_toks = set(_CONTENT_TOKEN_RE.findall(txt.lower()))
                 # 이미 추출된 업무 제목과 핵심 단어가 크게 겹치면 중복 카드 추가 생략
                 if any(
@@ -978,9 +1251,11 @@ def analyze_meeting(
                 ):
                     continue
                 spk = _clean_optional_hint(u.get("speaker"))
+                clean_t = _clean_task_title(txt)
+                existing_title_tok_sets.append(set(_CONTENT_TOKEN_RE.findall(clean_t.lower())))
                 tasks.append(
                     {
-                        "title": _clean_task_title(txt),
+                        "title": clean_t,
                         "assignee_hint": spk,
                         "due_date_hint": parse_korean_due_date(txt, today=ref),
                         "evidence_ids": [uid],
@@ -998,7 +1273,7 @@ def analyze_meeting(
             if any(k in txt.lower() for k in ("결정", "확정", "하기로", "채택", "decided")):
                 decisions.append(f"[{spk}] {txt}")
             task_kws = ("맡을게", "하겠습니다", "구현", "작성", "검토", "정리하", "까지", "i will ")
-            if any(k in txt.lower() for k in task_kws):
+            if _is_task_commitment_utterance(txt) or any(k in txt.lower() for k in task_kws):
                 tasks.append(
                     {
                         "title": _clean_task_title(txt),

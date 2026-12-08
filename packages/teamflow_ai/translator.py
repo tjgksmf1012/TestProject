@@ -42,9 +42,16 @@ ALLOWED_TRANSLATION_ENGINES = frozenset({"qwen", "translategemma", "nllb", "fake
 
 # 한→일 소프트웨어 협업 용어 기본 힌트(배포 -> 配布 오역 방지)
 _DEFAULT_IT_GLOSSARY_JA: dict[str, str] = {
+    "칸반 보드": "カンバンボード",
     "배포": "デプロイ",
     "칸반": "カンバン",
     "스프린트": "スプリント",
+}
+
+_BRAND_MANGLE_RE: dict[str, re.Pattern[str]] = {
+    "teamflow": re.compile(
+        r"(?:チームフロー|ティムフロー|Timflow|Team\s*Flow|팀플로우)", re.IGNORECASE
+    ),
 }
 
 DEFAULT_TRANSLATION_ENGINE = os.environ.get("LIVE_TRANSLATION_ENGINE", "qwen")
@@ -167,7 +174,17 @@ def _translate_with_causal_lm(
             if k in text and k not in existing_keys and len(effective_pairs) < 20:
                 effective_pairs.append((k, v))
 
-    active_pairs = [(k, v) for k, v in effective_pairs[:20] if k in text]
+    # 긴 원문 용어('칸반 보드')가 먼저 매칭되면 부분 문자열('칸반')과 충돌하지 않도록 정리
+    matched_sorted = sorted(
+        [(k, v) for k, v in effective_pairs[:20] if k in text],
+        key=lambda kv: len(kv[0]),
+        reverse=True,
+    )
+    active_pairs: list[tuple[str, str]] = []
+    for k, v in matched_sorted:
+        if any(k != prev_k and k in prev_k for prev_k, _ in active_pairs):
+            continue
+        active_pairs.append((k, v))
     glossary_hint = ""
     if active_pairs:
         pairs = ", ".join(f'"{k}" -> "{v}"' for k, v in active_pairs)
@@ -207,14 +224,22 @@ def _translate_with_causal_lm(
         cleaned_lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
         return cleaned_lines[0] if cleaned_lines else ""
 
+    def _apply_brand_guard(out_text: str) -> str:
+        fixed = out_text
+        for _, target_term in active_pairs:
+            pat = _BRAND_MANGLE_RE.get(target_term.lower())
+            if pat and target_term.lower() not in fixed.lower():
+                fixed = pat.sub(target_term, fixed)
+        return fixed
+
     messages = [
         {"role": "system", "content": system_msg},
         {"role": "user", "content": text},
     ]
     with ctx as pair:
         tokenizer, model = pair
-        first_out = _run_gen(tokenizer, model, messages)
-        # P2-03: 소형 3B 모델이 필수 용어집 단어(팀플로우→TeamFlow)를 누락한 경우 1회 보정
+        first_out = _apply_brand_guard(_run_gen(tokenizer, model, messages))
+        # P2-03 & D-04: 소형 3B 모델이 필수 용어집 단어(팀플로우→TeamFlow)를 누락한 경우 1회 보정
         missing = [
             (k, v)
             for k, v in active_pairs
@@ -235,9 +260,13 @@ def _translate_with_causal_lm(
                     ),
                 },
             ]
-            retried = _run_gen(tokenizer, model, retry_msgs)
-            if retried and all(v.lower() in retried.lower() for _, v in missing):
-                return retried
+            retried = _apply_brand_guard(_run_gen(tokenizer, model, retry_msgs))
+            if retried:
+                retried_missing = [
+                    (k, v) for k, v in active_pairs if v.lower() not in retried.lower()
+                ]
+                if len(retried_missing) < len(missing):
+                    return retried
         return first_out
 
 

@@ -104,7 +104,7 @@ export function AttractScreen({
         </div>
       </header>
 
-      <main id="main-content" className="ex-attract__main">
+      <main id="main-content" className="ex-attract__main" tabIndex={-1}>
         <section className="ex-attract__hero" aria-label="TeamFlow AI 소개">
           <p className="ex-eyebrow">회의 녹음 · 실시간 자막 · 외국어 번역 · 할 일 자동 정리</p>
           <h1 className="ex-attract__title">

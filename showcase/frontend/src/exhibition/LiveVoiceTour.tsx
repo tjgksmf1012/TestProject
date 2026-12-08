@@ -65,8 +65,31 @@ const TEXT_PRESETS: ReadonlyArray<{
   },
 ];
 
+const DEFAULT_GLOSSARY_BY_LANG: Record<string, Record<string, string>> = {
+  en: { 팀플로우: 'TeamFlow', 칸반: 'Kanban' },
+  ja: { 팀플로우: 'TeamFlow', '칸반 보드': 'カンバンボード', 칸반: 'カンバン' },
+  zh: { 팀플로우: 'TeamFlow', 칸반: 'Kanban' },
+  es: { 팀플로우: 'TeamFlow', 칸반: 'Kanban' },
+};
+
+function resolveActiveGlossaryValues(text: string, glossary: Record<string, string>): string[] {
+  const entries = Object.entries(glossary).sort((a, b) => b[0].length - a[0].length);
+  const matched: Array<[string, string]> = [];
+  for (const [k, v] of entries) {
+    if (!text.includes(k)) continue;
+    if (matched.some(([prevK]) => prevK !== k && prevK.includes(k))) continue;
+    matched.push([k, v]);
+  }
+  const source = matched.length > 0 ? matched : entries;
+  return Array.from(new Set(source.map(([, v]) => v).filter((v) => v.trim().length >= 2))).sort(
+    (a, b) => b.length - a.length,
+  );
+}
+
 function highlightTerms(text: string, terms: string[]) {
-  const unique = Array.from(new Set(terms.map((t) => t.trim()).filter((t) => t.length >= 2)));
+  const unique = Array.from(new Set(terms.map((t) => t.trim()).filter((t) => t.length >= 2))).sort(
+    (a, b) => b.length - a.length,
+  );
   if (unique.length === 0) return text;
   const escaped = unique.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   const re = new RegExp(`(${escaped.join('|')})`, 'gi');
@@ -117,6 +140,7 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse }: LiveVoiceTourProp
   // Mic live caption state
   const [running, setRunning] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [wsConnected, setWsConnected] = useState(false);
   const [micFallbackNotice, setMicFallbackNotice] = useState<string | null>(null);
   const [entries, setEntries] = useState<LiveEntry[]>([]);
   const wsRef = useRef<WebSocket | null>(null);
@@ -180,6 +204,7 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse }: LiveVoiceTourProp
       onRunCompleteRef.current?.();
       hadFinalRef.current = false;
     }
+    setWsConnected(false);
     setRunning(false);
   }, []);
 
@@ -215,6 +240,9 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse }: LiveVoiceTourProp
       });
       const ws = new WebSocket(`${proto}//${window.location.host}/api/showcase/ws/live-caption?${qs}`);
       wsRef.current = ws;
+      ws.onopen = () => setWsConnected(true);
+      ws.onclose = () => setWsConnected(false);
+      ws.onerror = () => setWsConnected(false);
 
       ws.onmessage = (ev) => {
         try {
@@ -224,6 +252,10 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse }: LiveVoiceTourProp
             text?: string;
             translations?: Record<string, string>;
           };
+          if (msg.type === 'caption.config.ack') {
+            setWsConnected(true);
+            return;
+          }
           if (msg.type === 'caption.partial' || msg.type === 'caption.final') {
             const isFinal = msg.type === 'caption.final';
             if (isFinal) hadFinalRef.current = true;
@@ -352,7 +384,7 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse }: LiveVoiceTourProp
   };
 
   const latest = entries[entries.length - 1] ?? null;
-  const glossaryValues = Object.values(textGlossary);
+  const glossaryValues = resolveActiveGlossaryValues(textInput, textGlossary);
 
   return (
     <div className="ex-tour">
@@ -394,7 +426,7 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse }: LiveVoiceTourProp
       {subTab === 'mic' ? (
         <div className="card" style={{ gap: 18 }}>
           <div>
-            <span className="field-inline__label">1단계 · 어떤 외국어로 번역해서 볼까요?</span>
+            <span className="field-inline__label">1단계 · 번역할 외국어 선택</span>
             <div className="ex-lang-grid" role="group" aria-label="번역 언어 선택">
               {TARGET_CHIPS.map((lang) => (
                 <button
@@ -402,7 +434,10 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse }: LiveVoiceTourProp
                   type="button"
                   disabled={running}
                   className={`ex-lang-chip${targetLang === lang.code ? ' is-active' : ''}`}
-                  onClick={() => setTargetLang(lang.code)}
+                  onClick={() => {
+                    setTargetLang(lang.code);
+                    setTextGlossary(DEFAULT_GLOSSARY_BY_LANG[lang.code] ?? DEFAULT_GLOSSARY_BY_LANG.en!);
+                  }}
                 >
                   <strong>{lang.label}</strong>
                   <span className="muted" style={{ fontSize: 12 }}>
@@ -411,6 +446,15 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse }: LiveVoiceTourProp
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <span className="field-inline__label">2단계 · 마이크를 켜고 한국어로 말해 보세요</span>
+            {running && (
+              <span className={`badge ${wsConnected ? 'badge--ok' : 'badge--accent'}`}>
+                {wsConnected ? '실시간 자막 서버 연결됨' : '실시간 자막 서버 연결 중…'}
+              </span>
+            )}
           </div>
 
           <div className="live-stage" style={{ minHeight: 200 }}>
@@ -469,11 +513,14 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse }: LiveVoiceTourProp
                 type="button"
                 className="btn btn--primary"
                 onClick={() => {
+                  const fallbackGloss =
+                    DEFAULT_GLOSSARY_BY_LANG[targetLang] ?? DEFAULT_GLOSSARY_BY_LANG.en!;
+                  setTextGlossary(fallbackGloss);
                   setSubTab('text');
                   void runTextPreset(
                     TEXT_PRESETS[0]!.text,
                     targetLang,
-                    TEXT_PRESETS[0]!.glossary,
+                    fallbackGloss,
                     true,
                   );
                 }}
@@ -529,7 +576,10 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse }: LiveVoiceTourProp
                 type="button"
                 disabled={trBusy}
                 className={`ex-lang-chip${targetLang === lang.code ? ' is-active' : ''}`}
-                onClick={() => setTargetLang(lang.code)}
+                onClick={() => {
+                  setTargetLang(lang.code);
+                  setTextGlossary(DEFAULT_GLOSSARY_BY_LANG[lang.code] ?? DEFAULT_GLOSSARY_BY_LANG.en!);
+                }}
               >
                 <strong>{lang.label}</strong>
                 <span className="muted" style={{ fontSize: 12 }}>
@@ -647,8 +697,8 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse }: LiveVoiceTourProp
                     </p>
                     <p className="muted" style={{ margin: '8px 0 0', fontSize: 12 }}>
                       {isNllb
-                        ? '일반 번역기는 팀 고유 이름(팀플로우·칸반 등)을 엉뚱한 단어로 직역할 수 있습니다.'
-                        : '초록 강조 표시처럼 팀 고유 용어집을 반영해 브랜드·프로젝트 이름을 정확히 지킵니다.'}
+                        ? '일반 번역기는 팀 고유 이름(팀플로우·칸반 등)을 엉뚱한 단어로 직역할 수 있습니다. (Generic MT may mistranslate project names.)'
+                        : '초록 강조 표시처럼 팀 고유 용어집을 반영해 브랜드·프로젝트 이름을 정확히 지킵니다. (Preserves exact team glossary terms.)'}
                     </p>
                   </div>
                 );

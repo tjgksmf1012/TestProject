@@ -709,3 +709,113 @@ def test_p1_english_dates_past_year_guard_speaker_attribution_and_clean_titles(
     assert res["tasks"][1]["assignee_hint"] == "화자 2"
     assert res["tasks"][1]["due_date_hint"] == "2026-12-11"  # this Friday 기준일 계산
     assert not res["tasks"][1]["title"].startswith("네.")
+
+
+def test_remote_qa_regressions_d01_d02_d03_d06(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """원격 QA 회귀(D-01~D-03, D-06): 자작 대본 추출·영문 요약·제목 정제·없음 필터."""
+    from datetime import date
+
+    from teamflow_ai import intelligence
+
+    ref = date(2026, 12, 8)  # 화요일
+    monkeypatch.setenv("TEAMFLOW_AI_FAKE", "0")
+
+    # D-01 & D-06: LLM 이 tasks 를 비우고 '다음 안건 없음' 을 반환해도
+    # '완료하겠습니다' / '끝내서 공유드릴게요' 2건이 누락 없이 추출되고 플레이스홀더는 제거된다
+    monkeypatch.setattr(
+        intelligence,
+        "_generate_qwen_json",
+        lambda *_a, **_kw: {
+            "summary": "세미나 현장 준비 역할 분담 회의입니다.",
+            "decisions": ["없음"],
+            "tasks": [],
+            "unresolved_issues": ["미해결 쟁점 없음"],
+            "next_agenda": ["다음 안건 없음"],
+        },
+    )
+    custom_utts = [
+        {"id": 1, "speaker": "민지", "text": "이번 주 세미나 현장 준비 역할을 빠르게 나눠 봅시다."},
+        {
+            "id": 2,
+            "speaker": "도현",
+            "text": (
+                "제가 이번 주 목요일 오후 3시까지 벡스코 시연용 노트북 세팅과 "
+                "네트워크 점검을 완료하겠습니다."
+            ),
+        },
+        {
+            "id": 3,
+            "speaker": "수진",
+            "text": (
+                "저는 내일 오전까지 세미나 안내 리플릿 인쇄 발주와 "
+                "현장 배너 디자인 수정을 끝내서 공유드릴게요."
+            ),
+        },
+    ]
+    res = intelligence.analyze_meeting(custom_utts, mode="hybrid", today=ref)
+    assert len(res["tasks"]) == 2
+    assert res["tasks"][0]["assignee_hint"] == "도현"
+    assert res["tasks"][0]["due_date_hint"] == "2026-12-10"
+    assert "노트북 세팅" in res["tasks"][0]["title"]
+    assert not res["tasks"][0]["title"].startswith("제가")
+    assert res["tasks"][1]["assignee_hint"] == "수진"
+    assert res["tasks"][1]["due_date_hint"] == "2026-12-09"
+    assert "배너 디자인 수정" in res["tasks"][1]["title"]
+    assert res["decisions"] == []
+    assert res["unresolved_issues"] == []
+    assert res["next_agenda"] == []
+
+    # D-01 문자열 evidence_ids(["#2"]) 안전 파싱 검증
+    assert intelligence._parse_evidence_ids(["#2", "3", 99, True], {1, 2, 3}) == [2, 3]
+
+    # D-02: 영어 샘플 요일 오역('next Monday' -> '다음 주 목요일')·'보스 Booth 디모'·결정 누락 보정
+    monkeypatch.setattr(
+        intelligence,
+        "_generate_qwen_json",
+        lambda *_a, **_kw: {
+            "summary": (
+                "회의에서 다음 주 목요일에 실시간 자막과 번역 기능을 출시하기로 결정하고 "
+                "보스 Booth 디모 체크리스트를 준비하기로 했다."
+            ),
+            "decisions": [],
+            "tasks": [],
+            "unresolved_issues": [],
+            "next_agenda": [],
+        },
+    )
+    en_utts = [
+        {
+            "id": 1,
+            "speaker": "발언자 1",
+            "text": (
+                "Hello everyone. Today we decided to launch the live caption "
+                "and translation feature next Monday."
+            ),
+        },
+        {
+            "id": 2,
+            "speaker": "발언자 2",
+            "text": "Sounds great. I will finish the English user guide by this Friday.",
+        },
+    ]
+    res_en = intelligence.analyze_meeting(en_utts, mode="hybrid", today=ref)
+    assert "다음 주 월요일" in res_en["summary"]
+    assert "다음 주 목요일" not in res_en["summary"]
+    assert "부스 데모" in res_en["summary"]
+    assert "보스" not in res_en["summary"]
+    assert len(res_en["decisions"]) == 1
+
+    # D-03: 구어체·문장 중간 잘림 없는 완결 명사구 제목 정제
+    t_sample3 = intelligence._clean_task_title(
+        "그래서 안내 표지판 글자 크기도 키워야 하고 행사장 동선 표시와 "
+        "스태프 교대 시간표도 오늘 회의에서 같이 정리해서 공유하겠습니다."
+    )
+    assert not t_sample3.endswith("같이")
+    assert t_sample3.endswith("정리")
+    t_sample2 = intelligence._clean_task_title(
+        "그럼 저는 목요일 오후까지 발표 대본을 정리하고 참고 사례 이미지를 준비해서 공유하겠습니다."
+    )
+    assert t_sample2.endswith("준비")
+    assert t_sample2 == "발표 대본 정리 및 참고 사례 이미지 준비"

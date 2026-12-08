@@ -207,7 +207,7 @@ export function AiAssistantTour({
       <div className="card" style={{ gap: 16 }}>
         <div>
           <span className="field-inline__label">
-            1단계 · 아래 질문 카드 중 하나를 눌러 보세요 (특히 노란색 거짓말 테스트를 추천합니다!)
+            추천 질문 눌러 보기 (특히 노란색 거짓말 테스트를 추천합니다!)
           </span>
           <div className="ex-qa-cards">
             {quickCards.map((item) => (

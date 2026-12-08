@@ -117,10 +117,9 @@ export function fmtNum(n: number | null | undefined): string {
 
 export function fmtLatency(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms)) return '-';
-  if (ms < 1) return '< 0.01초';
+  if (ms < 10) return '< 0.01초';
   if (ms >= 1000) return `${(ms / 1000).toFixed(1)}초`;
-  if (ms >= 100) return `${(ms / 1000).toFixed(2)}초`;
-  return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(2)}초`;
 }
 
 export function fmtRtfSpeed(rtf: number | null | undefined): string {

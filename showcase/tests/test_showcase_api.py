@@ -453,3 +453,36 @@ def test_showcase_sample_catalog_and_custom_meeting_tts_isolation() -> None:
         ).status_code
         == 404
     )
+
+
+def test_favicon_and_synth_emoji_guard_and_preview_ellipsis() -> None:
+    """원격 QA 회귀(D-05, D-07, D-09, D-10): favicon 200 · 이모지 전용 400 차단 · 말줄임표."""
+    from showcase.backend.app import app
+
+    client = TestClient(app)
+
+    # D-05: 초기 진입 /favicon.ico 404 콘솔 오류 방지
+    fav = client.get("/favicon.ico")
+    assert fav.status_code == 200
+    assert "svg" in fav.headers.get("content-type", "")
+
+    # D-09: 이모지·기호·자음만 입력 시 TTS 전 400 으로 즉시 차단
+    bad_synth = client.post(
+        "/api/showcase/tts/meeting",
+        json={"utterances": [{"speaker": "참여자 1", "text": "🔥🚀ㅋㅋ!!!"}]},
+    )
+    assert bad_synth.status_code == 400
+    assert "이모지" in bad_synth.json()["detail"]
+
+    # D-07: 긴 입력 preview 절단 시 말줄임표('…') 부여
+    long_text = (
+        "이번 전시회 부스 발표 순서는 체험 시연을 먼저 보여주고 "
+        "마지막에 질의응답을 받기로 결정했습니다 매우 긴 문장입니다."
+    )
+    r = client.post(
+        "/api/showcase/analyze/utterance-types",
+        json={"utterances": [{"id": 1, "speaker": "발언자 1", "text": long_text}], "mode": "rules"},
+    )
+    assert r.status_code == 200
+    runs = client.get("/api/showcase/runs").json()["runs"]
+    assert any((run.get("preview") or "").endswith("…") for run in runs)

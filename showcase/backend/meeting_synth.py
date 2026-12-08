@@ -34,6 +34,7 @@ _SPEAKER_PROFILES: tuple[tuple[float, str], ...] = (
 
 _EN_CHAR_RE = re.compile(r"[A-Za-z]")
 _KO_CHAR_RE = re.compile(r"[가-힣]")
+_SPEAKABLE_CHAR_RE = re.compile(r"[가-힣A-Za-z0-9]")
 
 # 사전 제작 4종 샘플 회의 녹음 메타데이터 + 대본 (scripts/generate_sample_meetings.py 공유)
 SAMPLE_MEETING_SPECS: tuple[dict[str, Any], ...] = (
@@ -147,7 +148,7 @@ SAMPLE_MEETING_SPECS: tuple[dict[str, Any], ...] = (
     {
         "filename": "sample_en_global_2spk.wav",
         "title": "영어 글로벌 팀 회의 (2인 · English)",
-        "description": "영어 2인 회의 자동 언어 인식 · 화자 구분 · 할 일 추출 테스트용",
+        "description": "영어 2인 회의 자동 언어 인식 · 발언자 구분 · 할 일 추출 테스트용",
         "speakers": 2,
         "duration_hint": "약 21초",
         "utterances": [
@@ -258,18 +259,29 @@ def synthesize_meeting_wav(
     """
     cleaned: list[dict[str, str]] = []
     total_chars = 0
+    speakable_total = 0
     for idx, u in enumerate(utterances[:MAX_SYNTH_UTTERANCES]):
         text = " ".join(str(u.get("text") or "").split())
         if not text:
             continue
-        spk = " ".join(str(u.get("speaker") or f"화자 {idx + 1}").split())[:24] or f"화자 {idx + 1}"
+        speakable_len = len(_SPEAKABLE_CHAR_RE.findall(text))
+        if speakable_len < 2:
+            continue
+        spk = (
+            " ".join(str(u.get("speaker") or f"발언자 {idx + 1}").split())[:24]
+            or f"발언자 {idx + 1}"
+        )
         if total_chars + len(text) > MAX_SYNTH_TOTAL_CHARS:
             break
         total_chars += len(text)
+        speakable_total += speakable_len
         cleaned.append({"speaker": spk, "text": text})
 
-    if not cleaned:
-        raise ValueError("음성으로 만들 회의 대사를 한 줄 이상 입력해 주세요.")
+    if not cleaned or speakable_total < 4:
+        raise ValueError(
+            "발음할 수 있는 한국어·영어 문장을 입력해 주세요 "
+            "(이모지·기호·자음만으로는 회의 음성을 만들 수 없습니다)."
+        )
 
     speaker_order: list[str] = []
     for item in cleaned:

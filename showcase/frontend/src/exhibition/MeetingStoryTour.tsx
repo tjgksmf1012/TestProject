@@ -37,6 +37,7 @@ interface UnifiedResult {
   downloadUrl?: string;
   audioFilename?: string;
   audioTitle?: string;
+  audioDurationSec?: number;
   speakerCount?: number;
   diarizationNote?: string | null;
   sttLatencyMs?: number;
@@ -67,6 +68,14 @@ function cleanHint(v: string | null | undefined): string | null {
   const s = v.trim();
   if (!s || /^(null|none|n\/a|미정|없음)$/i.test(s)) return null;
   return s;
+}
+
+function formatSpeakerLabel(speaker: string): string {
+  return speaker.replace(/^화자(\s*\d+)$/, '발언자$1');
+}
+
+function countSpeakableChars(lines: ScriptUtterance[]): number {
+  return lines.reduce((acc, u) => acc + (u.text.match(/[가-힣A-Za-z0-9]/g)?.length ?? 0), 0);
 }
 
 function parseDialogueText(raw: string): ScriptUtterance[] {
@@ -181,13 +190,14 @@ export function MeetingStoryTour({
         let downloadUrl: string | undefined;
         let audioFilename: string | undefined;
         let audioTitle: string | undefined;
+        let audioDurationSec: number | undefined;
         let speakerCount: number | undefined;
         let diarizationNote: string | null | undefined;
         let sttLatencyMs: number | undefined;
 
         if (targetScenario === 'custom-audio' && opts?.customLines && opts.customLines.length > 0) {
           setStepIndex(1);
-          setStepLabel('1/3 단계 · 입력하신 대사로 다중 화자 회의 녹음(WAV)을 합성하고 받아쓰는 중…');
+          setStepLabel('1/3 단계 · 입력하신 대사로 다중 발언자 회의 녹음(WAV)을 합성하고 받아쓰는 중…');
           const synth = await showcaseApi.synthMeeting(
             {
               utterances: opts.customLines.map((u) => ({ speaker: u.speaker, text: u.text })),
@@ -199,6 +209,7 @@ export function MeetingStoryTour({
           audioUrl = synth.audio_url;
           downloadUrl = synth.download_url;
           audioFilename = synth.filename;
+          audioDurationSec = synth.duration_sec;
           audioTitle = `직접 합성한 회의 녹음 (${synth.speaker_count}인 · ${synth.duration_sec}초)`;
 
           const hasKorean = opts.customLines.some((u) => /[가-힣]/.test(u.text));
@@ -209,11 +220,12 @@ export function MeetingStoryTour({
           form.append('diarize', 'true');
           const sttRes = await showcaseApi.sttFile(form, ctrl.signal);
           sttLatencyMs = sttRes.latency_ms;
+          audioDurationSec = sttRes.duration_sec || synth.duration_sec;
           diarizationNote = sttRes.diarization_note ?? null;
           speakerCount = sttRes.speakers.length;
           baseUtterances = sttRes.segments.map((seg, i) => ({
             id: i + 1,
-            speaker: seg.speaker,
+            speaker: formatSpeakerLabel(seg.speaker),
             start_sec: seg.start_sec,
             end_sec: seg.end_sec,
             text: seg.text,
@@ -245,11 +257,12 @@ export function MeetingStoryTour({
           form.append('diarize', 'true');
           const sttRes = await showcaseApi.sttFile(form, ctrl.signal);
           sttLatencyMs = sttRes.latency_ms;
+          audioDurationSec = sttRes.duration_sec;
           diarizationNote = sttRes.diarization_note ?? null;
           speakerCount = sttRes.speakers.length;
           baseUtterances = sttRes.segments.map((seg, i) => ({
             id: i + 1,
-            speaker: seg.speaker,
+            speaker: formatSpeakerLabel(seg.speaker),
             start_sec: seg.start_sec,
             end_sec: seg.end_sec,
             text: seg.text,
@@ -299,6 +312,7 @@ export function MeetingStoryTour({
           downloadUrl,
           audioFilename,
           audioTitle,
+          audioDurationSec,
           speakerCount,
           diarizationNote,
           sttLatencyMs,
@@ -353,6 +367,14 @@ export function MeetingStoryTour({
       );
       return;
     }
+    if (countSpeakableChars(parsedCustomLines) < 4) {
+      setSynthPreview(null);
+      setResult(null);
+      setError(
+        '발음할 수 있는 한국어·영어 문장을 입력해 주세요 (이모지·기호·자음만으로는 회의 음성을 만들 수 없습니다).',
+      );
+      return;
+    }
     void runPipeline('custom-audio', { customLines: parsedCustomLines });
   };
 
@@ -362,6 +384,13 @@ export function MeetingStoryTour({
       setSynthPreview(null);
       setError(
         `회의 녹음 합성은 최대 ${MAX_SYNTH_LINES}줄까지만 지원합니다 (현재 ${parsedCustomLines.length}줄). 줄 수를 줄여 주세요.`,
+      );
+      return;
+    }
+    if (countSpeakableChars(parsedCustomLines) < 4) {
+      setSynthPreview(null);
+      setError(
+        '발음할 수 있는 한국어·영어 문장을 입력해 주세요 (이모지·기호·자음만으로는 회의 음성을 만들 수 없습니다).',
       );
       return;
     }
@@ -632,9 +661,13 @@ export function MeetingStoryTour({
         <div className="ex-meeting-result">
           <div className="ex-result-banner">
             <div className="row">
-              <span className="badge badge--ok">
-                정리 완료 · 총 {fmtLatency(result.totalLatencyMs)}
-              </span>
+              {result.engine === 'input-guard' ? (
+                <span className="badge badge--warn">입력 점검 필요 · 문장이 너무 짧습니다</span>
+              ) : (
+                <span className="badge badge--ok">
+                  정리 완료 · 총 {fmtLatency(result.totalLatencyMs)}
+                </span>
+              )}
               <span className="badge">발언 {result.utterances.length}건</span>
               <span className="badge badge--accent">할 일 후보 {result.tasks.length}건</span>
               {result.signals.length > 0 && (
@@ -663,6 +696,11 @@ export function MeetingStoryTour({
                   {result.audioTitle ? ` · ${result.audioTitle}` : ''}
                 </strong>
                 <div className="row">
+                  {result.audioDurationSec !== undefined && result.audioDurationSec > 0 && (
+                    <span className="badge mono">
+                      녹음 길이 {result.audioDurationSec.toFixed(1)}초
+                    </span>
+                  )}
                   {result.sttLatencyMs !== undefined && (
                     <span className="badge mono">
                       음성 받아쓰기 {fmtLatency(result.sttLatencyMs)}
@@ -679,7 +717,13 @@ export function MeetingStoryTour({
                   )}
                 </div>
               </div>
-              <audio ref={audioRef} controls src={result.audioUrl} style={{ width: '100%' }} />
+              <audio
+                ref={audioRef}
+                controls
+                preload="metadata"
+                src={result.audioUrl}
+                style={{ width: '100%' }}
+              />
               <span className="muted" style={{ fontSize: 12 }}>
                 {result.diarizationNote ||
                   `목소리 특징으로 발언자 ${result.speakerCount ?? 2}명을 자동 구분했습니다 (실제 팀 앱에서는 팀원 이름과 자동 연결됩니다).`}
@@ -708,7 +752,7 @@ export function MeetingStoryTour({
                   >
                     <div className="seg-row__head">
                       <div className="row">
-                        <span className="ex-speaker-pill">{u.speaker}</span>
+                        <span className="ex-speaker-pill">{formatSpeakerLabel(u.speaker)}</span>
                         {u.labelKo && <span className="badge badge--accent">{u.labelKo}</span>}
                       </div>
                       <div className="row" style={{ gap: 6 }}>
@@ -719,7 +763,7 @@ export function MeetingStoryTour({
                             onClick={() => playFromSec(u.start_sec)}
                             title={`${u.start_sec.toFixed(1)}초 구간 재생`}
                           >
-                            ▶ {u.start_sec.toFixed(1)}s
+                            ▶ {u.start_sec.toFixed(1)}초
                           </button>
                         )}
                         <span className="mono muted">#{u.id}</span>
@@ -760,7 +804,8 @@ export function MeetingStoryTour({
                 ) : (
                   <div style={{ display: 'grid', gap: 10 }}>
                     {result.tasks.map((t, i) => {
-                      const assignee = cleanHint(t.assignee_hint);
+                      const rawAssignee = cleanHint(t.assignee_hint);
+                      const assignee = rawAssignee ? formatSpeakerLabel(rawAssignee) : null;
                       const due = cleanHint(t.due_date_hint);
                       return (
                         <div key={i} className="ex-task-card">
