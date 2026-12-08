@@ -131,7 +131,14 @@ export function LiveCaptionLab({ onRunComplete }: { onRunComplete?: () => void }
 
   useEffect(() => {
     drawIdleWave();
-    return () => stop(false);
+    const obs = new MutationObserver(() => {
+      if (!ctxRef.current) drawIdleWave();
+    });
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => {
+      obs.disconnect();
+      stop(false);
+    };
   }, [drawIdleWave, stop]);
 
   useEffect(() => {

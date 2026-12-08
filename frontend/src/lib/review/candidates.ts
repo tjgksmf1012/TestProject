@@ -313,7 +313,7 @@ export function attentionReasons(
   });
   if (reasons.length === 0 && candidate.confidence < LOW_CONFIDENCE) {
     reasons.push(
-      `AI 확신도가 낮습니다 (${Math.round(candidate.confidence * 100)}%) — 근거 발화를 확인하세요`,
+      `AI 신뢰도가 낮습니다 (${Math.round(candidate.confidence * 100)}%) — 근거 발언을 확인하세요`,
     );
   }
   return reasons;
@@ -462,7 +462,7 @@ export const LOW_CONFIDENCE = 0.7;
  * `확신 {n}%` 를 손으로 적고 있었습니다 — 사본이 있으면 갈라집니다(결함 363).
  */
 export function confidenceReading(confidence: number): string {
-  return `확신 ${Math.round(confidence * 100)}%`;
+  return `AI 신뢰도 ${Math.round(confidence * 100)}%`;
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -752,6 +752,6 @@ export function describeSubmitResult(
   // 번호가 안 왔으면 지어내지 않고 건수만 말합니다.
   const numbers = taskIds.filter((id) => Number.isFinite(id));
   return numbers.length === 0
-    ? `${approvedCount}건이 칸반에 등록됐습니다`
-    : `${approvedCount}건이 칸반에 등록됐습니다 (task ${numbers.join(', ')})`;
+    ? `${approvedCount}건을 칸반에 등록했습니다`
+    : `${approvedCount}건을 칸반에 등록했습니다 (업무 ${numbers.map((n) => `#${n}`).join(', ')})`;
 }

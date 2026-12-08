@@ -235,7 +235,7 @@ export function nextStepFor(meeting: Meeting, projectId: number): NextStep {
       if (meeting.coverage !== null && meeting.coverage !== undefined) {
         return {
           href: `/lobby.html?meeting=${id}`,
-          label: '회의 로비로',
+          label: '회의 대기실로',
           reason: '녹음을 마친 사람이 있습니다 — 로비에서 남은 사람을 확인하세요',
           actionable: true,
         };
@@ -253,14 +253,14 @@ export function nextStepFor(meeting: Meeting, projectId: number): NextStep {
       if (meeting.recording_tracks !== undefined && meeting.recording_tracks > 0) {
         return {
           href: `/lobby.html?meeting=${id}`,
-          label: '회의 로비로',
+          label: '회의 대기실로',
           reason: `${meeting.recording_tracks}명이 녹음에 들어와 있습니다 — 로비에서 진행 상황을 봅니다`,
           actionable: true,
         };
       }
       return {
         href: `/lobby.html?meeting=${id}`,
-        label: '회의 로비로',
+        label: '회의 대기실로',
         reason: '동의를 받고 녹음을 시작합니다',
         actionable: true,
       };
@@ -296,11 +296,11 @@ export function nextStepFor(meeting: Meeting, projectId: number): NextStep {
         if (!hasTranscript(meeting)) {
           return {
             href: `/lobby.html?meeting=${id}`,
-            label: '트랙 상태 보기',
+            label: '녹음 상태 보기',
             /* ⚠️ **이유는 지어내지 않습니다** (결함 311·318). 마이크가
                꺼져 있었는지 소리가 작았는지는 여기서 알 수 없습니다 —
                아는 것만 적고, 가릴 수 있는 자리로 보냅니다. */
-            reason: '오간 말이 하나도 기록되지 않았습니다 — 로비에서 트랙을 확인하세요',
+            reason: '오간 말이 하나도 기록되지 않았습니다 — 회의 대기실에서 녹음 상태를 확인하세요',
             actionable: false,
           };
         }
@@ -330,8 +330,8 @@ export function nextStepFor(meeting: Meeting, projectId: number): NextStep {
     case 'failed':
       return {
         href: `/lobby.html?meeting=${id}`,
-        label: '트랙 상태 보기',
-        reason: '처리에 실패했습니다 — 트랙이 온전한지 확인하세요',
+        label: '녹음 상태 보기',
+        reason: '처리에 실패했습니다 — 녹음 파일이 온전한지 확인하세요',
         actionable: true,
       };
 
@@ -594,11 +594,11 @@ export function hasLane(coverage: number | null): boolean {
  * 홈만 빠져 있었습니다 (결함 331 의 「값에 이름을 붙이면 두 뜻이 보인다」).
  */
 export function coverageReading(coverage: number): string {
-  return `커버리지 ${Math.round(coverage * 100)}%`;
+  return `녹음 완성도 ${Math.round(coverage * 100)}%`;
 }
 
 /** 낭독기에 읽힐 한 줄. 그림이 말하는 것과 **같은 것**을 말합니다. */
 export function describeCoverageRibbon(title: string, coverage: number): string {
-  return `${title} — 녹음 ${coverageReading(coverage)}`;
+  return `${title} — ${coverageReading(coverage)}`;
 }
 

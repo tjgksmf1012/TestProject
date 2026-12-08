@@ -77,8 +77,8 @@ describe('기여도 리본은 **순위를 안 그린다** (결함 247)', () => {
   });
 
   it('옆에 서는 글자가 **그림과 같은 값**을 말한다', () => {
-    strictEqual(ribbonReading(0.446), '확신 45% · 모름 55%');
-    strictEqual(ribbonReading(0), '확신 0% · 모름 100%');
+    strictEqual(ribbonReading(0.446), '측정 완료 45% · 미측정 55%');
+    strictEqual(ribbonReading(0), '측정 완료 0% · 미측정 100%');
   });
 
   it('⛔ 두 조각의 뜻이 겹치지 않는다 — 빈 곳(`empty`)은 안 쓴다', () => {

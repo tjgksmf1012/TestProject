@@ -11525,11 +11525,11 @@ describe('결함 395 — 확신도 알약이 **축 이름을 글자로** 단다'
 
   it('⭐ `@lib` 이 축 이름을 실제로 낸다', () => {
     ok(
-      confidenceReading(0.34).includes('확신'),
+      confidenceReading(0.34).includes('신뢰도'),
       'confidenceReading 이 축 이름을 안 답니다 — 맨 숫자면 고친 것이 아닙니다',
     );
-    strictEqual(confidenceReading(0.34), '확신 34%');
-    strictEqual(confidenceReading(0.925), '확신 93%');
+    strictEqual(confidenceReading(0.34), 'AI 신뢰도 34%');
+    strictEqual(confidenceReading(0.925), 'AI 신뢰도 93%');
   });
 });
 

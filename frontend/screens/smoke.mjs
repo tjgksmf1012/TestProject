@@ -113,10 +113,12 @@ async function bootServer(port, dbPath, audioRoot) {
   const normalizedDb = dbPath.replace(/\\/g, '/');
   const env = {
     ...process.env,
+    ENVIRONMENT: 'test',
     DATABASE_URL: `sqlite:///${normalizedDb}`,
     AUDIO_STORAGE_ROOT: audioRoot,
     ASR_BACKEND: 'fake',
     LLM_BACKEND: 'fake',
+    TEAMFLOW_AI_FAKE: '1',
     LOCAL_PROCESSING: 'false',
     DEBUG: 'false',
     PYTHONUTF8: '1',

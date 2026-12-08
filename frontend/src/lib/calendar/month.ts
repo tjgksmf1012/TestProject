@@ -171,7 +171,7 @@ const KIND_LABEL: Record<string, string> = {
   task_start: '시작',
   task_due: '마감',
   meeting_planned: '예정된 회의',
-  meeting_held: '연 회의',
+  meeting_held: '진행한 회의',
   project_due: '프로젝트 마감',
 };
 
@@ -392,5 +392,5 @@ export function canCancelMeeting(item: CalendarItem): boolean {
  * (`deleteTaskConfirm` 과 다른 이유로 다른 문장입니다).
  */
 export function cancelMeetingConfirm(title: string): string {
-  return `${title} 일정을 무릅니다. 아직 안 연 회의라 기록은 남지 않습니다.`;
+  return `${title} 일정을 취소할까요? 아직 시작 전 회의라 기록은 남지 않습니다.`;
 }

@@ -394,7 +394,10 @@ async def showcase_gpu_status() -> dict[str, Any]:
 
 
 @app.post("/api/showcase/gpu/unload")
-async def showcase_gpu_unload(payload: UnloadIn, request: Request) -> dict[str, Any]:
+async def showcase_gpu_unload(
+    request: Request,
+    payload: UnloadIn | None = None,
+) -> dict[str, Any]:
     allow = os.environ.get("SHOWCASE_ALLOW_GPU_UNLOAD", "1").strip().lower()
     if allow in {"0", "false", "no"}:
         raise HTTPException(403, "이 환경에서는 GPU 모델 언로드가 비활성화되어 있습니다.")
@@ -403,7 +406,8 @@ async def showcase_gpu_unload(payload: UnloadIn, request: Request) -> dict[str, 
         provided = (request.headers.get("x-showcase-token") or "").strip()
         if not hmac.compare_digest(provided, admin_token):
             raise HTTPException(403, "유효한 관리자 토큰이 필요합니다.")
-    return await run_in_threadpool(_hub().gpu_unload, payload.slot)
+    slot = payload.slot if payload is not None else None
+    return await run_in_threadpool(_hub().gpu_unload, slot)
 
 
 @app.get("/api/showcase/presets")

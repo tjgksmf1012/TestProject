@@ -31,11 +31,11 @@ describe('누르기 전에 말하는 것', () => {
   });
 
   it('⭐ 남는 것에 회의록이 들어 있다 — 다른 사람의 기록이기도 하다', () => {
-    strictEqual(whatRemains().some((line) => line.includes('발화 텍스트')), true);
+    strictEqual(whatRemains().some((line) => line.includes('발언 텍스트')), true);
   });
 
-  it('⭐ 성문을 빠뜨리지 않는다 — 가장 민감한 데이터다', () => {
-    strictEqual(whatGetsDeleted().some((line) => line.includes('성문')), true);
+  it('⭐ 목소리 특징 자료를 빠뜨리지 않는다 — 가장 민감한 데이터다', () => {
+    strictEqual(whatGetsDeleted().some((line) => line.includes('목소리 특징 자료')), true);
   });
 });
 
@@ -87,7 +87,7 @@ describe('describeOutcome', () => {
     strictEqual(outcome.deletedSomething, true);
     strictEqual(outcome.needsRetry, false);
     strictEqual(outcome.text.includes('녹음 원본 2건'), true);
-    strictEqual(outcome.text.includes('성문 1건'), true);
+    strictEqual(outcome.text.includes('목소리 특징 자료 1건'), true);
     strictEqual(outcome.text.includes('3.0MB'), true);
   });
 
@@ -112,12 +112,12 @@ describe('describeOutcome', () => {
     strictEqual(outcome.text.includes('다시 시도'), true);
   });
 
-  it('성문만 지워진 경우도 말이 된다', () => {
+  it('목소리 특징 자료만 지워진 경우도 말이 된다', () => {
     const outcome = describeOutcome(
       result({ deleted_assets: 0, revoked_voiceprints: 2, freed_bytes: 0 }),
     );
     strictEqual(outcome.deletedSomething, true);
-    strictEqual(outcome.text.includes('성문 2건'), true);
+    strictEqual(outcome.text.includes('목소리 특징 자료 2건'), true);
     strictEqual(outcome.text.includes('녹음 원본'), false);
   });
 

@@ -304,3 +304,117 @@ def test_ai_assist_endpoints_auth_and_results(
     assert d["suggested_assignee_id"] == workspace["u1"]
     assert d["suggested_due_date"] is not None
     assert d["has_duplicate_warning"] is True
+
+
+def test_live_captions_multiclient_fanout_and_consent_withdrawal_eviction(
+    client: TestClient, workspace: dict[str, int]
+) -> None:
+    """QA-P0-02/03/04 회귀: 다자간 언어별 팬아웃 및 동의 철회 시 활성 자막 WS 즉시 퇴출."""
+    from teamflow.api.main import app as tf_app
+
+    mid = workspace["live_meeting_id"]
+
+    # u1, u2 전원 녹음 동의
+    for uid in (workspace["u1"], workspace["u2"]):
+        login_as(client, uid)
+        assert (
+            client.post(
+                f"/api/meetings/{mid}/consent",
+                json={"consent_type": "recording", "consented": True},
+            ).status_code
+            == 200
+        )
+
+    # 별도 클라이언트로 u2 가 일본어(ja) 번역 구독으로 접속, u1 이 한국어 발화 송출
+    with TestClient(tf_app) as c2:
+        login_as(c2, workspace["u2"])
+        login_as(client, workspace["u1"])
+        with (
+            client.websocket_connect(
+                f"/api/meetings/{mid}/captions?source_lang=ko&target_lang=en"
+            ) as ws1,
+            c2.websocket_connect(
+                f"/api/meetings/{mid}/captions?source_lang=ko&target_lang=ja"
+            ) as ws2,
+        ):
+            assert ws1.receive_json()["type"] == "caption.config.ack"
+            assert ws2.receive_json()["type"] == "caption.config.ack"
+
+            ws1.send_bytes(_pcm_tone(0.5))
+            p1 = ws1.receive_json()
+            p2 = ws2.receive_json()
+            assert p1["type"] == "caption.partial"
+            assert p2["type"] == "caption.partial"
+            assert p2["speaker_id"] == workspace["u1"]
+
+            ws1.send_bytes(_pcm_silence(0.8))
+            f1 = ws1.receive_json()
+            f2 = ws2.receive_json()
+            assert f1["type"] == "caption.final"
+            assert "en" in f1["translations"]
+            assert f2["type"] == "caption.final"
+            assert "ja" in f2["translations"]
+
+            # u2 가 녹음 동의를 철회하면 룸 전체 활성 자막 소켓이 즉시 퇴출되어야 한다
+            revoke = c2.post(
+                f"/api/meetings/{mid}/consent",
+                json={"consent_type": "recording", "consented": False},
+            )
+            assert revoke.status_code == 200
+            with pytest.raises(WebSocketDisconnect):
+                ws1.receive_json()
+
+
+def test_pre_meeting_brief_reads_real_meeting_event_content_key(
+    client: TestClient, workspace: dict[str, int]
+) -> None:
+    """QA-P0-08 회귀: 실제 파이프라인이 기록하는 detail['content'] 와 next_agenda 를 반영."""
+    pid = workspace["project_id"]
+    mid = workspace["meeting_id"]
+    with db_session.session_scope() as s:
+        s.add(
+            m.MeetingEvent(
+                meeting_id=mid,
+                event_type=str(MeetingEventType.UNANSWERED_QUESTION),
+                severity="warn",
+                start_ms=9000,
+                end_ms=11000,
+                evidence_utterance_ids=[workspace["utt1"]],
+                detail={"content": "실제 파이프라인 미응답 질문 본문 확인"},
+            )
+        )
+
+    login_as(client, workspace["u1"])
+    res = client.get(f"/api/projects/{pid}/pre-meeting-brief")
+    assert res.status_code == 200
+    body = res.json()
+    combined = " ".join(
+        f"{b.get('label', '')} {b.get('detail', '')}" if isinstance(b, dict) else str(b)
+        for b in body["bullets"]
+    )
+    assert "실제 파이프라인 미응답 질문 본문 확인" in combined
+    assert body["counts"]["unresolved_issues"] >= 2
+    assert body["counts"]["next_agenda"] >= 2
+
+
+def test_meeting_semantic_inefficiencies_authz_and_contract(
+    client: TestClient, workspace: dict[str, int]
+) -> None:
+    """FE-003 회귀: 시맨틱 회의 비효율 진단 엔드포인트의 권한 검증 및 응답 스키마."""
+    mid = workspace["meeting_id"]
+
+    # 비로그인 401
+    assert client.get(f"/api/meetings/{mid}/inefficiencies/semantic").status_code == 401
+
+    # 외부인 403
+    login_as(client, workspace["outsider"])
+    assert client.get(f"/api/meetings/{mid}/inefficiencies/semantic").status_code == 403
+
+    # 구성원 200 + 계약 필드 검증
+    login_as(client, workspace["u1"])
+    res = client.get(f"/api/meetings/{mid}/inefficiencies/semantic")
+    assert res.status_code == 200
+    body = res.json()
+    assert isinstance(body["signals"], list)
+    assert body["signal_count"] == len(body["signals"])
+    assert "engine" in body

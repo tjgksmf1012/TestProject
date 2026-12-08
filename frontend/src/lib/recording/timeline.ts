@@ -275,7 +275,7 @@ export function describeTimeline(timeline: Timeline): string {
     `${withJosa(formatDuration(timeline.totalGapMs), '이가')} 비었습니다 ` +
     `(${[...reasons].join(', ')}). ` +
     `가장 긴 공백 ${formatDuration(timeline.longestGapMs)}, ` +
-    `커버리지 ${(timeline.coverage * 100).toFixed(1)}%`
+    `녹음 완성도 ${(timeline.coverage * 100).toFixed(1)}%`
   );
 }
 
@@ -314,8 +314,8 @@ export function judgeTrack(
       usable: false,
       confidence: 0,
       reason:
-        `커버리지 ${(timeline.coverage * 100).toFixed(0)}% — ` +
-        '이 트랙으로는 발화량을 판단할 수 없습니다. 사람이 확인해야 합니다',
+        `녹음 완성도 ${(timeline.coverage * 100).toFixed(0)}% — ` +
+        '이 녹음으로는 발언량을 판단할 수 없습니다. 사람이 확인해야 합니다',
     };
   }
   return {

@@ -71,15 +71,15 @@ export function evidenceQuery(ids: readonly number[]): string {
  * ⚠️ `track` 은 **아무 말도 하지 않습니다.** 멀티트랙은 이 제품의 기본
  * 전제라 그게 정상이고, 정상에 꼬리표를 달면 나머지 셋이 안 보입니다.
  */
-const UNRESOLVED = '화자를 확정하지 못했습니다 — 목소리로 나눈 것까지입니다';
+const UNRESOLVED = '발언자를 확정하지 못했습니다 — 목소리로 나눈 것까지입니다';
 
 export function speakerNote(source: string, confidence: number | null): string | null {
   if (source === 'track') return null;
-  if (source === 'manual') return '사람이 지정한 화자입니다';
+  if (source === 'manual') return '사람이 지정한 발언자입니다';
   if (source === 'voiceprint') {
     return confidence === null
-      ? '목소리로 추정한 화자입니다'
-      : `목소리로 추정한 화자입니다 (유사도 ${Math.round(confidence * 100)}%)`;
+      ? '목소리로 추정한 발언자입니다'
+      : `목소리로 추정한 발언자입니다 (유사도 ${Math.round(confidence * 100)}%)`;
   }
   if (source === 'diarization') return UNRESOLVED;
   // ⚠️ 모르는 값. 조용히 "확정" 으로 그리지 않습니다 — 그쪽이 훨씬 위험합니다.
@@ -99,7 +99,7 @@ export function evidenceView(utterance: Utterance): EvidenceView {
     text: utterance.text,
     // ⚠️ 이름이 없으면 **지어내지 않습니다.** `사용자 #3` 같은 것도
     // 안 씁니다 — 그건 사람 이름처럼 읽힙니다.
-    speaker: utterance.speaker_name ?? '화자 미확정',
+    speaker: utterance.speaker_name ?? '발언자 미확인',
     speakerNote: speakerNote(utterance.speaker_source, utterance.speaker_confidence),
     overlap: utterance.is_overlap,
     // ⚠️ 아직 분류 안 한 발화는 `null` 이고, 화면은 **아무 말도 안 합니다.**
@@ -119,14 +119,14 @@ export function missingNote(asked: readonly number[], got: readonly Utterance[])
   const found = new Set(got.map((u) => u.id));
   const missing = [...new Set(asked)].filter((id) => !found.has(id));
   if (missing.length === 0) return null;
-  return `${missing.length}건은 이 회의에서 찾지 못했습니다 — 다른 회의의 발화를 가리키고 있을 수 있습니다`;
+  return `${missing.length}건은 이 회의에서 찾지 못했습니다 — 다른 회의의 발언을 가리키고 있을 수 있습니다`;
 }
 
 /** 아무것도 못 받았을 때. 빈 상자를 띄우지 않습니다. */
 export function emptyEvidenceNote(asked: readonly number[]): string {
   return asked.length === 0
-    ? '이 후보에는 근거 발화가 없습니다 — 회의에 없던 내용일 수 있습니다'
-    : '근거 발화를 찾지 못했습니다 — 목록이 오래됐을 수 있습니다. 새로 고쳐 주세요';
+    ? '이 후보에는 근거 발언이 없습니다 — 회의에 없던 내용일 수 있습니다'
+    : '근거 발언을 찾지 못했습니다 — 목록이 오래됐을 수 있습니다. 새로 고쳐 주세요';
 }
 
 /**

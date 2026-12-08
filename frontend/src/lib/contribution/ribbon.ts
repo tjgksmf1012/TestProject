@@ -99,11 +99,11 @@ export function sharedConfidence(values: readonly number[]): number | null {
 export function describeTeamRibbon(confidence: number): string {
   const known = Math.round(Math.min(1, Math.max(0, confidence)) * 100);
   if (known === 0) return '팀 전체 — 아직 아무것도 확인하지 못했습니다';
-  return `팀 전체 — 확신한 몫 ${known}%, 나머지 ${100 - known}%는 모르는 것입니다`;
+  return `팀 전체 — 측정 완료 ${known}%, 나머지 ${100 - known}%는 미측정(모르는 구간)입니다`;
 }
 
 /** 리본 옆에 **글자로** 서는 값 — 「값은 글자로, 그림은 폭이나 개수만」. */
 export function ribbonReading(confidence: number): string {
   const known = Math.round(Math.min(1, Math.max(0, confidence)) * 100);
-  return `확신 ${known}% · 모름 ${100 - known}%`;
+  return `측정 완료 ${known}% · 미측정 ${100 - known}%`;
 }

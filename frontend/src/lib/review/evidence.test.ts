@@ -59,15 +59,15 @@ describe('speakerNote', () => {
   });
 
   it('목소리 추정은 유사도까지 말한다', () => {
-    strictEqual(speakerNote('voiceprint', 0.82), '목소리로 추정한 화자입니다 (유사도 82%)');
+    strictEqual(speakerNote('voiceprint', 0.82), '목소리로 추정한 발언자입니다 (유사도 82%)');
   });
 
   it('유사도가 없으면 지어내지 않는다', () => {
-    strictEqual(speakerNote('voiceprint', null), '목소리로 추정한 화자입니다');
+    strictEqual(speakerNote('voiceprint', null), '목소리로 추정한 발언자입니다');
   });
 
   it('사람이 지정한 것은 그렇게 말한다', () => {
-    strictEqual(speakerNote('manual', null), '사람이 지정한 화자입니다');
+    strictEqual(speakerNote('manual', null), '사람이 지정한 발언자입니다');
   });
 
   it('⭐ 모르는 출처를 조용히 "확정" 으로 그리지 않는다', () => {
@@ -87,7 +87,7 @@ describe('evidenceView', () => {
   it('⭐ 이름이 없으면 지어내지 않는다', () => {
     // `사용자 #3` 같은 것도 안 씁니다 — 사람 이름처럼 읽힙니다.
     const view = evidenceView(utterance({ speaker_name: null, speaker_source: 'diarization' }));
-    strictEqual(view.speaker, '화자 미확정');
+    strictEqual(view.speaker, '발언자 미확인');
     strictEqual(view.speaker.includes('#'), false);
   });
 
@@ -133,7 +133,7 @@ describe('missingNote', () => {
   });
 
   it('중복해서 물은 것을 두 번 세지 않는다', () => {
-    strictEqual(missingNote([9, 9], []), '1건은 이 회의에서 찾지 못했습니다 — 다른 회의의 발화를 가리키고 있을 수 있습니다');
+    strictEqual(missingNote([9, 9], []), '1건은 이 회의에서 찾지 못했습니다 — 다른 회의의 발언을 가리키고 있을 수 있습니다');
   });
 });
 

@@ -246,3 +246,176 @@ def test_parse_korean_due_date() -> None:
     assert parse_korean_due_date("이번 주 금요일까지 완료", today=ref) == "2026-12-11"
     assert parse_korean_due_date("다음 주 수요일까지", today=ref) == "2026-12-16"
     assert parse_korean_due_date("12월 20일까지", today=ref) == "2026-12-20"
+
+
+def test_qwen3_4_tuple_unpack_and_transcribe_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """QA-P0-01 회귀: Qwen3Transcriber 4-tuple 반환 시 ValueError 없이 정상 전사된다."""
+    from contextlib import contextmanager
+
+    from teamflow_ai import streaming_asr
+
+    monkeypatch.setenv("TEAMFLOW_AI_FAKE", "0")
+
+    class _StubQwen3:
+        def transcribe(self, audio, sr, language="ko"):
+            return [
+                (0, 1250, "첫 번째 발언입니다.", 0.94),
+                (1300, 2600, "두 번째 발언입니다.", 0.91),
+            ]
+
+    @contextmanager
+    def _fake_acquire(_model_name: str = "Qwen/Qwen3-ASR-1.7B"):
+        yield _StubQwen3()
+
+    monkeypatch.setattr(streaming_asr, "_acquire_qwen3_asr", _fake_acquire)
+
+    res = streaming_asr.transcribe_audio_file(
+        _make_wav_bytes(1.0),
+        filename="qwen3_test.wav",
+        engine="qwen3",
+        language="ko",
+        diarize=False,
+    )
+    assert res["engine"] == "Qwen/Qwen3-ASR-1.7B"
+    assert len(res["segments"]) == 2
+    assert res["segments"][0]["start_sec"] == 0.0
+    assert res["segments"][0]["end_sec"] == 1.25
+    assert res["segments"][0]["text"] == "첫 번째 발언입니다."
+    assert res["segments"][1]["confidence"] == 0.91
+
+
+def test_utterance_label_13_key_parity_with_backend_vocab() -> None:
+    """QA-P1-02 회귀: backend vocab.UTTERANCE_LABEL 과 AI 패키지 13종 어휘 키가 완전히 일치한다."""
+    import sys
+    from pathlib import Path
+
+    backend_dir = str(Path(__file__).resolve().parents[3] / "backend")
+    if backend_dir not in sys.path:
+        sys.path.insert(0, backend_dir)
+
+    from teamflow.db.vocab import UTTERANCE_LABEL
+    from teamflow_ai.intelligence import UTTERANCE_LABELS
+
+    assert set(UTTERANCE_LABELS) == set(UTTERANCE_LABEL.keys())
+    assert len(UTTERANCE_LABELS) == 13
+
+
+def test_utterance_in_accepts_none_id_across_all_analysis_routes() -> None:
+    """QA-P1-04 회귀: id=None 인 발화가 와도 422/500 없이 순번 ID 로 안전 정규화된다."""
+    client = TestClient(hub_app)
+    utts = [
+        {"id": None, "speaker": "김민수", "text": "배포 일정을 금요일로 확정했습니다."},
+        {"id": None, "speaker": "이하늘", "text": "금요일까지 제가 테스트 작성하겠습니다."},
+    ]
+    r1 = client.post("/v1/analyze/utterances", json={"utterances": utts, "mode": "fake"})
+    assert r1.status_code == 200
+    assert [it["id"] for it in r1.json()["items"]] == [1, 2]
+
+    r2 = client.post("/v1/analyze/inefficiency", json={"utterances": utts, "use_semantic": False})
+    assert r2.status_code == 200
+
+    r3 = client.post("/v1/analyze/meeting", json={"utterances": utts, "mode": "fake"})
+    assert r3.status_code == 200
+    assert r3.json()["decisions"]
+
+
+def test_semantic_qa_default_refusal_blocks_unrelated_question() -> None:
+    """QA-P1-03 회귀: min_score 생략 시에도 무관한 질문에는 grounded=False 로 거부한다."""
+    client = TestClient(hub_app)
+    corpus = [
+        {
+            "id": 1,
+            "meeting_id": 10,
+            "meeting_title": "아키텍처 회의",
+            "speaker": "김민수",
+            "text": "데이터베이스는 SQLite WAL 모드로 운영하기로 결정했습니다.",
+        }
+    ]
+    res = client.post(
+        "/v1/search/qa",
+        json={
+            "question": "오늘 점심 짜장면과 짬뽕 중 무엇이 맛있나요?",
+            "corpus": corpus,
+            "use_llm": False,
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["grounded"] is False
+    assert body["citations"] == []
+
+
+@pytest.mark.anyio
+async def test_hub_asgi_transport_http_contract() -> None:
+    """QA-P2-17 회귀: 실제 httpx.ASGITransport 로 AI Hub HTTP 계약 전 엔드포인트를 검증한다."""
+    import httpx
+
+    transport = httpx.ASGITransport(app=hub_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://ai-hub.local") as ac:
+        h = await ac.get("/health")
+        assert h.status_code == 200
+        assert h.json()["status"] == "ok"
+
+        g = await ac.get("/v1/gpu/status")
+        assert g.status_code == 200
+        assert "gpu" in g.json()
+
+        tr = await ac.post(
+            "/v1/translate",
+            json={
+                "text": "테스트 번역",
+                "source_lang": "ko",
+                "target_lang": "en",
+                "engine": "fake",
+            },
+        )
+        assert tr.status_code == 200
+        assert tr.json()["translated_text"]
+
+        qa = await ac.post(
+            "/v1/search/qa",
+            json={
+                "question": "인증 방식",
+                "corpus": [
+                    {"id": 1, "speaker": "김민수", "text": "인증 방식은 세션 쿠키입니다."}
+                ],
+                "min_score": 0.1,
+                "use_llm": False,
+            },
+        )
+        assert qa.status_code == 200
+        assert qa.json()["grounded"] is True
+
+        ineff = await ac.post(
+            "/v1/analyze/inefficiency",
+            json={
+                "utterances": [
+                    {
+                        "id": 1,
+                        "speaker": "김민수",
+                        "text": "일정 확인했나요?",
+                        "start_sec": 0.0,
+                        "end_sec": 2.0,
+                    },
+                ],
+                "use_semantic": False,
+            },
+        )
+        assert ineff.status_code == 200
+        assert "signals" in ineff.json()
+
+        brief = await ac.post(
+            "/v1/brief/pre-meeting",
+            json={"project_name": "TeamFlow", "overdue_tasks": [{"id": 1, "title": "API"}]},
+        )
+        assert brief.status_code == 200
+        assert brief.json()["bullets"]
+
+        draft = await ac.post(
+            "/v1/draft/chat-to-task",
+            json={"message_text": "@김민수 내일까지 로그인 점검", "member_names": ["김민수"]},
+        )
+        assert draft.status_code == 200
+        assert draft.json()["suggested_assignee_hint"] == "김민수"

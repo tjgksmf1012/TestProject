@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom';
+import { Link, useInRouterContext } from 'react-router-dom';
 import type { PreMeetingBrief } from '../api/hooks.ts';
 
 interface PreMeetingBriefCardProps {
@@ -6,6 +6,42 @@ interface PreMeetingBriefCardProps {
   brief: PreMeetingBrief | undefined;
   defaultOpen?: boolean;
   compact?: boolean;
+  onNavigate?: (to: string) => void;
+}
+
+function BriefNavChip({
+  to,
+  label,
+  inRouter,
+  onNavigate,
+}: {
+  to: string;
+  label: string;
+  inRouter: boolean;
+  onNavigate?: (to: string) => void;
+}) {
+  if (inRouter) {
+    return (
+      <Link className="chip chip--evidence" to={to}>
+        {label}
+      </Link>
+    );
+  }
+  return (
+    <a
+      className="chip chip--evidence"
+      href={`/app${to}`}
+      onClick={(e) => {
+        if (!onNavigate || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+          return;
+        }
+        e.preventDefault();
+        onNavigate(to);
+      }}
+    >
+      {label}
+    </a>
+  );
 }
 
 /**
@@ -17,7 +53,9 @@ export function PreMeetingBriefCard({
   brief,
   defaultOpen = false,
   compact = false,
+  onNavigate,
 }: PreMeetingBriefCardProps) {
+  const inRouter = useInRouterContext();
   if (!brief || brief.bullets.length === 0) return null;
 
   return (
@@ -43,22 +81,22 @@ export function PreMeetingBriefCard({
               (b.meeting_ids && b.meeting_ids.length > 0)) && (
               <div className="ai-brief-card__links">
                 {(b.task_ids ?? []).slice(0, 4).map((tid) => (
-                  <Link
+                  <BriefNavChip
                     key={`task-${tid}`}
-                    className="chip chip--evidence"
                     to={`/project/${projectId}/kanban?task=${tid}`}
-                  >
-                    업무 #{tid}
-                  </Link>
+                    label={`업무 #${tid}`}
+                    inRouter={inRouter}
+                    onNavigate={onNavigate}
+                  />
                 ))}
                 {(b.meeting_ids ?? []).slice(0, 3).map((mid) => (
-                  <Link
+                  <BriefNavChip
                     key={`meeting-${mid}`}
-                    className="chip chip--evidence"
                     to={`/meeting/${mid}/review`}
-                  >
-                    회의 #{mid}
-                  </Link>
+                    label={`회의 #${mid}`}
+                    inRouter={inRouter}
+                    onNavigate={onNavigate}
+                  />
                 ))}
               </div>
             )}

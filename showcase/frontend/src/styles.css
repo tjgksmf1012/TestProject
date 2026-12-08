@@ -105,82 +105,9 @@ body,
   overflow: hidden;
 }
 
-.mobile-telemetry-btn {
-  display: none;
-}
-
 .theme-btn {
   min-width: 34px;
   padding: 0 8px;
-}
-
-@media (max-width: 1120px) {
-  .studio {
-    grid-template-columns: 212px minmax(0, 1fr);
-  }
-  .telemetry {
-    display: none;
-  }
-  .telemetry.is-open {
-    display: flex;
-    border-left: none;
-    border-top: 1px solid var(--line);
-    grid-column: 1 / -1;
-  }
-  .mobile-telemetry-btn {
-    display: inline-flex;
-  }
-}
-
-/* VIS-001 (P0): <=900px 모바일 및 720x450(200% 확대)에서 스테이지 0px 붕괴 방지 */
-@media (max-width: 900px), (max-height: 520px) {
-  .studio {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto minmax(0, 1fr);
-    height: auto;
-    min-height: 100dvh;
-    overflow: visible;
-  }
-  .rail {
-    border-right: none;
-    border-bottom: 1px solid var(--line);
-    padding: 10px 12px;
-    overflow: visible;
-  }
-  .rail__nav {
-    display: flex;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    gap: 6px;
-    padding-bottom: 4px;
-    scrollbar-width: thin;
-  }
-  .nav-btn {
-    width: auto;
-    flex: 0 0 auto;
-    white-space: nowrap;
-    gap: 8px;
-    min-height: 44px;
-    padding: 8px 12px;
-  }
-  .rail__gpu {
-    display: none;
-  }
-  .stage {
-    overflow: visible;
-    padding: 16px 14px 36px;
-  }
-  .telemetry {
-    display: none;
-  }
-  .telemetry.is-open {
-    display: flex;
-    border-left: none;
-    border-top: 1px solid var(--line);
-  }
-  .mobile-telemetry-btn {
-    display: inline-flex;
-  }
 }
 
 /* Left Rail */
@@ -610,8 +537,20 @@ body,
 }
 
 :root[data-theme='light'] .live-stage {
-  background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
-  color: #f8fafc;
+  background: linear-gradient(180deg, #eef2ff 0%, #f8fafc 100%);
+  color: #0f172a;
+}
+
+:root[data-theme='light'] .live-stage__orig {
+  color: #0f172a;
+}
+
+:root[data-theme='light'] .live-stage__orig.is-partial {
+  color: #334155;
+}
+
+:root[data-theme='light'] .live-stage__trans {
+  color: #0369a1;
 }
 
 .live-stage__orig {
@@ -864,6 +803,91 @@ body,
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.btn.mobile-telemetry-btn {
+  display: none;
+}
+
+@media (max-width: 1120px) {
+  .studio {
+    grid-template-columns: 212px minmax(0, 1fr);
+  }
+  .telemetry {
+    display: none;
+  }
+  .telemetry.is-open {
+    display: flex;
+    border-left: none;
+    border-top: 1px solid var(--line);
+    grid-column: 1 / -1;
+  }
+  .btn.mobile-telemetry-btn {
+    display: inline-flex;
+  }
+}
+
+/* VIS-001 (P0): <=900px 모바일 및 720x450(200% 확대)에서 스테이지 0px 붕괴 및 가로 넘침 방지 */
+@media (max-width: 900px), (max-height: 520px) {
+  .studio {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+  .rail {
+    min-width: 0;
+    max-width: 100%;
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+    padding: 10px 12px;
+    gap: 8px;
+    overflow: visible;
+  }
+  .brand-bar {
+    padding: 0 2px 4px;
+  }
+  .rail__nav {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    max-width: 100%;
+    overflow-x: auto;
+    gap: 6px;
+    padding-bottom: 4px;
+    scrollbar-width: thin;
+  }
+  .nav-btn {
+    width: auto;
+    flex: 0 0 auto;
+    white-space: nowrap;
+    gap: 8px;
+    min-height: 40px;
+    padding: 6px 12px;
+  }
+  .rail__gpu {
+    display: none;
+  }
+  .stage {
+    min-width: 0;
+    max-width: 100%;
+    overflow: visible;
+    padding: 14px 14px 36px;
+  }
+  .telemetry {
+    display: none;
+  }
+  .telemetry.is-open {
+    display: flex;
+    min-width: 0;
+    max-width: 100%;
+    border-left: none;
+    border-top: 1px solid var(--line);
+  }
+  .btn.mobile-telemetry-btn {
+    display: inline-flex;
+  }
 }
 
 @media (hover: none), (pointer: coarse) {

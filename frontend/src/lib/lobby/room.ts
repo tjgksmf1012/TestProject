@@ -332,7 +332,7 @@ function messageFor(verdict: TrackVerdict, track: TrackHealth | undefined): stri
 
   switch (verdict) {
     case 'unknown':
-      return '트랙 상태를 못 받았습니다 — 참가 여부를 알 수 없습니다';
+      return '녹음 상태를 못 받았습니다 — 참가 여부를 알 수 없습니다';
     case 'not_joined':
       return '아직 참가하지 않았습니다';
     case 'healthy':
@@ -343,9 +343,9 @@ function messageFor(verdict: TrackVerdict, track: TrackHealth | undefined): stri
       // ⚠️ "0" 이 아니라 "측정 불가" 다. 이 구분이 이 프로젝트의 전부다.
       return percent === null
         ? '녹음을 쓸 수 없습니다 — 이 사람의 발언량은 측정할 수 없습니다'
-        : `커버리지 ${percent}% — 이 사람의 발언량은 측정할 수 없습니다`;
+        : `녹음 완성도 ${percent}% — 이 사람의 발언량은 측정할 수 없습니다`;
     case 'finished':
-      return percent === null ? '녹음 종료' : `녹음 종료 (커버리지 ${percent}%)`;
+      return percent === null ? '녹음 완료' : `녹음 완료 (${percent}%)`;
   }
 }
 
@@ -578,15 +578,15 @@ export function describeCaptureMode(mode: string | null | undefined): CaptureMod
       title: '기기 한 대로 같이 녹음',
       summary: '한 자리에 모여 이 기기 마이크로 회의 전체를 녹음합니다.',
       speakerNote:
-        '개인 성문은 저장하지 않고, 목소리 흐름에 따라 사람 1·사람 2… 형태로 대화 내용을 자동 분류합니다.',
+        '개인 목소리 정보는 저장하지 않고, 목소리 흐름에 따라 사람 1·사람 2… 형태로 대화 내용을 자동 분류합니다.',
     };
   }
   return {
     mode: 'multitrack',
     badge: '온라인 통화',
     title: '각자 기기에서 녹음',
-    summary: '참여자 각자의 기기(트랙)에서 음성을 받아 누가 말했는지 바로 기록합니다.',
-    speakerNote: '이미 어느 계정의 음성인지 알고 있으므로 별도 목소리 분석·성문 수집이 필요 없습니다.',
+    summary: '참여자 각자의 기기에서 음성을 받아 누가 말했는지 바로 기록합니다.',
+    speakerNote: '이미 어느 계정의 음성인지 알고 있으므로 별도 목소리 분석·저장이 필요 없습니다.',
   };
 }
 
@@ -682,15 +682,15 @@ export function lobbyPhase(status: string | null | undefined): LobbyPhase {
     case 'confirmed':
       return {
         canStart: false,
-        note: '검토까지 끝난 회의입니다. 아래는 그때 남은 트랙 기록입니다.',
+        note: '검토까지 끝난 회의입니다. 아래는 그때 남은 녹음 기록입니다.',
         go: { label: '칸반 보기', screen: 'kanban' },
       };
     case 'failed':
       return {
         canStart: false,
-        // 홈이 "트랙이 온전한지 확인하세요" 라고 보낸 그 말을 **여기서**
+        // 홈이 "녹음 파일이 온전한지 확인하세요" 라고 보낸 그 말을 **여기서**
         // 이어받습니다. 확인할 것은 바로 아래 참가자 상태입니다.
-        note: '처리에 실패했습니다. 아래 트랙이 온전한지 확인하세요 — 트랙이 짧거나 끊겼으면 그게 원인일 수 있습니다.',
+        note: '처리에 실패했습니다. 아래 녹음이 온전한지 확인하세요 — 녹음이 짧거나 끊겼으면 그게 원인일 수 있습니다.',
         go: null,
       };
     default:
@@ -760,7 +760,7 @@ export function verdictView(status: MemberStatus, canStart: boolean): VerdictVie
     not_joined: '대기',
     healthy: '녹음 중',
     at_risk: '끊김',
-    broken: '못 씀',
+    broken: '녹음 불완전',
     finished: '종료',
   };
   return { word: WORD[status.verdict], message: status.message };
@@ -802,7 +802,7 @@ export function meetingTitleProblem(raw: string): string | null {
  */
 export const REPROCESS_CONFIRM =
   '이 회의를 처음부터 다시 처리합니다.\n' +
-  '앞서 만들어진 발화·업무 후보·결정은 지워지고 새로 만들어집니다.\n' +
+  '앞서 만들어진 발언·업무 후보·결정은 지워지고 새로 만들어집니다.\n' +
   '계속할까요?';
 
 /**
@@ -839,11 +839,11 @@ export function discardAffordance(status: string, trackCount: number): DiscardAf
   if (trackCount > 0) {
     return {
       can: false,
-      why: `녹음이 ${trackCount}건 담겨 있어 무를 수 없습니다 — 내 녹음을 지우려면 설정의 「내 녹음과 성문 지우기」를 쓰세요.`,
+      why: `녹음이 ${trackCount}건 담겨 있어 취소할 수 없습니다 — 내 녹음을 지우려면 설정의 「내 녹음 지우기」를 쓰세요.`,
     };
   }
   if (status !== 'pending' && status !== 'recording') {
-    return { can: false, why: '이미 처리에 들어간 회의는 무를 수 없습니다.' };
+    return { can: false, why: '이미 처리에 들어간 회의는 취소할 수 없습니다.' };
   }
   return { can: true, why: null };
 }

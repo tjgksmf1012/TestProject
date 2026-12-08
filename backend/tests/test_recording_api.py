@@ -37,6 +37,19 @@ CHUNK = b"\x1a\x45\xdf\xa3" + b"opus-payload" * 100  # 대충 1.2KB
 # ══════════════════════════════════════════════════════════════
 
 
+@pytest.fixture(autouse=True)
+def _isolate_plaintext_chunk_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """운영 `.env` 의 AUDIO_ENCRYPTION_SECRET 이 평문 바이트 단위 테스트에 스며들지 않도록 격리."""
+    from teamflow.audio import chunk_store as cs
+
+    plain_settings = Settings(
+        _env_file=None,
+        environment="test",
+        audio_encryption_secret="",
+    )
+    monkeypatch.setattr(cs, "get_settings", lambda: plain_settings)
+
+
 @pytest.fixture
 def store(tmp_path: Path) -> ChunkStore:
     return ChunkStore(root=tmp_path / "audio")

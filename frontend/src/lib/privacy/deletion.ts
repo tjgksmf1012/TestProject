@@ -46,13 +46,13 @@ export interface RevokeResult {
 export function whatGetsDeleted(): string[] {
   return [
     '내 목소리가 녹음된 원본 파일 (이 프로젝트의 모든 회의)',
-    '내 성문 — 목소리로 나를 알아보는 데 쓰는 데이터',
+    '내 목소리 특징 자료 — 목소리로 나를 알아보는 데 쓰는 데이터',
   ];
 }
 
 export function whatRemains(): string[] {
   return [
-    '회의록의 발화 텍스트 — 다른 참석자의 회의록이기도 합니다',
+    '회의록의 발언 텍스트 — 다른 참석자의 회의록이기도 합니다',
     '칸반 업무와 기여 기록 — 음성이 아니라 작업 기록입니다',
   ];
 }
@@ -82,8 +82,8 @@ export function whatHappensToMyScore(): string {
  */
 export function confirmPrompt(): string {
   return (
-    '내 녹음 원본과 성문을 지웁니다.\n\n' +
-    '되돌릴 수 없습니다. 회의록의 발화 텍스트는 남습니다.\n\n' +
+    '내 녹음 원본과 목소리 특징 자료를 지웁니다.\n\n' +
+    '되돌릴 수 없습니다. 회의록의 발언 텍스트는 남습니다.\n\n' +
     '계속할까요?'
   );
 }
@@ -139,7 +139,7 @@ export function describeOutcome(result: RevokeResult): DeletionOutcome {
   const parts: string[] = [];
   if (result.deleted_assets > 0) parts.push(`녹음 원본 ${result.deleted_assets}건`);
   if (result.revoked_voiceprints > 0) {
-    parts.push(`성문 ${result.revoked_voiceprints}건`);
+    parts.push(`목소리 특징 자료 ${result.revoked_voiceprints}건`);
   }
   return {
     text:

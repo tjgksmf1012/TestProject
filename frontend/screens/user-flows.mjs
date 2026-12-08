@@ -145,7 +145,7 @@ export async function exerciseUserFlows(browser, base) {
     for (const box of await optional.all()) assert.equal(await box.isChecked(), false);
     await lobby.close();
     const consentUrl = `${base}/api/meetings/${meetingId}/consent`;
-    await page.getByLabel('회의 녹음과 전사에 동의합니다').click();
+    await page.getByLabel('회의 녹음과 텍스트 변환에 동의합니다').click();
     for (const [ctx, consented] of [[teammate, false], [third, true]]) {
       assert.equal((await ctx.request.post(consentUrl, { data: { consent_type: 'recording', consented } })).status(), 200);
     }
@@ -158,7 +158,7 @@ export async function exerciseUserFlows(browser, base) {
     await enter.waitFor();
     await page.waitForFunction(() => document.querySelector('[aria-describedby="room-consent-help"]')?.getAttribute('aria-disabled') === 'false');
     await enter.click();
-    const record = page.frameLocator('iframe[title="개별 트랙 녹음"]');
+    const record = page.frameLocator('iframe[title="참여자별 음성 녹음"]');
     const call = page.frameLocator('iframe[title="실제 음성 통화"]');
     const peer = await teammate.newPage();
     await peer.goto(`${base}/call.html?meeting=${meetingId}`);
@@ -220,12 +220,12 @@ export async function exerciseUserFlows(browser, base) {
     assert.equal(await page.locator('body').evaluate((body) => getComputedStyle(body).pointerEvents), 'auto');
     await page.getByRole('link', { name: '칸반', exact: true }).click();
     const filter = page.getByRole('combobox', { name: '담당자별 필터' });
-    assert.match(await filter.innerText(), /전체 담당자/);
+    assert.match(await filter.innerText(), /담당자: 전체/);
     await filter.click();
     await page.getByRole('option').filter({ hasText: '김민수' }).click();
     assert.match(await filter.innerText(), /김민수/);
     await filter.click();
-    await page.getByRole('option').filter({ hasText: '전체 담당자' }).click();
+    await page.getByRole('option').filter({ hasText: '담당자: 전체' }).click();
     await page.getByRole('button', { name: '회의 창 다시 열기', exact: true }).click();
     assert.equal(await frame.evaluate(() => window.__sameRecordingFrame), true);
     await record.getByText('녹음 중', { exact: true }).waitFor();
@@ -357,7 +357,7 @@ export async function exerciseUserFlows(browser, base) {
     await mateChat.goto(`${base}/app/project/1/chat`);
     await mateChat.locator('.tf-chat-channel-btn', { hasText: '스모크대화' }).click();
     await mateChat.getByText('스모크 이미지 첨부 확인').waitFor({ timeout: 10000 });
-    await mateChat.getByText(/나를 부른 글 \d+건/).waitFor({ timeout: 10000 });
+    await mateChat.getByText(/나를 멘션한 글 \d+건/).waitFor({ timeout: 10000 });
 
     await spaChat.locator('.tf-chat-composer input[type="file"]').setInputFiles({
       name: 'spa-smoke.png',
@@ -383,7 +383,7 @@ export async function exerciseUserFlows(browser, base) {
     await okChip.waitFor({ state: 'detached', timeout: 10000 });
 
     await spaChat.locator('.tf-chat-channel-btn', { hasText: '스모크음성방' }).click();
-    await spaChat.getByRole('button', { name: '새 회의 로비 열기', exact: true }).click();
+    await spaChat.getByRole('button', { name: '새 회의 시작', exact: true }).click();
     await spaChat.waitForURL(/\/app\/meeting\/\d+\/lobby/, { timeout: 10000 });
     await spaChat.close();
     await mateChat.close();

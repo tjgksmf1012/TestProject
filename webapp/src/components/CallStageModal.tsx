@@ -893,6 +893,7 @@ function MeetingRoom({
               <button
                 type="button"
                 className="btn btn--secondary btn--sm"
+                aria-label="회의 창 다시 열기"
                 onClick={() => publish({ ...state, minimized: false })}
               >
                 다시 열기
@@ -1269,6 +1270,10 @@ function MeetingRoom({
                       projectId={state.projectId}
                       brief={preBrief.data}
                       compact
+                      onNavigate={(to) => {
+                        publish({ ...state, minimized: true });
+                        onNavigate?.(to);
+                      }}
                     />
 
                     <div className="dc-prejoin-actions">

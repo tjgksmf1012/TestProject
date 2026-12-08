@@ -539,11 +539,11 @@ describe('회의 국면 — 로비가 「시작 전」을 그릴지 「끝난 �
   });
 
   it('⭐ 실패한 회의는 **실패라고 말한다** — 홈이 보낸 말을 이어받는다', () => {
-    // 홈: "처리에 실패했습니다 — 트랙이 온전한지 확인하세요"
+    // 홈: "처리에 실패했습니다 — 녹음 파일이 온전한지 확인하세요"
     // → 도착한 화면에 「실패」라는 낱말이 **한 번도 없었습니다.**
     const note = lobbyPhase('failed').note ?? '';
     strictEqual(/실패/.test(note), true, '실패를 말하지 않습니다');
-    strictEqual(/트랙/.test(note), true, '무엇을 확인하라는 것인지 안 말합니다');
+    strictEqual(/녹음/.test(note), true, '무엇을 확인하라는 것인지 안 말합니다');
   });
 
   it('⚠️ 막았으면 **갈 곳을 준다** — 실패만 예외이고 그건 확인할 것이 이 화면에 있어서다', () => {
@@ -591,12 +591,12 @@ describe('참가자 낱말 — 끝난 회의의 「대기」는 거짓말이다 
 
   it('참가한 사람의 낱말과 문장은 국면과 무관하게 그대로다', () => {
     for (const canStart of [true, false]) {
-      strictEqual(verdictView(status('finished', '녹음 종료 (커버리지 92%)'), canStart).word, '종료');
+      strictEqual(verdictView(status('finished', '녹음 완료 (92%)'), canStart).word, '종료');
       strictEqual(
-        verdictView(status('finished', '녹음 종료 (커버리지 92%)'), canStart).message,
-        '녹음 종료 (커버리지 92%)',
+        verdictView(status('finished', '녹음 완료 (92%)'), canStart).message,
+        '녹음 완료 (92%)',
       );
-      strictEqual(verdictView(status('broken', '못 씀'), canStart).word, '못 씀');
+      strictEqual(verdictView(status('broken', '녹음 불완전'), canStart).word, '녹음 불완전');
       strictEqual(verdictView(status('at_risk', '끊김'), canStart).word, '끊김');
       strictEqual(verdictView(status('healthy', '녹음 중'), canStart).word, '녹음 중');
     }
@@ -807,7 +807,7 @@ describe('빈 회의를 무르기 (결함 320)', () => {
     strictEqual(a.can, false);
     ok(/녹음이 1건/.test(a.why ?? ''), a.why ?? '');
     // 막았으면 갈 곳을 줍니다 — 개인정보 파기는 **다른 문**입니다.
-    ok(/내 녹음과 성문 지우기/.test(a.why ?? ''), a.why ?? '');
+    ok(/내 녹음 지우기/.test(a.why ?? ''), a.why ?? '');
   });
 
   it('⚠️ 상태가 아니라 **트랙 수**를 먼저 본다 — pending 인데 트랙이 붙은 회의', () => {

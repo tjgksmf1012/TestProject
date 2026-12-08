@@ -1634,8 +1634,8 @@ details.disc > .disc__body {
      건너뜁니다. 이제 제목은 제 크기만 쓰고, 남는 폭은 **날짜 칸 뒤**로
      보냅니다. 오른쪽 셋(리본·%·행동)은 그대로 끝에 붙어 있어 세로로
      훑을 때 우측 끝이 흔들리지 않습니다 (v2 F6 의 결정). */
-  grid-template-columns: 7.5rem minmax(0, max-content) minmax(6.25rem, 1fr) 16.25rem 3.75rem 8.75rem;
-  gap: var(--sp-6);
+  grid-template-columns: 7.5rem minmax(0, max-content) minmax(6.25rem, 1fr) 11.5rem minmax(5.5rem, max-content) 8.75rem;
+  gap: var(--sp-5);
   align-items: center;
   padding: var(--sp-4) var(--sp-3);
   border-radius: var(--r-sm);
@@ -1655,7 +1655,7 @@ details.disc > .disc__body {
   text-overflow: ellipsis;
 }
 .mrow__title { font-weight: var(--fw-medium); }
-.mrow__date, .mrow__cov { font-size: var(--fs-12); color: var(--c-ink-muted); }
+.mrow__date, .mrow__cov { font-size: var(--fs-12); color: var(--c-ink-muted); white-space: nowrap; }
 .mrow__action { text-align: right; }
 .mrow__none { font-family: var(--font-mono); color: var(--c-ink-faint); }
 .mrow__action .btn { text-decoration: none; }
@@ -1684,7 +1684,7 @@ details.disc > .disc__body {
    모두에서 유지되므로 세로 스캔도 살아 있습니다. */
 @media (max-width: 84rem) and (min-width: 64rem) {
   .tf-home-panes .mrow {
-    grid-template-columns: 6.25rem minmax(9rem, 1.5fr) minmax(5rem, 0.8fr) 9.5rem 3rem 6.25rem;
+    grid-template-columns: 6.25rem minmax(8rem, 1.4fr) minmax(5rem, 0.8fr) 7.5rem max-content 6.5rem;
     gap: var(--sp-3);
   }
 }

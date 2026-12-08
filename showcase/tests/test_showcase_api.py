@@ -166,3 +166,127 @@ def test_showcase_all_analysis_labs() -> None:
     )
     assert d_res.status_code == 200
     assert d_res.json()["has_duplicate_warning"] is True
+
+
+def test_showcase_session_cookie_idor_isolation() -> None:
+    """QA-P1-06 회귀: 다른 브라우저 세션은 타인의 실행 이력 조회·상세·내보내기가 차단된다."""
+    c_a = TestClient(showcase_app)
+    c_b = TestClient(showcase_app)
+
+    # 세션 A 가 STT 실행 생성
+    r = c_a.post(
+        "/api/showcase/stt/file",
+        files={"file": ("a.wav", _wav_bytes(0.8), "audio/wav")},
+        data={"engine": "fake", "language": "ko", "diarize": "false"},
+    )
+    assert r.status_code == 200
+    run_id = r.json()["run_id"]
+    assert "showcase_session" in c_a.cookies
+
+    # 세션 A 는 본인 실행을 목록·상세·내보내기에서 모두 볼 수 있다
+    assert any(it["id"] == run_id for it in c_a.get("/api/showcase/runs").json()["runs"])
+    assert c_a.get(f"/api/showcase/runs/{run_id}").status_code == 200
+    assert c_a.get(f"/api/showcase/runs/{run_id}/export?fmt=json").status_code == 200
+
+    # 세션 B 는 타 세션의 실행이 목록에 보이지 않고, 상세·내보내기 모두 404 차단된다
+    assert not any(it["id"] == run_id for it in c_b.get("/api/showcase/runs").json()["runs"])
+    assert c_b.get(f"/api/showcase/runs/{run_id}").status_code == 404
+    assert c_b.get(f"/api/showcase/runs/{run_id}/export?fmt=json").status_code == 404
+
+
+def test_showcase_translate_export_includes_translations_and_blocks_srt() -> None:
+    """QA-P2-02/03 회귀: 번역 실행 내보내기에 TranslationRecord 가 포함되고 비-STT SRT 는 400."""
+    client = TestClient(showcase_app)
+    tr = client.post(
+        "/api/showcase/translate",
+        json={
+            "text": "팀플로우 번역 내보내기 검증 문장",
+            "source_lang": "ko",
+            "target_lang": "en",
+            "engine": "fake",
+        },
+    )
+    assert tr.status_code == 200
+    run_id = tr.json()["run_id"]
+
+    # JSON 내보내기 + attachment 헤더 + translations 포함
+    js = client.get(f"/api/showcase/runs/{run_id}/export?fmt=json")
+    assert js.status_code == 200
+    assert "attachment" in js.headers.get("content-disposition", "")
+    jbody = js.json()
+    assert len(jbody["translations"]) == 1
+    assert jbody["translations"][0]["source_text"] == "팀플로우 번역 내보내기 검증 문장"
+
+    # Markdown 내보내기에도 번역 원문·결과 포함
+    md = client.get(f"/api/showcase/runs/{run_id}/export?fmt=md")
+    assert md.status_code == 200
+    assert "팀플로우 번역 내보내기 검증 문장" in md.text
+    assert "## 번역 결과" in md.text
+
+    # 비-STT 실행에 fmt=srt 요청 시 HTTP 400
+    srt = client.get(f"/api/showcase/runs/{run_id}/export?fmt=srt")
+    assert srt.status_code == 400
+
+    # translate/compare 도 AiRun 에 저장되고 내보내기 가능
+    cmp_r = client.post(
+        "/api/showcase/translate/compare",
+        json={
+            "text": "비교 번역 테스트",
+            "source_lang": "ko",
+            "target_lang": "en",
+            "engines": ["fake"],
+        },
+    )
+    assert cmp_r.status_code == 200
+    assert cmp_r.json()["run_id"]
+    cmp_detail = client.get(f"/api/showcase/runs/{cmp_r.json()['run_id']}")
+    assert cmp_detail.status_code == 200
+    assert len(cmp_detail.json()["translations"]) == 1
+
+
+def test_showcase_safe_uuid_upload_filename_health_alias_and_samples(tmp_path: Path) -> None:
+    """QA-P1-10 & SCFE-006 회귀: 업로드 경로 순회/원본 파일명 차단, /health 및 샘플 오디오 제공."""
+    client = TestClient(showcase_app)
+    assert client.get("/health").status_code == 200
+
+    # 악성 경로 순회 + 한글 파일명 업로드
+    r = client.post(
+        "/api/showcase/stt/file",
+        files={"file": ("../../악성_한글_경로.wav", _wav_bytes(0.8), "audio/wav")},
+        data={"engine": "fake", "language": "ko", "diarize": "false"},
+    )
+    assert r.status_code == 200
+    upload_dir = tmp_path / "uploads"
+    saved_names = [p.name for p in upload_dir.glob("*") if p.is_file()]
+    assert len(saved_names) == 1
+    assert "악성" not in saved_names[0]
+    assert ".." not in saved_names[0]
+
+    # 프리셋 샘플 오디오 다운로드 제공 (fresh clone 합성 폴백 포함)
+    presets_payload = client.get("/api/showcase/presets").json()
+    sample_files = presets_payload["sample_audio_files"]
+    assert sample_files
+    fname = sample_files[0]
+    s_res = client.get(f"/api/showcase/samples/{fname}")
+    assert s_res.status_code == 200
+    assert s_res.content[:4] == b"RIFF"
+
+
+def test_showcase_csrf_origin_block_and_gpu_unload_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """QA-P1-07 & QA-P2-01 회귀: 타 오리진 POST 403 차단 및 GPU 언로드 비활성화 가드."""
+    client = TestClient(showcase_app)
+
+    # 교차 출처 CSRF 차단
+    evil = client.post(
+        "/api/showcase/translate",
+        headers={"Origin": "https://evil.example.com"},
+        json={"text": "차단돼야 함", "source_lang": "ko", "target_lang": "en", "engine": "fake"},
+    )
+    assert evil.status_code == 403
+
+    # SHOWCASE_ALLOW_GPU_UNLOAD=0 일 때 언로드 차단
+    monkeypatch.setenv("SHOWCASE_ALLOW_GPU_UNLOAD", "0")
+    un = client.post("/api/showcase/gpu/unload")
+    assert un.status_code == 403

@@ -28,7 +28,7 @@ _KIND_LABEL: dict[str, str] = {
     "task_start": "시작",
     "task_due": "마감",
     "meeting_planned": "예정된 회의",
-    "meeting_held": "연 회의",
+    "meeting_held": "진행한 회의",
     "project_due": "프로젝트 마감",
 }
 

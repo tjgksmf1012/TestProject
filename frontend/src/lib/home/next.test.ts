@@ -186,11 +186,11 @@ describe('nextStepFor', () => {
     }
   });
 
-  it('⭐ 실패한 회의는 트랙을 확인하게 보낸다', () => {
-    // 실패의 가장 흔한 원인이 트랙이 비었거나 망가진 것이다.
+  it('⭐ 실패한 회의는 녹음을 확인하게 보낸다', () => {
+    // 실패의 가장 흔한 원인이 녹음이 비었거나 망가진 것이다.
     const step = nextStepFor(meeting({ status: 'failed' }), 4);
     strictEqual((step.href ?? '').includes('lobby.html'), true);
-    strictEqual(step.reason.includes('트랙'), true);
+    strictEqual(step.reason.includes('녹음'), true);
   });
 
   it('⭐ 모르는 상태를 숨기지 않는다', () => {
@@ -352,7 +352,7 @@ describe('meetingWhen · describeMeetingWhen — 이 회의는 언제인가 (결
       status: 'pending', started_at: '2026-09-01T01:00:00Z', scheduled_at: null,
     }), 4);
     strictEqual(step.actionable, true);
-    strictEqual(step.label, '회의 로비로');
+    strictEqual(step.label, '회의 대기실로');
   });
 
   /*
@@ -371,7 +371,7 @@ describe('meetingWhen · describeMeetingWhen — 이 회의는 언제인가 (결
     strictEqual(/시작합니다/.test(step.reason), false, step.reason);
     ok(/마친|남은/.test(step.reason), step.reason);
     strictEqual(step.actionable, true);
-    strictEqual(step.label, '회의 로비로');
+    strictEqual(step.label, '회의 대기실로');
   });
 
   /* ⚠️ 제목을 좁혔습니다 — 예전에는 「아직 아무도 안 마쳤으면」이었는데,
@@ -410,7 +410,7 @@ describe('meetingWhen · describeMeetingWhen — 이 회의는 언제인가 (결
     strictEqual(/시작합니다/.test(step.reason), false, step.reason);
     ok(/2명/.test(step.reason), step.reason);
     strictEqual(step.actionable, true);
-    strictEqual(step.label, '회의 로비로');
+    strictEqual(step.label, '회의 대기실로');
   });
 
   /* ⚠️ **「소리가 오고 있다」고 말하면 안 됩니다** — 트랙의 `recording` 은
@@ -614,9 +614,9 @@ describe('리본 옆의 값에는 이름이 붙는다 (결함 336)', () => {
   // 라고만 적었습니다. 축 이름이 `aria-label` 에만 있어서 **낭독기가
   // 눈보다 많이 알고** 있었습니다.
   it('⭐ 눈에 보이는 값이 무엇의 값인지 말한다', () => {
-    strictEqual(coverageReading(0.8), '커버리지 80%');
-    strictEqual(coverageReading(1), '커버리지 100%');
-    strictEqual(coverageReading(0), '커버리지 0%');
+    strictEqual(coverageReading(0.8), '녹음 완성도 80%');
+    strictEqual(coverageReading(1), '녹음 완성도 100%');
+    strictEqual(coverageReading(0), '녹음 완성도 0%');
   });
 
   it('⭐ 귀로 듣는 줄과 눈으로 보는 줄이 **같은 값**을 말한다', () => {
@@ -633,8 +633,8 @@ describe('리본 옆의 값에는 이름이 붙는다 (결함 336)', () => {
   it('⛔ 반올림이 두 곳에서 갈라지지 않는다', () => {
     // 눈은 80%, 귀는 80.5% 같은 것이 나오면 같은 그림을 두 사람이 다르게
     // 읽습니다.
-    strictEqual(coverageReading(0.805), '커버리지 81%');
-    ok(describeCoverageRibbon('회의', 0.805).endsWith('커버리지 81%'));
+    strictEqual(coverageReading(0.805), '녹음 완성도 81%');
+    ok(describeCoverageRibbon('회의', 0.805).endsWith('녹음 완성도 81%'));
   });
 });
 

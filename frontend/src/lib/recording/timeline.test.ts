@@ -333,7 +333,7 @@ describe('describeTimeline', () => {
     const text = describeTimeline(timeline);
     assert.match(text, /30초/);
     assert.match(text, /화면 잠금/);
-    assert.match(text, /커버리지 40\.0%/);
+    assert.match(text, /녹음 완성도 40\.0%/);
   });
 });
 

@@ -579,12 +579,12 @@ describe('제출 결과 문구 (결함 85)', () => {
   });
 
   it('등록된 것이 있으면 번호를 말한다', () => {
-    assert.equal(describeSubmitResult(2, [7, 9]), '2건이 칸반에 등록됐습니다 (task 7, 9)');
+    assert.equal(describeSubmitResult(2, [7, 9]), '2건을 칸반에 등록했습니다 (업무 #7, #9)');
   });
 
   it('⭐ 번호가 안 왔으면 지어내지 않고 건수만 말한다', () => {
-    assert.equal(describeSubmitResult(2, []), '2건이 칸반에 등록됐습니다');
-    assert.equal(describeSubmitResult(1, [Number.NaN]), '1건이 칸반에 등록됐습니다');
+    assert.equal(describeSubmitResult(2, []), '2건을 칸반에 등록했습니다');
+    assert.equal(describeSubmitResult(1, [Number.NaN]), '1건을 칸반에 등록했습니다');
   });
 });
 
@@ -803,12 +803,12 @@ describe('⛔ 둘이 동시에 검토하면 뒤에 누른 사람이 속았습니
   it('⭐ 표시한 만큼 다 들어갔으면 **군말을 안 붙인다**', () => {
     const note = describeSubmitResult(3, [5, 6, 7], 3);
     assert.equal(note.includes('등록되지 않았습니다'), false, note);
-    assert.equal(note.includes('3건이 칸반에 등록됐습니다'), true, note);
+    assert.equal(note.includes('3건을 칸반에 등록했습니다'), true, note);
   });
 
   it('⚠️ 표시 건수를 안 주면 **예전과 같이** 답한다 — 옛 호출을 안 깨뜨린다', () => {
     assert.equal(describeSubmitResult(0, []), '검토를 반영했습니다 — 칸반에 등록된 업무는 없습니다');
-    assert.equal(describeSubmitResult(2, [1, 2]).includes('2건이 칸반에 등록됐습니다'), true);
+    assert.equal(describeSubmitResult(2, [1, 2]).includes('2건을 칸반에 등록했습니다'), true);
   });
 });
 
