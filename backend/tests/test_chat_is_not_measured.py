@@ -179,6 +179,7 @@ def test_the_api_does_not_turn_a_message_into_an_event():
         "set_reaction",
         "search_messages",
         "channel_stream",
+        "project_chat_to_task_draft",
     }
     found: list[str] = []
     seen: set[str] = set()

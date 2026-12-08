@@ -112,14 +112,62 @@ def is_redis_circuit_open(redis_url: str | None) -> bool:
         return time.monotonic() < until
 
 
-def read_progress(client: object, meeting_id: int) -> Progress | None:
-    """Redis 에서 읽는다. **없거나 못 읽으면 `None`.**
+def _local_progress_path(meeting_id: int):
+    from teamflow.config import get_settings
 
-    `client` 가 `None` 이면 이 배포에 Redis 가 없다는 뜻입니다 — 그것도
-    "모른다" 입니다. 예외를 던지면 로비가 통째로 오류 화면이 됩니다.
-    """
-    if client is None:
+    root = get_settings().audio_storage_root / ".progress"
+    return root / f"meeting_{meeting_id}.json"
+
+
+def write_local_progress(
+    meeting_id: int, stage: str, percent: int, detail: str = ""
+) -> None:
+    """Redis 가 없는 로컬 GPU 워커 모드에서 진행률을 원자적 JSON 파일로 기록한다."""
+    import json
+
+    try:
+        path = _local_progress_path(meeting_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps(
+                {
+                    "stage": stage,
+                    "percent": max(0, min(100, int(percent))),
+                    "detail": detail,
+                    "updated_at": time.time(),
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        tmp.replace(path)
+    except Exception:
+        pass
+
+
+def read_local_progress(meeting_id: int) -> Progress | None:
+    import json
+
+    try:
+        path = _local_progress_path(meeting_id)
+        if not path.is_file():
+            return None
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        updated_at = float(raw.get("updated_at") or 0.0)
+        if updated_at > 0 and (time.time() - updated_at) > 86_400:
+            return None
+        return parse_progress(raw)
+    except Exception:
         return None
+
+
+def read_progress(client: object, meeting_id: int) -> Progress | None:
+    """Redis 또는 로컬 진행 파일에서 읽는다. **없거나 못 읽으면 `None`.**"""
+    if client is None:
+        return read_local_progress(meeting_id)
     try:
         raw = client.hgetall(progress_key(meeting_id))  # type: ignore[attr-defined]
     except Exception as exc:  # 진행률 때문에 화면이 죽으면 안 된다
@@ -127,8 +175,9 @@ def read_progress(client: object, meeting_id: int) -> Progress | None:
         if isinstance(redis_url, str):
             mark_redis_failed(redis_url)
         logger.warning("meeting=%s 진행률을 읽지 못했습니다: %s", meeting_id, exc)
-        return None
-    return parse_progress(raw)
+        return read_local_progress(meeting_id)
+    parsed = parse_progress(raw)
+    return parsed if parsed is not None else read_local_progress(meeting_id)
 
 
 _client_cache: list[object] = []

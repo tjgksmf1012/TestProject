@@ -199,6 +199,73 @@ def record_utterance_events(
     return written
 
 
+def sync_utterances_speaker_events(
+    session: Session,
+    meeting: m.Meeting,
+    utterances: list[m.Utterance],
+    *,
+    classifier_name: str = ut.CLASSIFIER_RULES,
+) -> None:
+    """여러 발화의 화자가 일괄 변경되었을 때 기여 이벤트를 O(1) 배치 SQL 로 동기화한다."""
+    if not utterances:
+        return
+    utt_ids = [u.id for u in utterances]
+    existing_rows = session.scalars(
+        select(m.ContributionEventRow).where(
+            m.ContributionEventRow.source_kind == _UTTERANCE,
+            m.ContributionEventRow.source_id.in_(utt_ids),
+        )
+    ).all()
+    prev_classifiers: dict[int, str] = {}
+    for row in existing_rows:
+        if (
+            row.source_id is not None
+            and row.event_metadata
+            and isinstance(row.event_metadata.get("classifier"), str)
+        ):
+            prev_classifiers[row.source_id] = str(row.event_metadata["classifier"])
+        session.delete(row)
+    session.flush()
+
+    started_at = meeting.started_at or meeting.scheduled_at or datetime.now(UTC)
+    needs_decisions = any(
+        u.speaker_id is not None and u.utterance_type == ut.PROPOSAL for u in utterances
+    )
+    decisions = _decision_times(session, meeting.id) if needs_decisions else []
+
+    new_rows: list[m.ContributionEventRow] = []
+    for utterance in utterances:
+        if utterance.speaker_id is None or utterance.utterance_type is None:
+            continue
+        label = utterance.utterance_type
+        event_type = _event_type_for(label)
+        metadata: dict[str, object] = {
+            "classifier": prev_classifiers.get(utterance.id, classifier_name),
+            "type_confidence": float(utterance.type_confidence or 0.0),
+            "speaker_source": utterance.speaker_source,
+        }
+        if label == ut.PROPOSAL:
+            led = any(0 < (at - utterance.start_ms) <= 300_000 for at in decisions)
+            metadata["led_to_decision"] = led
+            metadata["led_to_decision_is_a_guess"] = True
+        new_rows.append(
+            m.ContributionEventRow(
+                project_id=meeting.project_id,
+                user_id=utterance.speaker_id,
+                occurred_at=started_at + timedelta(milliseconds=utterance.start_ms),
+                category=CATEGORY_OF[event_type].value,
+                event_type=event_type.value,
+                source_kind=_UTTERANCE,
+                source_id=utterance.id,
+                magnitude=1.0,
+                event_metadata=metadata,
+            )
+        )
+    if new_rows:
+        session.add_all(new_rows)
+        session.flush()
+
+
 def sync_utterance_speaker_event(
     session: Session,
     meeting: m.Meeting,
@@ -206,55 +273,10 @@ def sync_utterance_speaker_event(
     *,
     classifier_name: str = ut.CLASSIFIER_RULES,
 ) -> None:
-    """발화의 화자가 수동으로 바뀌었을 때 해당 발화의 기여 이벤트를 동기화한다.
-
-    화자가 지워지면(`speaker_id is None`) 기존 기여 이벤트를 제거하고,
-    지정되어 있고 발화 유형이 분류되어 있으면 해당 화자로 이벤트를 갱신·생성한다.
-    """
-    existing = session.scalars(
-        select(m.ContributionEventRow).where(
-            m.ContributionEventRow.source_kind == _UTTERANCE,
-            m.ContributionEventRow.source_id == utterance.id,
-        )
-    ).all()
-    prev_classifier = classifier_name
-    for row in existing:
-        if row.event_metadata and isinstance(row.event_metadata.get("classifier"), str):
-            prev_classifier = str(row.event_metadata["classifier"])
-        session.delete(row)
-    session.flush()
-
-    if utterance.speaker_id is None or utterance.utterance_type is None:
-        return
-
-    started_at = meeting.started_at or meeting.scheduled_at or datetime.now(UTC)
-    label = utterance.utterance_type
-    event_type = _event_type_for(label)
-    metadata: dict[str, object] = {
-        "classifier": prev_classifier,
-        "type_confidence": float(utterance.type_confidence or 0.0),
-        "speaker_source": utterance.speaker_source,
-    }
-    if label == ut.PROPOSAL:
-        decisions = _decision_times(session, meeting.id)
-        led = any(0 < (at - utterance.start_ms) <= 300_000 for at in decisions)
-        metadata["led_to_decision"] = led
-        metadata["led_to_decision_is_a_guess"] = True
-
-    session.add(
-        m.ContributionEventRow(
-            project_id=meeting.project_id,
-            user_id=utterance.speaker_id,
-            occurred_at=started_at + timedelta(milliseconds=utterance.start_ms),
-            category=CATEGORY_OF[event_type].value,
-            event_type=event_type.value,
-            source_kind=_UTTERANCE,
-            source_id=utterance.id,
-            magnitude=1.0,
-            event_metadata=metadata,
-        )
+    """단건 발화의 화자 변경 시 기여 이벤트를 동기화한다."""
+    sync_utterances_speaker_events(
+        session, meeting, [utterance], classifier_name=classifier_name
     )
-    session.flush()
 
 
 def record_attendance(session: Session, meeting: m.Meeting) -> int:

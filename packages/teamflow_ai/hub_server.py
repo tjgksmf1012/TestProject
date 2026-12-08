@@ -14,12 +14,27 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import secrets
+import time
 from contextlib import asynccontextmanager
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
+from urllib.parse import urlparse
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, field_validator
 
 from teamflow_ai.embeddings import EmbeddingEngine
 from teamflow_ai.intelligence import (
@@ -35,8 +50,11 @@ from teamflow_ai.streaming_asr import (
     DEFAULT_LIVE_ASR_MODEL,
     StreamingAsrSession,
     transcribe_audio_file,
+    validate_asr_engine,
+    validate_asr_model,
 )
 from teamflow_ai.translator import (
+    ALLOWED_TRANSLATION_ENGINES,
     SUPPORTED_LANGUAGES,
     compare_translation_engines,
     translate_text,
@@ -45,15 +63,55 @@ from teamflow_ai.translator import (
 logger = logging.getLogger("teamflow_ai.hub")
 
 MAX_UPLOAD_BYTES = 120 * 1024 * 1024  # 120 MB
+UPLOAD_CHUNK_BYTES = 1024 * 1024  # 1 MB 스트리밍 읽기
+MAX_WS_BINARY_BYTES = 65_536  # 64 KB (16kHz PCM16 ~2초)
+MAX_WS_TEXT_CHARS = 16_384
+MAX_WS_BYTES_PER_SEC = 128_000  # 4x 실시간 상한
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _verify_hub_token(token_header: str | None) -> bool:
+    expected = (os.environ.get("AI_HUB_TOKEN") or "").strip()
+    if not expected:
+        return True
+    if not token_header:
+        return False
+    return secrets.compare_digest(token_header.strip(), expected)
+
+
+def _is_allowed_ws_origin(websocket: WebSocket) -> bool:
+    origin = (websocket.headers.get("origin") or "").strip()
+    if not origin:
+        # 서버→서버 내부 프록시 연결은 Origin 헤더가 없음
+        return True
+    try:
+        parsed = urlparse(origin)
+        return (
+            parsed.scheme in {"http", "https"}
+            and (parsed.hostname or "").lower() in _LOCAL_HOSTS
+        )
+    except Exception:
+        return False
+
+
+def _strip_non_blank(val: str) -> str:
+    if "\x00" in val:
+        raise ValueError("NUL 문자는 허용되지 않습니다")
+    cleaned = val.strip()
+    if not cleaned:
+        raise ValueError("공백만 있는 입력은 허용되지 않습니다")
+    return cleaned
 
 
 async def _idle_eviction_loop() -> None:
     while True:
         await asyncio.sleep(60)
         try:
-            evicted = registry.evict_expired()
+            evicted = await run_in_threadpool(registry.evict_expired)
             if evicted:
                 logger.info("유휴 GPU 모델 자동 언로드: %s", evicted)
+        except asyncio.CancelledError:
+            raise
         except Exception:
             logger.exception("유휴 모델 회수 루프 오류")
 
@@ -73,38 +131,109 @@ app = FastAPI(
     lifespan=_lifespan,
 )
 
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
+
+
+@app.middleware("http")
+async def _security_and_auth_middleware(request: Request, call_next):
+    if request.url.path.startswith("/v1/") and not _verify_hub_token(
+        request.headers.get("x-ai-hub-token")
+    ):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "AI 허브 인증 토큰(X-AI-Hub-Token)이 필요합니다"},
+        )
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Cache-Control", "no-store")
+    resp.headers.setdefault("Content-Security-Policy", "default-src 'none'")
+    return resp
+
 
 class UnloadIn(BaseModel):
-    slot: str | None = None
+    slot: str | None = Field(default=None, max_length=64)
 
 
 class TranslateIn(BaseModel):
     text: str = Field(min_length=1, max_length=8000)
-    source_lang: str = "ko"
-    target_lang: str = "en"
-    engine: str | None = None
+    source_lang: str = Field(default="ko", max_length=16)
+    target_lang: str = Field(default="en", max_length=16)
+    engine: str | None = Field(default=None, max_length=32)
     glossary: dict[str, str] | None = None
+
+    @field_validator("text")
+    @classmethod
+    def _clean_text(cls, v: str) -> str:
+        return _strip_non_blank(v)
+
+    @field_validator("source_lang", "target_lang")
+    @classmethod
+    def _check_lang(cls, v: str) -> str:
+        c = v.strip().lower()
+        if c not in SUPPORTED_LANGUAGES:
+            raise ValueError(f"지원하지 않는 언어 코드입니다: {v}")
+        return c
+
+    @field_validator("engine")
+    @classmethod
+    def _check_engine(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        c = v.strip().lower()
+        if c not in ALLOWED_TRANSLATION_ENGINES:
+            raise ValueError(f"지원하지 않는 번역 엔진입니다: {v}")
+        return c
 
 
 class TranslateCompareIn(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
-    source_lang: str = "ko"
-    target_lang: str = "en"
-    engines: list[str] = Field(default_factory=lambda: ["qwen", "nllb"])
+    source_lang: str = Field(default="ko", max_length=16)
+    target_lang: str = Field(default="en", max_length=16)
+    engines: list[str] = Field(default_factory=lambda: ["qwen", "nllb"], min_length=1, max_length=4)
     glossary: dict[str, str] | None = None
+
+    @field_validator("text")
+    @classmethod
+    def _clean_text(cls, v: str) -> str:
+        return _strip_non_blank(v)
+
+    @field_validator("source_lang", "target_lang")
+    @classmethod
+    def _check_lang(cls, v: str) -> str:
+        c = v.strip().lower()
+        if c not in SUPPORTED_LANGUAGES:
+            raise ValueError(f"지원하지 않는 언어 코드입니다: {v}")
+        return c
+
+    @field_validator("engines")
+    @classmethod
+    def _check_engines(cls, items: list[str]) -> list[str]:
+        out: list[str] = []
+        for eng in items:
+            c = eng.strip().lower()
+            if c not in ALLOWED_TRANSLATION_ENGINES:
+                raise ValueError(f"지원하지 않는 번역 엔진입니다: {eng}")
+            out.append(c)
+        return out
 
 
 class UtteranceIn(BaseModel):
     id: int | None = None
-    speaker: str = "화자 1"
+    speaker: str = Field(default="화자 1", max_length=80)
     text: str = Field(min_length=1, max_length=4000)
-    start_sec: float = 0.0
-    end_sec: float = 0.0
+    start_sec: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    end_sec: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+
+    @field_validator("text")
+    @classmethod
+    def _clean_text(cls, v: str) -> str:
+        return _strip_non_blank(v)
 
 
 class ClassifyIn(BaseModel):
     utterances: list[UtteranceIn] = Field(min_length=1, max_length=300)
-    mode: str = "hybrid"
+    mode: Literal["hybrid", "llm", "rules", "neural", "fake"] = "hybrid"
 
 
 class InefficiencyIn(BaseModel):
@@ -114,34 +243,59 @@ class InefficiencyIn(BaseModel):
 
 class MeetingAnalyzeIn(BaseModel):
     utterances: list[UtteranceIn] = Field(min_length=1, max_length=300)
-    mode: str = "hybrid"
+    mode: Literal["hybrid", "llm", "rules", "fake"] = "hybrid"
 
 
 class SemanticQaIn(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
     corpus: list[dict[str, Any]] = Field(default_factory=list, max_length=1000)
     top_k: int = Field(default=5, ge=1, le=20)
-    min_score: float = Field(default=0.25, ge=0.0, le=1.0)
+    min_score: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
     use_llm: bool = True
+
+    @field_validator("question")
+    @classmethod
+    def _clean_q(cls, v: str) -> str:
+        return _strip_non_blank(v)
 
 
 class PreMeetingBriefIn(BaseModel):
     project_name: str = Field(min_length=1, max_length=120)
-    unresolved_issues: list[dict[str, Any]] = Field(default_factory=list)
-    next_agenda: list[dict[str, Any]] = Field(default_factory=list)
-    overdue_tasks: list[dict[str, Any]] = Field(default_factory=list)
-    upcoming_tasks: list[dict[str, Any]] = Field(default_factory=list)
+    unresolved_issues: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
+    next_agenda: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
+    overdue_tasks: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
+    upcoming_tasks: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
     use_llm: bool = False
+
+    @field_validator("project_name")
+    @classmethod
+    def _clean_name(cls, v: str) -> str:
+        return _strip_non_blank(v)
 
 
 class ChatToTaskDraftIn(BaseModel):
     message_text: str = Field(min_length=1, max_length=4000)
-    existing_tasks: list[dict[str, Any]] = Field(default_factory=list)
-    member_names: list[str] = Field(default_factory=list)
+    existing_tasks: list[dict[str, Any]] = Field(default_factory=list, max_length=300)
+    member_names: list[str] = Field(default_factory=list, max_length=100)
+
+    @field_validator("message_text")
+    @classmethod
+    def _clean_msg(cls, v: str) -> str:
+        return _strip_non_blank(v)
 
 
 class EmbedIn(BaseModel):
     texts: list[str] = Field(min_length=1, max_length=256)
+
+    @field_validator("texts")
+    @classmethod
+    def _check_texts(cls, items: list[str]) -> list[str]:
+        out: list[str] = []
+        for t in items:
+            if not isinstance(t, str) or len(t) > 8000:
+                raise ValueError("각 문장은 8000자 이하여야 합니다")
+            out.append(t)
+        return out
 
 
 @app.get("/health")
@@ -179,19 +333,37 @@ async def stt_file(
     diarize: Annotated[bool, Form()] = True,
     num_speakers: Annotated[int | None, Form()] = None,
 ) -> dict[str, Any]:
-    data = await file.read(MAX_UPLOAD_BYTES + 1)
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(413, "오디오 파일이 120MB 제한을 초과했습니다")
-    if not data:
+    try:
+        validated_engine = validate_asr_engine(engine)
+        validated_model = (
+            validate_asr_model(model_name) if validated_engine == "faster-whisper" else model_name
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if num_speakers is not None and not (1 <= num_speakers <= 20):
+        raise HTTPException(422, "num_speakers 는 1~20 사이여야 합니다")
+
+    buf = bytearray()
+    while True:
+        chunk = await file.read(UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "오디오 파일이 120MB 제한을 초과했습니다")
+    if not buf:
         raise HTTPException(400, "빈 오디오 파일입니다")
-    lang_arg = None if not language or language == "auto" else language
+
+    lang_arg = None if not language or language == "auto" else language.strip().lower()
+    if lang_arg and lang_arg not in SUPPORTED_LANGUAGES:
+        raise HTTPException(400, f"지원하지 않는 언어 코드입니다: {language}")
     try:
         return await run_in_threadpool(
             transcribe_audio_file,
-            data,
+            bytes(buf),
             filename=file.filename or "upload.wav",
-            engine=engine,
-            model_name=model_name,
+            engine=validated_engine,
+            model_name=validated_model,
             language=lang_arg,
             diarize=diarize,
             num_speakers=num_speakers,
@@ -202,27 +374,33 @@ async def stt_file(
 
 @app.post("/v1/translate")
 async def api_translate(payload: TranslateIn) -> dict[str, Any]:
-    res = await run_in_threadpool(
-        translate_text,
-        payload.text,
-        source_lang=payload.source_lang,
-        target_lang=payload.target_lang,
-        engine=payload.engine,
-        glossary=payload.glossary,
-    )
+    try:
+        res = await run_in_threadpool(
+            translate_text,
+            payload.text,
+            source_lang=payload.source_lang,
+            target_lang=payload.target_lang,
+            engine=payload.engine,
+            glossary=payload.glossary,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return res.to_dict()
 
 
 @app.post("/v1/translate/compare")
 async def api_translate_compare(payload: TranslateCompareIn) -> dict[str, Any]:
-    items = await run_in_threadpool(
-        compare_translation_engines,
-        payload.text,
-        source_lang=payload.source_lang,
-        target_lang=payload.target_lang,
-        engines=payload.engines,
-        glossary=payload.glossary,
-    )
+    try:
+        items = await run_in_threadpool(
+            compare_translation_engines,
+            payload.text,
+            source_lang=payload.source_lang,
+            target_lang=payload.target_lang,
+            engines=payload.engines,
+            glossary=payload.glossary,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return {"results": items}
 
 
@@ -241,7 +419,7 @@ async def api_embeddings(payload: EmbedIn) -> dict[str, Any]:
 async def api_classify_utterances(payload: ClassifyIn) -> dict[str, Any]:
     return await run_in_threadpool(
         classify_utterances,
-        [u.model_dump() for u in payload.utterances],
+        [u.model_dump(exclude_none=True) for u in payload.utterances],
         mode=payload.mode,
     )
 
@@ -250,7 +428,7 @@ async def api_classify_utterances(payload: ClassifyIn) -> dict[str, Any]:
 async def api_inefficiency(payload: InefficiencyIn) -> dict[str, Any]:
     return await run_in_threadpool(
         analyze_inefficiencies,
-        [u.model_dump() for u in payload.utterances],
+        [u.model_dump(exclude_none=True) for u in payload.utterances],
         use_semantic=payload.use_semantic,
     )
 
@@ -259,7 +437,7 @@ async def api_inefficiency(payload: InefficiencyIn) -> dict[str, Any]:
 async def api_analyze_meeting(payload: MeetingAnalyzeIn) -> dict[str, Any]:
     return await run_in_threadpool(
         analyze_meeting,
-        [u.model_dump() for u in payload.utterances],
+        [u.model_dump(exclude_none=True) for u in payload.utterances],
         mode=payload.mode,
     )
 
@@ -301,39 +479,44 @@ async def api_chat_to_task(payload: ChatToTaskDraftIn) -> dict[str, Any]:
 
 @app.websocket("/v1/ws/live-caption")
 async def ws_live_caption(websocket: WebSocket) -> None:
-    """실시간 마이크 PCM16 스트림 → 자막 + 온디맨드 다국어 번역 WebSocket.
+    """실시간 마이크 PCM16 스트림 → 자막 + 온디맨드 다국어 번역 WebSocket."""
+    if not _is_allowed_ws_origin(websocket):
+        await websocket.close(code=1008, reason="허용되지 않은 Origin 입니다")
+        return
+    if not _verify_hub_token(websocket.headers.get("x-ai-hub-token")):
+        await websocket.close(code=1008, reason="AI 허브 인증 토큰이 필요합니다")
+        return
 
-    프로토콜:
-      - Client → Server (Text JSON):
-        `{"type":"config","session_id":"u1","source_lang":"auto","target_langs":["en"],"asr_engine":"faster-whisper","asr_model":"large-v3-turbo","translation_engine":"qwen","glossary":{}}`
-        `{"type":"flush"}`
-      - Client → Server (Binary): 16kHz Mono PCM16 오디오 청크 (권장 250ms = 8,000 bytes)
-      - Server → Client (Text JSON):
-        `{"type":"caption.partial"|"caption.final","segment_id":...,"text":...,"language":...,"translations":{"en":"..."},"latency_ms":...}`
-    """
     await websocket.accept()
     session = StreamingAsrSession(session_id="live")
     target_langs: list[str] = []
     translation_engine: str | None = None
     glossary: dict[str, str] | None = None
+    rate_window_start = time.monotonic()
+    rate_bytes = 0
 
     async def _emit(ev_dict: dict[str, Any], is_final: bool) -> None:
         translations: dict[str, str] = {}
         translation_ms = 0
         if is_final and target_langs and ev_dict.get("text"):
             src = str(ev_dict.get("language") or "ko")
+            if src not in SUPPORTED_LANGUAGES:
+                src = "ko"
             for tgt in target_langs:
                 if tgt and tgt != "none" and tgt != src:
-                    tr = await run_in_threadpool(
-                        translate_text,
-                        ev_dict["text"],
-                        source_lang=src,
-                        target_lang=tgt,
-                        engine=translation_engine,
-                        glossary=glossary,
-                    )
-                    translations[tgt] = tr.translated_text
-                    translation_ms += tr.latency_ms
+                    try:
+                        tr = await run_in_threadpool(
+                            translate_text,
+                            ev_dict["text"],
+                            source_lang=src,
+                            target_lang=tgt,
+                            engine=translation_engine,
+                            glossary=glossary,
+                        )
+                        translations[tgt] = tr.translated_text
+                        translation_ms += tr.latency_ms
+                    except Exception as exc:
+                        logger.warning("실시간 자막 번역 실패(%s->%s): %s", src, tgt, exc)
         await websocket.send_json(
             {
                 "type": "caption.final" if is_final else "caption.partial",
@@ -349,32 +532,62 @@ async def ws_live_caption(websocket: WebSocket) -> None:
             if frame.get("type") == "websocket.disconnect":
                 break
             if frame.get("text") is not None:
+                raw_text = frame["text"]
+                if len(raw_text) > MAX_WS_TEXT_CHARS:
+                    await websocket.send_json(
+                        {"type": "error", "detail": "제어 메시지가 너무 큽니다"}
+                    )
+                    continue
                 try:
-                    msg = json.loads(frame["text"])
+                    msg = json.loads(raw_text)
                 except json.JSONDecodeError:
                     await websocket.send_json(
                         {"type": "error", "detail": "JSON 형식이 올바르지 않습니다"}
+                    )
+                    continue
+                if not isinstance(msg, dict):
+                    await websocket.send_json(
+                        {"type": "error", "detail": "JSON 객체 형식이어야 합니다"}
                     )
                     continue
                 msg_type = msg.get("type")
                 if msg_type == "config":
                     session.session_id = str(msg.get("session_id") or session.session_id)[:64]
                     src_lang = msg.get("source_lang")
-                    session.language = None if not src_lang or src_lang == "auto" else str(src_lang)
+                    if not src_lang or str(src_lang).strip().lower() == "auto":
+                        session.language = None
+                    else:
+                        cleaned_src = str(src_lang).strip().lower()
+                        if cleaned_src in SUPPORTED_LANGUAGES:
+                            session.language = cleaned_src
                     if msg.get("asr_engine"):
-                        session.engine = str(msg["asr_engine"])
+                        try:
+                            session.engine = validate_asr_engine(str(msg["asr_engine"]))
+                        except ValueError as exc:
+                            await websocket.send_json({"type": "error", "detail": str(exc)})
+                            continue
                     if msg.get("asr_model"):
-                        session.model_name = str(msg["asr_model"])
+                        try:
+                            session.model_name = validate_asr_model(str(msg["asr_model"]))
+                        except ValueError as exc:
+                            await websocket.send_json({"type": "error", "detail": str(exc)})
+                            continue
                     raw_targets = msg.get("target_langs") or []
-                    target_langs = [
-                        str(t).strip().lower()
-                        for t in raw_targets
-                        if isinstance(t, str) and t.strip().lower() in SUPPORTED_LANGUAGES
-                    ]
+                    if isinstance(raw_targets, list):
+                        target_langs = [
+                            str(t).strip().lower()
+                            for t in raw_targets[:8]
+                            if isinstance(t, str) and t.strip().lower() in SUPPORTED_LANGUAGES
+                        ]
                     if msg.get("translation_engine"):
-                        translation_engine = str(msg["translation_engine"])
+                        cand_tr = str(msg["translation_engine"]).strip().lower()
+                        if cand_tr in ALLOWED_TRANSLATION_ENGINES:
+                            translation_engine = cand_tr
                     if isinstance(msg.get("glossary"), dict):
-                        glossary = {str(k): str(v) for k, v in msg["glossary"].items()}
+                        glossary = {
+                            str(k)[:80]: str(v)[:80]
+                            for k, v in list(msg["glossary"].items())[:20]
+                        }
                     await websocket.send_json(
                         {
                             "type": "config.ack",
@@ -385,13 +598,37 @@ async def ws_live_caption(websocket: WebSocket) -> None:
                         }
                     )
                 elif msg_type == "flush":
-                    final_ev = await run_in_threadpool(session.flush)
-                    if final_ev is not None:
-                        await _emit(final_ev.to_dict(), is_final=True)
+                    try:
+                        final_ev = await run_in_threadpool(session.flush)
+                        if final_ev is not None:
+                            await _emit(final_ev.to_dict(), is_final=True)
+                    except Exception as exc:
+                        logger.exception("실시간 자막 flush 오류")
+                        await websocket.send_json(
+                            {"type": "caption.error", "detail": f"자막 확정 중 오류: {exc}"}
+                        )
             elif frame.get("bytes") is not None:
                 pcm_bytes: bytes = frame["bytes"]
-                events = await run_in_threadpool(session.push_pcm16, pcm_bytes)
-                for ev in events:
-                    await _emit(ev.to_dict(), is_final=(ev.status == "final"))
+                if len(pcm_bytes) > MAX_WS_BINARY_BYTES:
+                    await websocket.send_json(
+                        {"type": "error", "detail": "오디오 프레임이 64KB 상한을 초과했습니다"}
+                    )
+                    continue
+                now_mono = time.monotonic()
+                if now_mono - rate_window_start >= 1.0:
+                    rate_window_start = now_mono
+                    rate_bytes = 0
+                rate_bytes += len(pcm_bytes)
+                if rate_bytes > MAX_WS_BYTES_PER_SEC:
+                    continue
+                try:
+                    events = await run_in_threadpool(session.push_pcm16, pcm_bytes)
+                    for ev in events:
+                        await _emit(ev.to_dict(), is_final=(ev.status == "final"))
+                except Exception as exc:
+                    logger.exception("실시간 자막 전사 오류")
+                    await websocket.send_json(
+                        {"type": "caption.error", "detail": f"실시간 음성인식 오류: {exc}"}
+                    )
     except WebSocketDisconnect:
         pass

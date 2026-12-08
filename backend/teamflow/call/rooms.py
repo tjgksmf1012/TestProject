@@ -314,6 +314,24 @@ class CallRooms:
                 },
             )
 
+    async def evict_meeting(
+        self, meeting_id: int, *, reason: str = "회의가 종료되었습니다"
+    ) -> None:
+        """회의 삭제·종료 시 해당 방의 모든 통화 WebSocket 을 즉시 정리한다."""
+        closers: list[Callable[[int, str], Awaitable[None]]] = []
+        async with self._lock:
+            state = self._states.pop(meeting_id, None)
+            if state is not None:
+                for p in state.peers:
+                    self._senders.pop(p.connection_id, None)
+                    self._conn_project.pop(p.connection_id, None)
+                    closer = self._closers.pop(p.connection_id, None)
+                    if closer is not None:
+                        closers.append(closer)
+        for closer in closers:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(closer(4003, reason), timeout=2.0)
+
     async def relay(self, meeting_id: int, sender: Peer, message: dict) -> Decision:
         """한 사람에게 중계한다.
 

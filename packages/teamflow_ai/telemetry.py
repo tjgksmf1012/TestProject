@@ -6,9 +6,65 @@ GPU 가 없는 CI 러너에서도 절대 예외를 내지 않는다.
 
 from __future__ import annotations
 
+import atexit
+import os
 import platform
+import threading
 from dataclasses import asdict, dataclass
 from typing import Any
+
+_NVML_LOCK = threading.Lock()
+_NVML_INITIALIZED = False
+_NVML_AVAILABLE: bool | None = None
+
+
+def _shutdown_nvml() -> None:
+    global _NVML_INITIALIZED
+    with _NVML_LOCK:
+        if not _NVML_INITIALIZED:
+            return
+        try:
+            import pynvml
+
+            pynvml.nvmlShutdown()
+        except Exception:
+            pass
+        finally:
+            _NVML_INITIALIZED = False
+
+
+def _ensure_nvml() -> Any | None:
+    """NVML 을 프로세스 수명당 1회만 스레드 안전하게 초기화한다."""
+    global _NVML_INITIALIZED, _NVML_AVAILABLE
+    if _NVML_AVAILABLE is False:
+        return None
+    with _NVML_LOCK:
+        if _NVML_AVAILABLE is False:
+            return None
+        try:
+            import pynvml
+        except Exception:
+            _NVML_AVAILABLE = False
+            return None
+        if not _NVML_INITIALIZED:
+            try:
+                pynvml.nvmlInit()
+                _NVML_INITIALIZED = True
+                _NVML_AVAILABLE = True
+                atexit.register(_shutdown_nvml)
+            except Exception:
+                _NVML_AVAILABLE = False
+                return None
+        return pynvml
+
+
+def _resolve_nvml_device_index() -> int:
+    raw = (os.environ.get("CUDA_VISIBLE_DEVICES") or "").strip()
+    if raw:
+        first = raw.split(",")[0].strip()
+        if first.isdigit():
+            return int(first)
+    return 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,28 +94,28 @@ def read_gpu_snapshot() -> GpuSnapshot:
     except Exception:
         cuda_ver = None
 
-    # 1순위: NVML (드라이버 레벨 실사용량·온도·사용률까지 정확)
-    try:
-        import pynvml
-
-        pynvml.nvmlInit()
+    # 1순위: NVML (1회 초기화 후 스레드 안전하게 조회)
+    pynvml = _ensure_nvml()
+    if pynvml is not None:
         try:
-            handle = pynvml.nvmlDeviceGetHandleByIndex(0)
-            raw_name = pynvml.nvmlDeviceGetName(handle)
-            name = (
-                raw_name.decode("utf-8", errors="replace")
-                if isinstance(raw_name, bytes)
-                else str(raw_name)
-            )
-            mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
-            util = pynvml.nvmlDeviceGetUtilizationRates(handle)
-            temp = pynvml.nvmlDeviceGetTemperature(handle, pynvml.NVML_TEMPERATURE_GPU)
-            raw_driver = pynvml.nvmlSystemGetDriverVersion()
-            driver = (
-                raw_driver.decode("utf-8", errors="replace")
-                if isinstance(raw_driver, bytes)
-                else str(raw_driver)
-            )
+            with _NVML_LOCK:
+                idx = _resolve_nvml_device_index()
+                handle = pynvml.nvmlDeviceGetHandleByIndex(idx)
+                raw_name = pynvml.nvmlDeviceGetName(handle)
+                name = (
+                    raw_name.decode("utf-8", errors="replace")
+                    if isinstance(raw_name, bytes)
+                    else str(raw_name)
+                )
+                mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
+                util = pynvml.nvmlDeviceGetUtilizationRates(handle)
+                temp = pynvml.nvmlDeviceGetTemperature(handle, pynvml.NVML_TEMPERATURE_GPU)
+                raw_driver = pynvml.nvmlSystemGetDriverVersion()
+                driver = (
+                    raw_driver.decode("utf-8", errors="replace")
+                    if isinstance(raw_driver, bytes)
+                    else str(raw_driver)
+                )
             return GpuSnapshot(
                 available=True,
                 device_name=name,
@@ -71,10 +127,8 @@ def read_gpu_snapshot() -> GpuSnapshot:
                 temperature_c=int(temp),
                 driver_version=driver,
             )
-        finally:
-            pynvml.nvmlShutdown()
-    except Exception:
-        pass
+        except Exception:
+            pass
 
     # 2순위: torch.cuda
     try:

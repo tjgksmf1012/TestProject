@@ -5,6 +5,7 @@ docs/03-시스템-아키텍처.md §1 — Spring Boot 없이 FastAPI 단일 백�
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import logging
@@ -12,6 +13,7 @@ import os
 import re
 import threading
 import time
+from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -37,7 +39,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, PlainSerializer
+from pydantic import BaseModel, Field, PlainSerializer, field_validator
 from sqlalchemy import delete, event, func, select, update
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session
@@ -270,7 +272,7 @@ _DEFAULT_CSP = (
     "img-src 'self' data: blob:; "
     "media-src 'self' blob:; "
     "font-src 'self'; "
-    "connect-src 'self' ws: wss:; "
+    "connect-src 'self'; "
     "frame-src 'self'; "
     "frame-ancestors 'self'; "
     "worker-src 'self'; "
@@ -513,17 +515,31 @@ class ClientErrorIn(BaseModel):
 #: 분당 한둘이다. 60 은 "고장 난 화면 하나가 계속 터지는 것" 까지는
 #: 남기고, 그 이상은 같은 줄의 반복이라 버려도 잃는 것이 없다.
 _CLIENT_ERROR_PER_MINUTE = 60
-_client_error_window: list[float] = []
+_client_error_lock = threading.Lock()
+_client_error_window: deque[float] = deque()
+
+
+def _validate_non_blank_text(v: str, *, field_label: str = "입력값") -> str:
+    if "\x00" in v:
+        raise ValueError(f"{field_label}에 제어 문자(NUL)를 포함할 수 없습니다")
+    cleaned = v.strip()
+    if not cleaned:
+        raise ValueError(f"{field_label}은 공백만으로 채울 수 없습니다")
+    return cleaned
 
 
 @app.post("/api/client-errors", status_code=status.HTTP_204_NO_CONTENT)
 def report_client_error(payload: ClientErrorIn) -> Response:
     now = time.monotonic()
     cutoff = now - 60.0
-    while _client_error_window and _client_error_window[0] < cutoff:
-        _client_error_window.pop(0)
-    if len(_client_error_window) < _CLIENT_ERROR_PER_MINUTE:
-        _client_error_window.append(now)
+    allow_log = False
+    with _client_error_lock:
+        while _client_error_window and _client_error_window[0] < cutoff:
+            _client_error_window.popleft()
+        if len(_client_error_window) < _CLIENT_ERROR_PER_MINUTE:
+            _client_error_window.append(now)
+            allow_log = True
+    if allow_log:
         # ⚠️ WARNING 이다. INFO 면 요청 로그에 묻히고, ERROR 면 서버가
         #    고장 난 것처럼 보인다 — 고장 난 것은 화면이다.
         # CWE-117 로그 인젝션 방어: 단일행 필드의 CR/LF/제어문자 및 ANSI 이스케이프 제거.
@@ -861,14 +877,28 @@ def login(
 
 @app.post("/api/auth/logout")
 def logout(
-    request: Request, response: Response, session: DbSession, settings: AppSettings
+    request: Request,
+    response: Response,
+    session: DbSession,
+    settings: AppSettings,
+    background_tasks: BackgroundTasks,
 ) -> dict[str, str]:
-    """세션을 **서버에서** 끊습니다.
+    """세션을 **서버에서** 끊고 해당 사용자의 활성 실시간 소켓도 즉시 정리합니다."""
+    from teamflow.call.captions import caption_rooms
 
-    쿠키만 지우면 토큰은 살아 있습니다. 그 토큰이 어딘가에 복사돼 있으면
-    로그아웃한 줄 알고 있는 동안 남이 그 계정으로 들어옵니다.
-    """
-    auth_service.revoke(session, request.cookies.get(auth_service.COOKIE_NAME))
+    cookie_token = request.cookies.get(auth_service.COOKIE_NAME)
+    logged_out_user = auth_service.resolve_session(session, cookie_token)
+    auth_service.revoke(session, cookie_token)
+    if logged_out_user is not None:
+        background_tasks.add_task(
+            chat_hub.hub.evict_user, None, logged_out_user.id, reason="로그아웃되었습니다"
+        )
+        background_tasks.add_task(
+            call_rooms.rooms.evict_user, None, logged_out_user.id, reason="로그아웃되었습니다"
+        )
+        background_tasks.add_task(
+            caption_rooms.evict_user, None, logged_out_user.id, reason="로그아웃되었습니다"
+        )
     response.delete_cookie(
         auth_service.COOKIE_NAME,
         path="/",
@@ -973,7 +1003,17 @@ def google_oauth_callback(
 
     def failed(reason: str) -> Response:
         response = RedirectResponse("/app/login?oauth_error=" + reason, status_code=303)
-        response.delete_cookie("tf_oauth_state", path="/api/auth/google")
+        response.delete_cookie(
+            "tf_oauth_state",
+            path="/api/auth/google",
+            httponly=True,
+            samesite="lax",
+            secure=should_mark_cookie_secure(
+                is_production=settings.is_production,
+                scheme=request.url.scheme,
+                forwarded_proto=request.headers.get("x-forwarded-proto"),
+            ),
+        )
         return response
 
     expected = request.cookies.get("tf_oauth_state")
@@ -1085,6 +1125,7 @@ def set_my_profile(
     session: DbSession,
     user: CurrentUser,
     settings: AppSettings,
+    background_tasks: BackgroundTasks,
 ) -> MeOut:
     """내 프로필 이미지·자기소개·이름·비밀번호를 적는다 (`USER-004`).
 
@@ -1126,11 +1167,22 @@ def set_my_profile(
             if not passwords.verify_password(payload.current_password or "", user.password_hash):
                 raise ValueError("지금 비밀번호가 올바르지 않습니다")
             user.password_hash = passwords.hash_password(payload.new_password)
-            # 비밀번호 변경 시 다른 기기의 기존 세션을 모두 폐기한다.
+            # 비밀번호 변경 시 다른 기기의 기존 세션과 활성 WebSocket 연결을 모두 폐기한다.
             auth_service.revoke_all_for_user(
                 session,
                 user.id,
                 except_token=request.cookies.get(auth_service.COOKIE_NAME),
+            )
+            from teamflow.call.captions import caption_rooms
+
+            background_tasks.add_task(
+                chat_hub.hub.evict_user, None, user.id, reason="비밀번호가 변경되었습니다"
+            )
+            background_tasks.add_task(
+                call_rooms.rooms.evict_user, None, user.id, reason="비밀번호가 변경되었습니다"
+            )
+            background_tasks.add_task(
+                caption_rooms.evict_user, None, user.id, reason="비밀번호가 변경되었습니다"
             )
         if payload.bio is not None:
             user.bio = clean_bio(payload.bio)
@@ -1352,6 +1404,11 @@ class ProjectIn(BaseModel):
 
     title: str = Field(min_length=1, max_length=200)
     github_repo: str | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _clean_project_title(cls, v: str) -> str:
+        return _validate_non_blank_text(v, field_label="프로젝트 이름")
 
 
 class ProjectOut(BaseModel):
@@ -2206,10 +2263,9 @@ async def call_signaling(websocket: WebSocket, meeting_id: int) -> None:
 async def meeting_live_captions(websocket: WebSocket, meeting_id: int) -> None:
     """실시간 자막 · 실시간 번역 WebSocket (Zoom 스타일, 메모리 휘발성 스트림).
 
-    - CSWSH Origin 검증 및 세션 쿠키·프로젝트 구성원 확인을 `accept()` 앞에서 수행한다.
-    - 참여자 브라우저가 보내는 16kHz Mono PCM16 바이너리 청크를
-      `StreamingAsrSession` 으로 전사하고, 룸 내 구독된 번역 언어 집합만
-      온디맨드로 번역해 전체 참여자에게 브로드캐스트한다.
+    - CSWSH Origin 검증, 세션 쿠키·구성원 확인, **녹음 동의(본인+회의) 및 진행 중 회의 상태**를
+      `accept()` 앞에서 엄격히 검증한다 (docs/07 L1·P1).
+    - 운영 환경에서는 공유 GPU AI 허브(:8830)로 스트리밍 ASR 을 위임해 VRAM 중복 적재를 막는다.
     """
     from teamflow.call.captions import CaptionParticipant, caption_rooms
 
@@ -2223,7 +2279,7 @@ async def meeting_live_captions(websocket: WebSocket, meeting_id: int) -> None:
 
     cookie_token = websocket.cookies.get(auth_service.COOKIE_NAME)
 
-    def _auth_ws() -> tuple[int, str] | str:
+    def _auth_ws() -> tuple[int, str, int] | str:
         with db_session.session_scope() as session:
             user = auth_service.resolve_session(session, cookie_token)
             if user is None:
@@ -2239,34 +2295,68 @@ async def meeting_live_captions(websocket: WebSocket, meeting_id: int) -> None:
             )
             if member is None:
                 return "이 프로젝트의 구성원이 아닙니다"
-            return (user.id, user.name)
+            if recording_service.is_recording_frozen(meeting.status):
+                return "이미 종료되거나 처리 중인 회의에서는 실시간 자막을 켤 수 없습니다"
+            try:
+                recording_service.require_own_consent(session, meeting_id, user.id)
+                if meeting.capture_mode != "single":
+                    recording_service.require_consent(session, meeting_id)
+                else:
+                    single_status = recording_service.consent_status(session, meeting_id)
+                    if single_status.refused > 0:
+                        return single_status.describe()
+            except recording_service.ConsentError as exc:
+                return str(exc)
+            return (user.id, user.name, meeting.project_id)
 
     auth_result = await run_in_threadpool(_auth_ws)
     if isinstance(auth_result, str):
         await websocket.close(code=1008, reason=auth_result)
         return
-    user_id, user_name = auth_result
+    user_id, user_name, project_id = auth_result
 
     await websocket.accept()
     participant = CaptionParticipant(
         connection_id=uuid4().hex,
         meeting_id=meeting_id,
+        project_id=project_id,
         user_id=user_id,
         user_name=user_name,
         websocket=websocket,
         source_lang=websocket.query_params.get("source_lang", "auto"),
         target_lang=websocket.query_params.get("target_lang", "none"),
     )
-    await caption_rooms.join(participant)
-    ack = await caption_rooms.update_config(
-        meeting_id,
-        participant.connection_id,
-        source_lang=participant.source_lang,
-        target_lang=participant.target_lang,
-    )
-    await websocket.send_json(ack)
+    allow_engine_override = settings.environment == "test"
+
+    async def _on_caption_event(ev_dict: dict[str, Any], is_final: bool) -> None:
+        await caption_rooms.broadcast_caption(
+            meeting_id=meeting_id,
+            speaker_id=user_id,
+            speaker_name=user_name,
+            event=ev_dict,
+            is_final=is_final,
+            ai_hub_url=settings.ai_hub_url,
+            translation_engine=settings.live_translation_engine,
+        )
+
+    rate_window_start = time.monotonic()
+    rate_bytes = 0
 
     try:
+        await caption_rooms.join(participant)
+        await participant.open_backend(
+            ai_hub_url=settings.ai_hub_url,
+            on_hub_event=_on_caption_event,
+        )
+        ack = await caption_rooms.update_config(
+            meeting_id,
+            participant.connection_id,
+            source_lang=participant.source_lang,
+            target_lang=participant.target_lang,
+            allow_engine_override=allow_engine_override,
+        )
+        await websocket.send_json(ack)
+
         while True:
             frame = await websocket.receive()
             if frame.get("type") == "websocket.disconnect":
@@ -2288,40 +2378,41 @@ async def meeting_live_captions(websocket: WebSocket, meeting_id: int) -> None:
                         participant.connection_id,
                         source_lang=msg.get("source_lang"),
                         target_lang=msg.get("target_lang"),
-                        asr_engine=msg.get("asr_engine"),
+                        asr_engine=msg.get("asr_engine") if allow_engine_override else None,
+                        allow_engine_override=allow_engine_override,
                     )
                     await websocket.send_json(updated)
                 elif kind == "caption.flush":
-                    final_ev = await run_in_threadpool(participant.asr_session.flush)
-                    if final_ev is not None:
-                        await caption_rooms.broadcast_caption(
-                            meeting_id=meeting_id,
-                            speaker_id=user_id,
-                            speaker_name=user_name,
-                            event=final_ev.to_dict(),
-                            is_final=True,
-                            ai_hub_url=settings.ai_hub_url,
-                            translation_engine=settings.live_translation_engine,
-                        )
+                    await participant.flush(on_local_event=_on_caption_event)
             elif frame.get("bytes") is not None:
                 pcm_bytes: bytes = frame["bytes"]
-                if len(pcm_bytes) > 512_000:
-                    continue
-                events = await run_in_threadpool(
-                    participant.asr_session.push_pcm16, pcm_bytes
-                )
-                for ev in events:
-                    await caption_rooms.broadcast_caption(
-                        meeting_id=meeting_id,
-                        speaker_id=user_id,
-                        speaker_name=user_name,
-                        event=ev.to_dict(),
-                        is_final=(ev.status == "final"),
-                        ai_hub_url=settings.ai_hub_url,
-                        translation_engine=settings.live_translation_engine,
+                if len(pcm_bytes) > 65_536:
+                    await websocket.send_json(
+                        {
+                            "type": "caption.error",
+                            "detail": "오디오 프레임이 64KB 상한을 초과했습니다",
+                        }
                     )
+                    continue
+                now_mono = time.monotonic()
+                if now_mono - rate_window_start >= 1.0:
+                    rate_window_start = now_mono
+                    rate_bytes = 0
+                rate_bytes += len(pcm_bytes)
+                if rate_bytes > 128_000:
+                    continue
+                await participant.push_pcm16(pcm_bytes, on_local_event=_on_caption_event)
     except WebSocketDisconnect:
         pass
+    except Exception as exc:
+        logger.warning("실시간 자막 소켓 오류(meeting=%s, user=%s): %s", meeting_id, user_id, exc)
+        with contextlib.suppress(Exception):
+            await websocket.send_json(
+                {
+                    "type": "caption.error",
+                    "detail": "실시간 자막 처리 중 오류가 발생했습니다",
+                }
+            )
     finally:
         await caption_rooms.leave(meeting_id, participant.connection_id)
 
@@ -2350,6 +2441,13 @@ class MeetingIn(BaseModel):
     capture_mode: str = "multitrack"
     #: 이 회의가 열린 음성 채널 (선택, CHANNEL-002).
     channel_id: int | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _clean_meeting_title(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return _validate_non_blank_text(v, field_label="회의 제목")
 
 
 class MeetingOut(BaseModel):
@@ -2441,10 +2539,11 @@ def submit_consent(
     request: Request,
     session: DbSession,
     user: CurrentUser,
+    background_tasks: BackgroundTasks,
 ) -> ConsentOut:
     """동의를 제출하거나 철회한다.
 
-    **철회는 소급하지 않는다.** `consented=false` 는 이후 청크만 막고,
+    **철회는 소급하지 않는다.** `consented=false` 는 이후 청크와 실시간 자막을 즉시 막고,
     이미 받은 오디오는 보존기간까지 남는다. 삭제는 별도 절차다 (docs/07 P6).
     """
     meeting = _load_meeting_for(session, meeting_id, user)
@@ -2461,6 +2560,16 @@ def submit_consent(
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+    # 녹음 동의를 거부·철회한 즉시 활성 실시간 자막 스트림을 차단한다 (docs/07 L1·P1).
+    if not payload.consented and payload.consent_type == recording_service.RECORDING_CONSENT:
+        from teamflow.call.captions import caption_rooms
+
+        background_tasks.add_task(
+            caption_rooms.evict_meeting,
+            meeting_id,
+            reason="참여자가 녹음 동의를 철회하여 실시간 자막이 중단되었습니다",
+        )
 
     # ⛔ **말은 회의 국면을 보고 짓는다** (결함 251). 여기서 조건문을
     #    쓰면 「녹음이 끝난 회의에 녹음을 시작하라」가 다시 나옵니다.
@@ -2948,6 +3057,14 @@ def finish_meeting(
     finalize = recording_service.try_finalize_meeting(session, meeting_id, force=True)
     if finalize.should_enqueue:
         _enqueue_after_commit(session, meeting_id, background_tasks)
+    from teamflow.call.captions import caption_rooms
+
+    background_tasks.add_task(
+        caption_rooms.evict_meeting, meeting_id, reason="회의가 종료되어 실시간 자막이 닫혔습니다"
+    )
+    background_tasks.add_task(
+        call_rooms.rooms.evict_meeting, meeting_id, reason="회의가 종료되었습니다"
+    )
 
     return FinishMeetingOut(
         meeting_queued=finalize.should_enqueue,
@@ -3370,7 +3487,12 @@ class ReprocessOut(BaseModel):
 
 
 @app.delete("/api/meetings/{meeting_id}", status_code=status.HTTP_204_NO_CONTENT)
-def discard_empty_meeting(meeting_id: int, session: DbSession, user: CurrentUser) -> Response:
+def discard_empty_meeting(
+    meeting_id: int,
+    session: DbSession,
+    user: CurrentUser,
+    background_tasks: BackgroundTasks,
+) -> Response:
     """**아무것도 안 담긴** 회의를 무른다 (결함 320).
 
     ## 왜 이 문이 생겼나
@@ -3446,6 +3568,14 @@ def discard_empty_meeting(meeting_id: int, session: DbSession, user: CurrentUser
 
     session.delete(meeting)
     session.commit()
+    from teamflow.call.captions import caption_rooms
+
+    background_tasks.add_task(
+        caption_rooms.evict_meeting, meeting_id, reason="회의가 삭제되었습니다"
+    )
+    background_tasks.add_task(
+        call_rooms.rooms.evict_meeting, meeting_id, reason="회의가 삭제되었습니다"
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -3469,8 +3599,10 @@ def _is_stale_processing_meeting(session: Session, meeting: m.Meeting) -> bool:
 @app.post("/api/meetings/{meeting_id}/reprocess", response_model=ReprocessOut)
 def reprocess_meeting(
     meeting_id: int,
+    request: Request,
     session: DbSession,
     user: CurrentUser,
+    settings: AppSettings,
     background_tasks: BackgroundTasks,
 ) -> ReprocessOut:
     """실패한 회의를 **다시 처리한다** (결함 114).
@@ -3503,6 +3635,14 @@ def reprocess_meeting(
     &#34;다시 처리를 시작했습니다&#34; 로 보이고 아무 일도 안 일어납니다.
     여기서 미리 막고 이유를 말합니다.
     """
+    _enforce_rate_limit(
+        bucket="meeting_reprocess",
+        key=f"{user.id}:{_client_ip(request)}",
+        limit=10,
+        window_sec=60.0,
+        settings=settings,
+        detail="회의 재처리 요청이 너무 많습니다 — 잠시 뒤 다시 시도해 주세요",
+    )
     meeting = _load_meeting_for(session, meeting_id, user)
 
     stale_processing = _is_stale_processing_meeting(session, meeting)
@@ -3884,11 +4024,16 @@ def remove_member(
     if project is not None:
         project.invite_code = _fresh_invite_code(session)
     session.flush()
+    from teamflow.call.captions import caption_rooms
+
     background_tasks.add_task(
         chat_hub.hub.evict_user, project_id, user_id, reason="프로젝트에서 제외되었습니다"
     )
     background_tasks.add_task(
         call_rooms.rooms.evict_user, project_id, user_id, reason="프로젝트에서 제외되었습니다"
+    )
+    background_tasks.add_task(
+        caption_rooms.evict_user, project_id, user_id, reason="프로젝트에서 제외되었습니다"
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -3924,11 +4069,16 @@ def leave_project(
     _remember_departure(session, project_id, member, actor_id=member.user_id)
     session.delete(member)
     session.flush()
+    from teamflow.call.captions import caption_rooms
+
     background_tasks.add_task(
         chat_hub.hub.evict_user, project_id, user.id, reason="프로젝트에서 나갔습니다"
     )
     background_tasks.add_task(
         call_rooms.rooms.evict_user, project_id, user.id, reason="프로젝트에서 나갔습니다"
+    )
+    background_tasks.add_task(
+        caption_rooms.evict_user, project_id, user.id, reason="프로젝트에서 나갔습니다"
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -4537,10 +4687,9 @@ def patch_utterance_speaker(
         )
     )
     session.flush()
-    for target in targets:
-        meeting_contribution_service.sync_utterance_speaker_event(
-            session, meeting, target
-        )
+    meeting_contribution_service.sync_utterances_speaker_events(
+        session, meeting, targets
+    )
     return _utterances_out(session, [utterance])[0]
 
 
@@ -4672,14 +4821,14 @@ def track_audio(
             start_s, end_s = match.groups()
             if start_s == "" and end_s == "":
                 return Response(
-                    status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+                    status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE,
                     headers={"Content-Range": f"bytes */{total}"},
                 )
             if start_s == "" and end_s != "":
                 suffix = int(end_s)
                 if suffix == 0:
                     return Response(
-                        status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+                        status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE,
                         headers={"Content-Range": f"bytes */{total}"},
                     )
                 start = max(0, total - suffix)
@@ -4689,7 +4838,7 @@ def track_audio(
                 end = int(end_s) if end_s else total - 1
             if start >= total or start > end:
                 return Response(
-                    status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+                    status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE,
                     headers={"Content-Range": f"bytes */{total}"},
                 )
             end = min(end, total - 1)
@@ -5263,6 +5412,15 @@ def list_tasks(project_id: int, session: DbSession, user: CurrentUser) -> TaskBo
     departed = sorted(
         {uid for row in rows for uid in (row.get("assignee_ids") or [])} - current
     )
+    departed_names: dict[int, str] = {}
+    if departed:
+        departed_names = {
+            int(uid): name
+            for uid, name in session.execute(
+                select(m.User.id, m.User.name).where(m.User.id.in_(departed))
+            ).all()
+            if name
+        }
 
     return TaskBoardOut(
         project_id=project_id,
@@ -5276,7 +5434,8 @@ def list_tasks(project_id: int, session: DbSession, user: CurrentUser) -> TaskBo
             for row in rows
         ],
         former_assignees=[
-            {"user_id": uid, "name": _display_name(session, uid)} for uid in departed
+            {"user_id": uid, "name": departed_names.get(uid) or f"사용자 #{uid}"}
+            for uid in departed
         ],
     )
 
@@ -6456,6 +6615,16 @@ async def upload_attachment(
     x_reply_to_id: Annotated[int | None, Header(alias="X-Reply-To-Id")] = None,
 ) -> MessageOut:
     """CHAT-006·007 — 이미지·파일을 매직 바이트 검증 후 원자적으로 저장한다."""
+    # 비멤버의 대용량 본문을 RAM 에 적재하기 전에 채널 권한과 레이트 리밋을 먼저 검증한다.
+    await run_in_threadpool(_load_channel_for, session, channel_id, user)
+    _enforce_rate_limit(
+        bucket="chat_upload",
+        key=f"{user.id}:{_client_ip(request)}",
+        limit=30,
+        window_sec=60.0,
+        settings=settings,
+        detail="파일 업로드가 너무 빠릅니다 — 잠시 뒤 다시 시도해 주세요",
+    )
     raw_bytes = await _read_bounded_body(
         request,
         chat_attachments.MAX_FILE_BYTES,
@@ -6467,7 +6636,6 @@ async def upload_attachment(
     caption = unquote(x_message_body or "")
 
     def _write_attachment() -> MessageOut:
-        _load_channel_for(session, channel_id, user)
         store = chat_attachments.AttachmentStore(settings.resolved_chat_attachment_root())
         written_key: str | None = None
         try:
@@ -7266,65 +7434,147 @@ class SemanticQaRequest(BaseModel):
     question: str = Field(min_length=1, max_length=500)
     top_k: int = Field(default=5, ge=1, le=10)
 
+    @field_validator("question")
+    @classmethod
+    def _clean_question(cls, v: str) -> str:
+        return _validate_non_blank_text(v, field_label="질문")
+
 
 class ChatTaskDraftRequest(BaseModel):
     message_text: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("message_text")
+    @classmethod
+    def _clean_message_text(cls, v: str) -> str:
+        return _validate_non_blank_text(v, field_label="메시지")
 
 
 @app.post("/api/projects/{project_id}/search/qa")
 async def project_semantic_qa(
     project_id: int,
     payload: SemanticQaRequest,
-    session: DbSession,
+    request: Request,
     user: CurrentUser,
+    settings: AppSettings,
 ) -> dict[str, Any]:
-    """크로스-미팅 시맨틱 검색 & 근거 Q&A (반드시 발화 ID 근거 포함, 근거 없으면 미답변)."""
+    """크로스-미팅 시맨틱 검색 & 근거 Q&A (짧은 DB 읽기 후 세션 종료 → AI 허브 호출)."""
     from teamflow.services import ai_assist_service
+    from teamflow_ai.client import AiHubError
 
-    _require_project_member(session, project_id, user)
-    return await run_in_threadpool(
-        ai_assist_service.ask_project_meetings,
-        session,
-        project_id=project_id,
-        question=payload.question,
-        top_k=payload.top_k,
+    _enforce_rate_limit(
+        bucket="ai_qa",
+        key=f"{user.id}:{_client_ip(request)}",
+        limit=20,
+        window_sec=60.0,
+        settings=settings,
+        detail="AI 질문 요청이 너무 많습니다 — 잠시 뒤 다시 시도해 주세요",
     )
+
+    def _load_corpus() -> list[dict[str, Any]]:
+        with db_session.session_scope() as s:
+            _require_project_member(s, project_id, user)
+            return ai_assist_service.collect_project_corpus(s, project_id=project_id)
+
+    corpus = await run_in_threadpool(_load_corpus)
+    try:
+        return await run_in_threadpool(
+            ai_assist_service.run_semantic_qa,
+            question=payload.question,
+            corpus=corpus,
+            top_k=payload.top_k,
+        )
+    except AiHubError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
 
 
 @app.get("/api/projects/{project_id}/pre-meeting-brief")
 async def project_pre_meeting_brief(
     project_id: int,
-    session: DbSession,
     user: CurrentUser,
 ) -> dict[str, Any]:
     """회의 전 30초 브리핑: 이전 미해결 쟁점·예정 안건·기한 경과/임박 업무 요약."""
     from teamflow.services import ai_assist_service
 
-    _require_project_member(session, project_id, user)
-    return await run_in_threadpool(
-        ai_assist_service.get_pre_meeting_brief,
-        session,
-        project_id=project_id,
-    )
+    def _build() -> dict[str, Any]:
+        with db_session.session_scope() as s:
+            _require_project_member(s, project_id, user)
+            return ai_assist_service.get_pre_meeting_brief(s, project_id=project_id)
+
+    return await run_in_threadpool(_build)
 
 
 @app.post("/api/projects/{project_id}/chat-to-task/draft")
 async def project_chat_to_task_draft(
     project_id: int,
     payload: ChatTaskDraftRequest,
-    session: DbSession,
+    request: Request,
     user: CurrentUser,
+    settings: AppSettings,
 ) -> dict[str, Any]:
     """채팅→업무 초안 자동 채우기 및 기존 칸반 업무 시맨틱 중복 경고 (자동 확정 금지)."""
     from teamflow.services import ai_assist_service
+    from teamflow_ai.client import AiHubError
 
-    _require_project_member(session, project_id, user)
-    return await run_in_threadpool(
-        ai_assist_service.draft_chat_to_task,
-        session,
-        project_id=project_id,
-        message_text=payload.message_text,
+    _enforce_rate_limit(
+        bucket="ai_draft",
+        key=f"{user.id}:{_client_ip(request)}",
+        limit=30,
+        window_sec=60.0,
+        settings=settings,
+        detail="업무 초안 생성 요청이 너무 많습니다 — 잠시 뒤 다시 시도해 주세요",
     )
+
+    def _load_ctx():
+        with db_session.session_scope() as s:
+            _require_project_member(s, project_id, user)
+            return ai_assist_service.collect_chat_draft_context(s, project_id=project_id)
+
+    existing_tasks, members = await run_in_threadpool(_load_ctx)
+    try:
+        return await run_in_threadpool(
+            ai_assist_service.run_chat_to_task_draft,
+            message_text=payload.message_text,
+            existing_tasks=existing_tasks,
+            members=members,
+        )
+    except AiHubError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@app.get("/api/meetings/{meeting_id}/inefficiencies/semantic")
+async def meeting_semantic_inefficiencies(
+    meeting_id: int,
+    request: Request,
+    user: CurrentUser,
+    settings: AppSettings,
+) -> dict[str, Any]:
+    """회의 발언의 bge-m3 시맨틱 비효율 관찰 신호(반복·주제 이탈·미응답 질문 등)."""
+    from teamflow.services import ai_assist_service
+    from teamflow_ai.client import AiHubError
+
+    _enforce_rate_limit(
+        bucket="ai_ineff",
+        key=f"{user.id}:{_client_ip(request)}",
+        limit=20,
+        window_sec=60.0,
+        settings=settings,
+        detail="시맨틱 진단 요청이 너무 많습니다 — 잠시 뒤 다시 시도해 주세요",
+    )
+
+    def _load_utts() -> list[dict[str, Any]]:
+        with db_session.session_scope() as s:
+            _load_meeting_for(s, meeting_id, user)
+            return ai_assist_service.collect_meeting_utterances_for_ai(s, meeting_id=meeting_id)
+
+    utterances = await run_in_threadpool(_load_utts)
+    try:
+        return await run_in_threadpool(
+            ai_assist_service.run_meeting_semantic_inefficiencies,
+            utterances=utterances,
+            use_semantic=True,
+        )
+    except AiHubError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
 
 
 # ══════════════════════════════════════════════════════════════

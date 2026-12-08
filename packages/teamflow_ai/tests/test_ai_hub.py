@@ -157,11 +157,11 @@ def test_hub_intelligence_modules_all_five() -> None:
         },
     ]
 
-    # 1. 발화유형 13종 분류
+    # 1. 발화유형 13종 분류 (vocab.UtteranceType 단일 소문자 어휘)
     cls = client.post("/v1/analyze/utterances", json={"utterances": utterances, "mode": "fake"})
     assert cls.status_code == 200
-    assert cls.json()["items"][0]["label"] == "DECISION"
-    assert cls.json()["items"][2]["label"] == "TASK_ASSIGN"
+    assert cls.json()["items"][0]["label"] == "decision"
+    assert cls.json()["items"][2]["label"] == "commitment"
 
     # 2. 시맨틱 비효율 탐지 (반복 + 미응답 질문 탐지)
     ineff = client.post(

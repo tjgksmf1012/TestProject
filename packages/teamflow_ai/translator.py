@@ -7,8 +7,8 @@
   - `fake`          : CI/테스트용 결정적 모의 번역기
 
 공통 최적화:
-  - 문장 단위 LRU 캐시 (동일 문장 재요청 시 0ms 반환)
-  - 프로젝트 전문용어집(Glossary) 보존 지시 (예: TeamFlow, 칸반, WebRTC, PR)
+  - 스레드 안전한 문장 단위 LRU 캐시 (실제 effective_engine 보존)
+  - 프로젝트 전문용어집(Glossary) 정제·보존 지시 (프롬프트 인젝션 차단)
   - 복수 엔진 나란히 비교 (`compare_translation_engines`)
 """
 
@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import threading
 import time
 from collections import OrderedDict
 from dataclasses import asdict, dataclass
@@ -36,6 +38,15 @@ SUPPORTED_LANGUAGES: dict[str, dict[str, str]] = {
     "vi": {"name": "Tiếng Việt", "en_name": "Vietnamese", "nllb": "vie_Latn"},
 }
 
+ALLOWED_TRANSLATION_ENGINES = frozenset({"qwen", "translategemma", "nllb", "fake"})
+
+# 한→일 소프트웨어 협업 용어 기본 힌트(배포 -> 配布 오역 방지)
+_DEFAULT_IT_GLOSSARY_JA: dict[str, str] = {
+    "배포": "デプロイ",
+    "칸반": "カンバン",
+    "스프린트": "スプリント",
+}
+
 DEFAULT_TRANSLATION_ENGINE = os.environ.get("LIVE_TRANSLATION_ENGINE", "qwen")
 DEFAULT_QWEN_MODEL = os.environ.get("TEAMFLOW_TRANSLATE_QWEN_MODEL", "Qwen/Qwen2.5-3B-Instruct")
 DEFAULT_TGEMMA_MODEL = os.environ.get(
@@ -44,13 +55,40 @@ DEFAULT_TGEMMA_MODEL = os.environ.get(
 DEFAULT_NLLB_MODEL = os.environ.get("TEAMFLOW_NLLB_MODEL", "facebook/nllb-200-distilled-600M")
 
 _CACHE_MAX = 1024
-_CACHE: OrderedDict[tuple[str, str, str, str, str], str] = OrderedDict()
+_CACHE_LOCK = threading.Lock()
+# value = (translated_text, effective_engine, fallback_note)
+_CacheKey = tuple[bool, str, str, str, str, str]
+_CacheVal = tuple[str, str, str | None]
+_CACHE: OrderedDict[_CacheKey, _CacheVal] = OrderedDict()
+_CTRL_WS_RE = re.compile(r"[\r\n\t\x00-\x1f]+")
 
 
 def _is_fake_mode(engine: str | None = None) -> bool:
     if engine == "fake":
         return True
     return os.environ.get("TEAMFLOW_AI_FAKE", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _sanitize_lang(lang: str | None, *, default: str) -> str:
+    cleaned = (lang or default).strip().lower() or default
+    if cleaned not in SUPPORTED_LANGUAGES:
+        raise ValueError(f"지원하지 않는 언어 코드입니다: {lang}")
+    return cleaned
+
+
+def _sanitize_glossary(glossary: dict[str, str] | None) -> list[tuple[str, str]]:
+    """용어집을 정렬·정제해 프롬프트 인젝션 및 캐시 키 불일치를 방지한다."""
+    if not glossary:
+        return []
+    cleaned: list[tuple[str, str]] = []
+    for k, v in sorted(glossary.items()):
+        ck = _CTRL_WS_RE.sub(" ", str(k)).strip()[:80]
+        cv = _CTRL_WS_RE.sub(" ", str(v)).strip()[:80]
+        if ck and cv:
+            cleaned.append((ck, cv))
+        if len(cleaned) >= 20:
+            break
+    return cleaned
 
 
 def _load_causal_lm(model_id: str) -> tuple[Any, Any]:
@@ -66,6 +104,19 @@ def _load_causal_lm(model_id: str) -> tuple[Any, Any]:
     )
     model.eval()
     return tokenizer, model
+
+
+def acquire_qwen_lm(model_id: str = DEFAULT_QWEN_MODEL):
+    """번역·회의 분석·Q&A 가 단일 슬롯(`llm_qwen`)과 티어를 공유하도록 통일된 대여 헬퍼."""
+    return registry.acquire(
+        "llm_qwen",
+        model_name=model_id,
+        tier="realtime",
+        estimated_vram_mb=6200,
+        idle_ttl_sec=600.0,
+        loader=lambda: _load_causal_lm(model_id),
+        exclusive=True,
+    )
 
 
 def _load_nllb(model_id: str) -> tuple[Any, Any]:
@@ -89,24 +140,36 @@ def _translate_with_causal_lm(
     text: str,
     source_lang: str,
     target_lang: str,
-    glossary: dict[str, str] | None,
+    glossary_pairs: list[tuple[str, str]],
 ) -> str:
     import torch
 
-    tokenizer, model = registry.get_or_load(
-        slot_key,
-        model_name=model_id,
-        tier="realtime",
-        estimated_vram_mb=estimated_vram_mb,
-        idle_ttl_sec=600.0,
-        loader=lambda: _load_causal_lm(model_id),
+    ctx = (
+        acquire_qwen_lm(model_id)
+        if slot_key == "llm_qwen"
+        else registry.acquire(
+            slot_key,
+            model_name=model_id,
+            tier="realtime",
+            estimated_vram_mb=estimated_vram_mb,
+            idle_ttl_sec=600.0,
+            loader=lambda: _load_causal_lm(model_id),
+            exclusive=True,
+        )
     )
-    src_name = SUPPORTED_LANGUAGES.get(source_lang, {}).get("en_name", source_lang)
-    tgt_name = SUPPORTED_LANGUAGES.get(target_lang, {}).get("en_name", target_lang)
+    src_name = SUPPORTED_LANGUAGES[source_lang]["en_name"]
+    tgt_name = SUPPORTED_LANGUAGES[target_lang]["en_name"]
+
+    effective_pairs = list(glossary_pairs)
+    if source_lang == "ko" and target_lang == "ja":
+        existing_keys = {k for k, _ in effective_pairs}
+        for k, v in _DEFAULT_IT_GLOSSARY_JA.items():
+            if k in text and k not in existing_keys and len(effective_pairs) < 20:
+                effective_pairs.append((k, v))
 
     glossary_hint = ""
-    if glossary:
-        pairs = ", ".join(f"{k} -> {v}" for k, v in list(glossary.items())[:20])
+    if effective_pairs:
+        pairs = ", ".join(f"{k} -> {v}" for k, v in effective_pairs[:20])
         glossary_hint = f" Preserve these exact glossary terms: {pairs}."
 
     system_msg = (
@@ -119,22 +182,28 @@ def _translate_with_causal_lm(
         {"role": "system", "content": system_msg},
         {"role": "user", "content": text},
     ]
-    prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-    inputs = tokenizer(prompt, return_tensors="pt")
-    if torch.cuda.is_available():
-        inputs = {k: v.to(model.device) for k, v in inputs.items()}
-    input_len = inputs["input_ids"].shape[-1]
-    max_new = min(256, max(48, len(text) * 2))
-    with torch.inference_mode():
-        out = model.generate(
-            **inputs,
-            max_new_tokens=max_new,
-            do_sample=False,
-            pad_token_id=tokenizer.eos_token_id,
+    with ctx as pair:
+        tokenizer, model = pair
+        prompt = tokenizer.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
         )
-    decoded = tokenizer.decode(out[0][input_len:], skip_special_tokens=True).strip()
-    # 따옴표·앞뒤 개행 정리
-    return decoded.strip().strip('"').strip("'").splitlines()[0].strip() if decoded else ""
+        inputs = tokenizer(prompt, return_tensors="pt")
+        if torch.cuda.is_available():
+            inputs = {k: v.to(model.device) for k, v in inputs.items()}
+        input_len = inputs["input_ids"].shape[-1]
+        max_new = min(256, max(48, len(text) * 2))
+        with torch.inference_mode():
+            out = model.generate(
+                **inputs,
+                max_new_tokens=max_new,
+                do_sample=False,
+                pad_token_id=tokenizer.eos_token_id,
+            )
+        decoded = tokenizer.decode(out[0][input_len:], skip_special_tokens=True).strip()
+
+    stripped = decoded.strip().strip('"').strip("'")
+    cleaned_lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
+    return cleaned_lines[0] if cleaned_lines else ""
 
 
 def _translate_with_nllb(
@@ -146,29 +215,32 @@ def _translate_with_nllb(
 ) -> str:
     import torch
 
-    tokenizer, model = registry.get_or_load(
+    src_code = SUPPORTED_LANGUAGES[source_lang]["nllb"]
+    tgt_code = SUPPORTED_LANGUAGES[target_lang]["nllb"]
+    # exclusive=True 로 tokenizer.src_lang 멀티스레드 레이스 완전 차단
+    with registry.acquire(
         "translator_nllb",
         model_name=model_id,
         tier="realtime",
         estimated_vram_mb=1500,
         idle_ttl_sec=600.0,
         loader=lambda: _load_nllb(model_id),
-    )
-    src_code = SUPPORTED_LANGUAGES.get(source_lang, {}).get("nllb", "kor_Hang")
-    tgt_code = SUPPORTED_LANGUAGES.get(target_lang, {}).get("nllb", "eng_Latn")
-    tokenizer.src_lang = src_code
-    inputs = tokenizer(text, return_tensors="pt", truncation=True, max_length=512)
-    if torch.cuda.is_available():
-        inputs = {k: v.to(model.device) for k, v in inputs.items()}
-    forced_bos = tokenizer.convert_tokens_to_ids(tgt_code)
-    with torch.inference_mode():
-        out = model.generate(
-            **inputs,
-            forced_bos_token_id=forced_bos,
-            max_new_tokens=256,
-            num_beams=2,
-        )
-    return str(tokenizer.batch_decode(out, skip_special_tokens=True)[0]).strip()
+        exclusive=True,
+    ) as pair:
+        tokenizer, model = pair
+        tokenizer.src_lang = src_code
+        inputs = tokenizer(text, return_tensors="pt", truncation=True, max_length=512)
+        if torch.cuda.is_available():
+            inputs = {k: v.to(model.device) for k, v in inputs.items()}
+        forced_bos = tokenizer.convert_tokens_to_ids(tgt_code)
+        with torch.inference_mode():
+            out = model.generate(
+                **inputs,
+                forced_bos_token_id=forced_bos,
+                max_new_tokens=256,
+                num_beams=2,
+            )
+        return str(tokenizer.batch_decode(out, skip_special_tokens=True)[0]).strip()
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,8 +270,10 @@ def translate_text(
     """단일 문장을 실시간/배치 번역한다."""
     cleaned = text.strip()
     req_engine = (engine or DEFAULT_TRANSLATION_ENGINE).strip().lower()
-    src = source_lang.strip().lower() or "ko"
-    tgt = target_lang.strip().lower() or "en"
+    if req_engine not in ALLOWED_TRANSLATION_ENGINES:
+        req_engine = "qwen"
+    src = _sanitize_lang(source_lang, default="ko")
+    tgt = _sanitize_lang(target_lang, default="en")
 
     if not cleaned or src == tgt:
         return TranslationResult(
@@ -213,32 +287,35 @@ def translate_text(
             cached=True,
         )
 
-    glossary_sig = (
-        "|".join(f"{k}={v}" for k, v in sorted(glossary.items())) if glossary else ""
-    )
-    cache_key = (req_engine, src, tgt, glossary_sig, cleaned)
-    if cache_key in _CACHE:
-        _CACHE.move_to_end(cache_key)
-        return TranslationResult(
-            source_text=cleaned,
-            translated_text=_CACHE[cache_key],
-            source_lang=src,
-            target_lang=tgt,
-            requested_engine=req_engine,
-            effective_engine=req_engine,
-            latency_ms=0,
-            cached=True,
-        )
+    glossary_pairs = _sanitize_glossary(glossary)
+    glossary_sig = "|".join(f"{k}={v}" for k, v in glossary_pairs)
+    fake_mode = _is_fake_mode(req_engine)
+    cache_key = (fake_mode, req_engine, src, tgt, glossary_sig, cleaned)
+    with _CACHE_LOCK:
+        hit = _CACHE.get(cache_key)
+        if hit is not None:
+            _CACHE.move_to_end(cache_key)
+            cached_text, cached_effective, cached_note = hit
+            return TranslationResult(
+                source_text=cleaned,
+                translated_text=cached_text,
+                source_lang=src,
+                target_lang=tgt,
+                requested_engine=req_engine,
+                effective_engine=cached_effective,
+                latency_ms=0,
+                cached=True,
+                fallback_note=cached_note,
+            )
 
     t0 = time.perf_counter()
-    if _is_fake_mode(req_engine):
-        prefix = SUPPORTED_LANGUAGES.get(tgt, {}).get("en_name", tgt.upper())
+    if fake_mode:
+        prefix = SUPPORTED_LANGUAGES[tgt]["en_name"]
         translated = f"[{prefix}] {cleaned}"
-        if glossary:
-            for k, v in glossary.items():
-                translated = translated.replace(k, v)
+        for k, v in glossary_pairs:
+            translated = translated.replace(k, v)
         ms = max(5, int((time.perf_counter() - t0) * 1000))
-        _store_cache(cache_key, translated)
+        _store_cache(cache_key, (translated, "fake", None))
         return TranslationResult(
             source_text=cleaned,
             translated_text=translated,
@@ -262,7 +339,7 @@ def translate_text(
                 text=cleaned,
                 source_lang=src,
                 target_lang=tgt,
-                glossary=glossary,
+                glossary_pairs=glossary_pairs,
             )
             effective = DEFAULT_TGEMMA_MODEL
         except Exception as exc:
@@ -275,7 +352,7 @@ def translate_text(
                 text=cleaned,
                 source_lang=src,
                 target_lang=tgt,
-                glossary=glossary,
+                glossary_pairs=glossary_pairs,
             )
             effective = DEFAULT_QWEN_MODEL
     elif req_engine == "nllb":
@@ -297,7 +374,7 @@ def translate_text(
                 text=cleaned,
                 source_lang=src,
                 target_lang=tgt,
-                glossary=glossary,
+                glossary_pairs=glossary_pairs,
             )
             effective = DEFAULT_QWEN_MODEL
     else:
@@ -308,13 +385,13 @@ def translate_text(
             text=cleaned,
             source_lang=src,
             target_lang=tgt,
-            glossary=glossary,
+            glossary_pairs=glossary_pairs,
         )
         effective = DEFAULT_QWEN_MODEL
 
     ms = int((time.perf_counter() - t0) * 1000)
     if translated:
-        _store_cache(cache_key, translated)
+        _store_cache(cache_key, (translated, effective, fallback_note))
     return TranslationResult(
         source_text=cleaned,
         translated_text=translated or cleaned,
@@ -327,11 +404,15 @@ def translate_text(
     )
 
 
-def _store_cache(key: tuple[str, str, str, str, str], value: str) -> None:
-    _CACHE[key] = value
-    _CACHE.move_to_end(key)
-    while len(_CACHE) > _CACHE_MAX:
-        _CACHE.popitem(last=False)
+def _store_cache(
+    key: tuple[bool, str, str, str, str, str],
+    value: tuple[str, str, str | None],
+) -> None:
+    with _CACHE_LOCK:
+        _CACHE[key] = value
+        _CACHE.move_to_end(key)
+        while len(_CACHE) > _CACHE_MAX:
+            _CACHE.popitem(last=False)
 
 
 def compare_translation_engines(
@@ -343,7 +424,7 @@ def compare_translation_engines(
     glossary: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """여러 번역 엔진 결과를 지연시간(ms)과 함께 나란히 비교한다."""
-    targets = engines or ["qwen", "nllb"]
+    targets = (engines or ["qwen", "nllb"])[:4]
     return [
         translate_text(
             text,

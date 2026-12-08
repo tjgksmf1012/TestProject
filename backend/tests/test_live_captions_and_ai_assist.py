@@ -101,7 +101,14 @@ def workspace(engine) -> dict[str, int]:
             status=m.MeetingStatus.CONFIRMED.value,
             next_agenda=["실시간 자막 지연시간 검증", "번역 용어집 정리"],
         )
-        s.add(mt)
+        mt_live = m.Meeting(
+            project_id=proj.id,
+            title="실시간 진행 회의",
+            started_by=u1.id,
+            status=m.MeetingStatus.PENDING.value,
+            capture_mode="multitrack",
+        )
+        s.add_all([mt, mt_live])
         s.flush()
 
         u_row1 = m.Utterance(
@@ -144,6 +151,7 @@ def workspace(engine) -> dict[str, int]:
         return {
             "project_id": proj.id,
             "meeting_id": mt.id,
+            "live_meeting_id": mt_live.id,
             "u1": u1.id,
             "u2": u2.id,
             "outsider": outsider.id,
@@ -163,7 +171,8 @@ def _pcm_silence(seconds: float = 0.8) -> bytes:
 def test_live_captions_ws_rejects_unauth_and_outsider_and_fans_out_translations(
     client: TestClient, workspace: dict[str, int]
 ) -> None:
-    mid = workspace["meeting_id"]
+    mid_done = workspace["meeting_id"]
+    mid = workspace["live_meeting_id"]
 
     # 1) 비로그인 차단
     with (
@@ -180,7 +189,50 @@ def test_live_captions_ws_rejects_unauth_and_outsider_and_fans_out_translations(
     ):
         pass
 
-    # 3) 구성원 접속 → 자막 partial/final + 구독된 번역 언어(en) 온디맨드 번역
+    # 3) 이미 확정된 회의(non-pending) 차단
+    login_as(client, workspace["u1"])
+    with (
+        pytest.raises(WebSocketDisconnect),
+        client.websocket_connect(f"/api/meetings/{mid_done}/captions"),
+    ):
+        pass
+
+    # 4) 녹음 동의 미제출·명시 거부 차단 (QA-P0-01)
+    with (
+        pytest.raises(WebSocketDisconnect),
+        client.websocket_connect(f"/api/meetings/{mid}/captions"),
+    ):
+        pass
+    assert (
+        client.post(
+            f"/api/meetings/{mid}/consent",
+            json={"consent_type": "recording", "consented": False},
+        ).status_code
+        == 200
+    )
+    with (
+        pytest.raises(WebSocketDisconnect),
+        client.websocket_connect(f"/api/meetings/{mid}/captions"),
+    ):
+        pass
+
+    # 5) 전원 녹음 동의 후 접속 → 자막 partial/final + 구독된 번역 언어(en) 온디맨드 번역
+    assert (
+        client.post(
+            f"/api/meetings/{mid}/consent",
+            json={"consent_type": "recording", "consented": True},
+        ).status_code
+        == 200
+    )
+    login_as(client, workspace["u2"])
+    assert (
+        client.post(
+            f"/api/meetings/{mid}/consent",
+            json={"consent_type": "recording", "consented": True},
+        ).status_code
+        == 200
+    )
+
     login_as(client, workspace["u1"])
     with client.websocket_connect(
         f"/api/meetings/{mid}/captions?source_lang=ko&target_lang=en"

@@ -1,14 +1,14 @@
 """실용 AI 확장 모듈 5종 (기여도 4대 불변식 및 법적 가드레일 100% 준수).
 
 포함 기능:
-  1. 한국어 13종 발화유형 분류기 (`classify_utterances`) — 규칙 기준선 + 신경망(KLUE/Qwen)
-  2. 회의 비효율 시맨틱 탐지기 (`analyze_inefficiencies`) — 기존 어휘 규칙 + `bge-m3` 시맨틱 유사도
+  1. 한국어 13종 발화유형 분류기 (`classify_utterances`) — `vocab.UtteranceType` 단일 어휘 SSOT
+  2. 회의 비효율 시맨틱 탐지기 (`analyze_inefficiencies`) — 관찰 지표(`severity="info"`) 전용
   3. 회의 종합 분석·업무 추출·하이라이트 (`analyze_meeting`) — 근거 발화 ID 강제 연결
-  4. 크로스-미팅 시맨틱 검색 & 근거 Q&A (`answer_with_citations`) — 근거 없으면 미답변
+  4. 크로스-미팅 시맨틱 검색 & 근거 Q&A (`answer_with_citations`) — 환각 차단·근거 검증
   5. 회의 전 30초 브리핑 (`build_pre_meeting_brief`) & 채팅→업무 초안 (`draft_task_from_chat`)
 
 ⛔ 절대 원칙:
-  - 사람에 대한 순위, 단일 점수, 태도/감정 평가는 생성하지 않는다.
+  - 사람에 대한 순위, 단일 점수, 특정 개인 실명 비난, 태도/감정 평가는 생성하지 않는다.
   - 업무는 초안·후보만 제안하며 사람이 확인·승인해야 등록된다.
 """
 
@@ -20,46 +20,115 @@ import os
 import re
 import time
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any
 
 from teamflow_ai.embeddings import EmbeddingEngine, cosine_similarity, semantic_search
 from teamflow_ai.model_registry import registry
+from teamflow_ai.translator import acquire_qwen_lm
 
 logger = logging.getLogger(__name__)
 
-# 한국어 13종 발화유형 (backend/teamflow/meeting/utterance_types.py 와 100% 동일 어휘)
+# 한국어 13종 발화유형 — backend/teamflow/db/vocab.py:UtteranceType 단일 어휘
 UTTERANCE_LABELS: dict[str, str] = {
-    "PROPOSAL": "제안",
-    "DECISION": "결정",
-    "AGREEMENT": "동의",
-    "DISAGREEMENT": "반대/이견",
-    "QUESTION": "질문",
-    "ANSWER": "답변",
-    "INFO_SHARE": "정보 공유",
-    "TASK_ASSIGN": "업무 할당",
-    "SCHEDULE": "일정 합의",
-    "RISK": "리스크 제기",
-    "SUMMARY": "요약/정리",
-    "CLARIFICATION": "명확화 요청",
-    "CHITCHAT": "잡담/인사",
+    "question": "질문",
+    "proposal": "제안",
+    "answer": "정보 제공",
+    "agreement": "동의",
+    "objection": "반대 의견",
+    "refinement": "보완 의견",
+    "decision": "결정",
+    "request": "업무 요청",
+    "commitment": "일정 약속",
+    "confirmation": "확인 요청",
+    "opinion": "의견",
+    "social": "맞장구",
+    "other": "기타",
 }
 
+# LLM 이 간혹 구형/대문자 별칭을 출력할 때 SSOT 13종으로 정규화하는 표
+_LABEL_ALIASES: dict[str, str] = {
+    "question": "question",
+    "proposal": "proposal",
+    "answer": "answer",
+    "info_share": "answer",
+    "agreement": "agreement",
+    "objection": "objection",
+    "disagreement": "objection",
+    "risk": "objection",
+    "refinement": "refinement",
+    "summary": "refinement",
+    "decision": "decision",
+    "request": "request",
+    "task_assign": "request",
+    "commitment": "commitment",
+    "schedule": "commitment",
+    "confirmation": "confirmation",
+    "clarification": "confirmation",
+    "opinion": "opinion",
+    "social": "social",
+    "chitchat": "social",
+    "other": "other",
+}
+
+# 순서 = 우선순위 (게이밍 방지: 짧은 추임새 '좋아요'/'네 맞아요'는 0점 social 우선)
+_SOCIAL_SHORT_RE = re.compile(
+    r"^(?:네|예|응|어|아|오|음|좋아요|좋습니다|맞아요|그러네요|그렇군요|알겠습니다|"
+    r"감사합니다|고맙습니다|수고하셨습니다|안녕하세요|반갑습니다)[\s,.!?~]*$"
+)
+
 _RULE_PATTERNS: list[tuple[str, tuple[str, ...]]] = [
-    ("DECISION", ("결정", "확정", "하기로", "결론", "채택")),
-    ("TASK_ASSIGN", ("맡을게", "맡겠", "담당", "구현하겠", "작성하겠", "진행하겠", "부탁드")),
-    ("SCHEDULE", ("까지", "마감", "요일", "일정", "다음 주", "이번 주", "내일", "모레")),
-    ("RISK", ("위험", "리스크", "우려", "장애", "깨질", "막혀", "블로커", "지연")),
-    ("PROPOSAL", ("제안", "어떨까", "해보면", "도입하", "바꾸는 게", "쓰면 좋")),
-    ("DISAGREEMENT", ("반대", "글쎄", "어렵", "좀 아닌", "다르게 생각", "문제가 있")),
-    ("AGREEMENT", ("동의", "좋아요", "좋습니다", "맞아요", "찬성", "그렇게 하")),
-    ("CLARIFICATION", ("무슨 뜻", "다시 설명", "정확히", "확인 차", "말씀이신가요")),
-    ("QUESTION", ("?", "어떻게", "왜 ", "언제", "누가", "인지요", "할까요")),
-    ("SUMMARY", ("정리하면", "요약하면", "결국", "정리하자면")),
-    ("ANSWER", ("네,", "예,", "그건 ", "이유는", "때문입니다")),
-    ("INFO_SHARE", ("공유", "참고로", "알려드리", "확인해보니", "현재 상태", "완료됐")),
+    ("decision", ("결정", "확정", "하기로", "결론", "채택", "로 하죠", "로 갑시다")),
+    ("commitment", ("맡을게", "맡겠", "구현하겠", "작성하겠", "진행하겠", "하겠습니다", "할게요")),
+    ("request", ("부탁드", "부탁해", "해 주세요", "해주세요", "맡아 주", "담당해")),
+    (
+        "objection",
+        ("반대", "글쎄", "어렵", "좀 아닌", "다르게 생각", "문제가 있", "우려", "리스크", "위험"),
+    ),
+    ("refinement", ("보완", "추가로", "대신에", "정리하면", "요약하면", "조금 더")),
+    (
+        "confirmation",
+        ("무슨 뜻", "다시 설명", "정확히", "확인 차", "말씀이신가요", "맞나요", "맞죠"),
+    ),
+    ("proposal", ("제안", "어떨까", "어때요", "해보면", "도입하", "바꾸는 게", "할까요")),
+    ("question", ("?", "어떻게", "왜 ", "언제", "누가", "인지요", "인가요")),
+    ("agreement", ("동의합니다", "찬성합니다", "찬성", "동의해요", "그렇게 하시죠")),
+    (
+        "answer",
+        ("공유", "참고로", "알려드리", "확인해보니", "현재 상태", "완료됐", "때문입니다", "이유는"),
+    ),
+    ("opinion", ("생각에는", "것 같아", "같습니다", "느낌이", "개인적으로")),
 ]
 
 _DEFAULT_LLM_MODEL = os.environ.get("TEAMFLOW_LLM_MODEL", "Qwen/Qwen2.5-3B-Instruct")
+_CONTENT_TOKEN_RE = re.compile(r"[가-힣a-zA-Z0-9]{2,}")
+_CITATION_REF_RE = re.compile(r"\[#(\d+)\]")
+_REFUSAL_CUES = (
+    "근거를 찾지 못",
+    "관련 내용을 찾지 못",
+    "관련 회의 근거가 없",
+    "제공된 발화에 없",
+    "확인할 수 없",
+    "알 수 없습니다",
+    "언급되지 않았",
+)
+
+
+def _safe_uid(u: dict[str, Any], index: int) -> int:
+    raw = u.get("id")
+    if raw is not None:
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            pass
+    return index + 1
+
+
+def _normalize_label(raw: str | None) -> str:
+    if not raw:
+        return "other"
+    key = str(raw).strip().lower()
+    return _LABEL_ALIASES.get(key, "other")
 
 
 def _is_fake_mode(engine: str | None = None) -> bool:
@@ -71,39 +140,33 @@ def _is_fake_mode(engine: str | None = None) -> bool:
 def _generate_qwen_json(
     system_prompt: str, user_prompt: str, *, max_new_tokens: int = 768
 ) -> dict[str, Any] | None:
-    """로컬 캐시된 Qwen2.5 로 JSON 응답을 생성한다 (실패 시 None 반환해 안전한 폴백 유도)."""
+    """로컬 캐시된 Qwen2.5 로 JSON 응답을 생성한다 (공유 슬롯 대여 + 실패 시 None)."""
     if _is_fake_mode():
         return None
     try:
         import torch
 
-        from teamflow_ai.translator import _load_causal_lm
-
-        tokenizer, model = registry.get_or_load(
-            "llm_qwen",
-            model_name=_DEFAULT_LLM_MODEL,
-            tier="batch",
-            estimated_vram_mb=6200,
-            idle_ttl_sec=600.0,
-            loader=lambda: _load_causal_lm(_DEFAULT_LLM_MODEL),
-        )
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ]
-        prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-        inputs = tokenizer(prompt, return_tensors="pt", truncation=True, max_length=4096)
-        if torch.cuda.is_available():
-            inputs = {k: v.to(model.device) for k, v in inputs.items()}
-        input_len = inputs["input_ids"].shape[-1]
-        with torch.inference_mode():
-            out = model.generate(
-                **inputs,
-                max_new_tokens=max_new_tokens,
-                do_sample=False,
-                pad_token_id=tokenizer.eos_token_id,
+        with acquire_qwen_lm(_DEFAULT_LLM_MODEL) as pair:
+            tokenizer, model = pair
+            prompt = tokenizer.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=True
             )
-        raw = tokenizer.decode(out[0][input_len:], skip_special_tokens=True).strip()
+            inputs = tokenizer(prompt, return_tensors="pt", truncation=True, max_length=4096)
+            if torch.cuda.is_available():
+                inputs = {k: v.to(model.device) for k, v in inputs.items()}
+            input_len = inputs["input_ids"].shape[-1]
+            with torch.inference_mode():
+                out = model.generate(
+                    **inputs,
+                    max_new_tokens=max_new_tokens,
+                    do_sample=False,
+                    pad_token_id=tokenizer.eos_token_id,
+                )
+            raw = tokenizer.decode(out[0][input_len:], skip_special_tokens=True).strip()
         if "```json" in raw:
             raw = raw.split("```json", 1)[-1].split("```", 1)[0].strip()
         elif "```" in raw:
@@ -111,7 +174,8 @@ def _generate_qwen_json(
         start = raw.find("{")
         end = raw.rfind("}")
         if start != -1 and end > start:
-            return json.loads(raw[start : end + 1])
+            parsed = json.loads(raw[start : end + 1])
+            return parsed if isinstance(parsed, dict) else None
     except Exception as exc:
         logger.warning("로컬 Qwen JSON 생성 폴백: %s", exc)
     return None
@@ -120,57 +184,105 @@ def _generate_qwen_json(
 def _rule_classify_one(text: str) -> tuple[str, float]:
     cleaned = text.strip()
     if not cleaned:
-        return "CHITCHAT", 0.4
+        return "other", 0.4
+    if _SOCIAL_SHORT_RE.match(cleaned):
+        return "social", 0.82
     for label, keywords in _RULE_PATTERNS:
         hits = sum(1 for kw in keywords if kw in cleaned)
         if hits > 0:
             conf = min(0.92, 0.68 + 0.08 * hits)
             return label, round(conf, 3)
-    if len(cleaned) <= 8:
-        return "CHITCHAT", 0.62
-    return "INFO_SHARE", 0.55
+    if len(cleaned) <= 6:
+        return "social", 0.62
+    return "other", 0.50
+
+
+def _try_klue_roberta_classify(utterances: list[dict[str, Any]]) -> dict[int, tuple[str, float]]:
+    """`KLUE_MODEL_DIR` 이 설정돼 있으면 파인튜닝된 KLUE-RoBERTa 로 13종 분류를 수행한다."""
+    model_dir = (os.environ.get("KLUE_MODEL_DIR") or "").strip()
+    if not model_dir or not Path(model_dir).is_dir():
+        return {}
+    try:
+        from teamflow.meeting.utterance_types import KlueRobertaClassifier
+
+        def _loader() -> Any:
+            clf = KlueRobertaClassifier(model_dir=model_dir)
+            clf._ensure_loaded()
+            return clf
+
+        out: dict[int, tuple[str, float]] = {}
+        with registry.acquire(
+            "klue_utterance",
+            model_name=f"klue-roberta:{Path(model_dir).name}",
+            tier="semantic",
+            estimated_vram_mb=650,
+            idle_ttl_sec=600.0,
+            loader=_loader,
+            exclusive=True,
+        ) as clf:
+            for i, u in enumerate(utterances):
+                res = clf.classify(str(u.get("text", "")))
+                lbl = _normalize_label(res.label)
+                out[i] = (lbl, round(float(res.confidence), 3))
+        return out
+    except Exception as exc:
+        logger.warning("KLUE-RoBERTa 로드/분류 폴백: %s", exc)
+        return {}
 
 
 def classify_utterances(
     utterances: list[dict[str, Any]],
     *,
-    mode: str = "hybrid",  # rule | neural | hybrid | fake
+    mode: str = "hybrid",  # rules | neural | llm | hybrid | fake
 ) -> dict[str, Any]:
-    """한국어 13종 발화유형 분류 (규칙 기준선 vs 신경망/Qwen 퓨샷)."""
+    """한국어 13종 발화유형 분류 (`vocab.UtteranceType` 소문자 13종 단일 어휘)."""
     t0 = time.perf_counter()
     results: list[dict[str, Any]] = []
     used_engine = "korean-rules-v2"
 
-    # 1) 기본 규칙 분류 계산
     rule_preds = [_rule_classify_one(str(u.get("text", ""))) for u in utterances]
-
     neural_map: dict[int, tuple[str, float]] = {}
-    if mode in {"neural", "hybrid"} and not _is_fake_mode(mode) and utterances:
-        # 2) 로컬 Qwen2.5 배치 Few-shot 분류 (최대 40발화/배치)
-        batch_lines = [
-            f"[{i}] {u.get('speaker', '화자')}: {str(u.get('text', ''))[:240]}"
-            for i, u in enumerate(utterances[:40])
-        ]
-        label_list = ", ".join(UTTERANCE_LABELS.keys())
-        sys_p = (
-            "당신은 한국어 팀 회의 발화유형 분류기입니다. "
-            f"각 발화를 다음 13개 라벨 중 정확히 하나로 분류하세요: {label_list}. "
-            '반드시 {"items": [{"index": 0, "label": "DECISION", "confidence": 0.9}]} '
-            "형식 JSON만 출력하세요."
-        )
-        parsed = _generate_qwen_json(sys_p, "\n".join(batch_lines), max_new_tokens=900)
-        if parsed and isinstance(parsed.get("items"), list):
-            for item in parsed["items"]:
-                try:
-                    idx = int(item["index"])
-                    lbl = str(item["label"]).strip().upper()
-                    conf = float(item.get("confidence", 0.8))
-                    if lbl in UTTERANCE_LABELS:
-                        neural_map[idx] = (lbl, round(max(0.1, min(0.99, conf)), 3))
-                except Exception:
-                    continue
+
+    if mode in {"neural", "llm", "hybrid"} and not _is_fake_mode(mode) and utterances:
+        # 1순위: 로컬 파인튜닝 KLUE-RoBERTa 아티팩트
+        klue_preds = _try_klue_roberta_classify(utterances)
+        if klue_preds:
+            neural_map = klue_preds
+            used_engine = "klue-roberta"
+        else:
+            # 2순위: 로컬 Qwen2.5 16발화 단위 청크 배치 분할 (40건 초과 침묵 절삭 방지)
+            label_list = ", ".join(UTTERANCE_LABELS.keys())
+            sys_p = (
+                "당신은 한국어 팀 회의 발화유형 분류기입니다. "
+                f"각 발화를 다음 13개 소문자 라벨 중 정확히 하나로 분류하세요: {label_list}. "
+                '반드시 {"items": [{"index": 0, "label": "decision", "confidence": 0.9}]} '
+                "형식 JSON만 출력하세요."
+            )
+            batch_size = 16
+            for offset in range(0, len(utterances), batch_size):
+                chunk = utterances[offset : offset + batch_size]
+                batch_lines = [
+                    f"[{offset + j}] {u.get('speaker', '화자')}: {str(u.get('text', ''))[:240]}"
+                    for j, u in enumerate(chunk)
+                ]
+                parsed = _generate_qwen_json(sys_p, "\n".join(batch_lines), max_new_tokens=900)
+                if parsed and isinstance(parsed.get("items"), list):
+                    for item in parsed["items"]:
+                        if not isinstance(item, dict):
+                            continue
+                        try:
+                            idx = int(item["index"])
+                            lbl = _normalize_label(str(item.get("label") or ""))
+                            conf = float(item.get("confidence", 0.8))
+                            if 0 <= idx < len(utterances) and lbl in UTTERANCE_LABELS:
+                                neural_map[idx] = (lbl, round(max(0.1, min(0.99, conf)), 3))
+                        except Exception:
+                            continue
             if neural_map:
-                used_engine = f"{_DEFAULT_LLM_MODEL} (neural-fewshot)"
+                if len(neural_map) == len(utterances):
+                    used_engine = f"{_DEFAULT_LLM_MODEL} (neural-fewshot)"
+                else:
+                    used_engine = f"{_DEFAULT_LLM_MODEL} + rules (partial)"
 
     distribution: dict[str, int] = {}
     for i, u in enumerate(utterances):
@@ -180,7 +292,7 @@ def classify_utterances(
         results.append(
             {
                 "index": i,
-                "id": u.get("id", i + 1),
+                "id": _safe_uid(u, i),
                 "speaker": u.get("speaker", "화자"),
                 "text": u.get("text", ""),
                 "label": lbl,
@@ -205,9 +317,11 @@ def analyze_inefficiencies(
     use_semantic: bool = True,
     embedding_engine: EmbeddingEngine | None = None,
 ) -> dict[str, Any]:
-    """회의 비효율 5대 시그널 탐지 (규칙 + `bge-m3` 시맨틱 유사도 비교 지원).
+    """회의 비효율 5대 관찰 시그널 탐지 (규칙 + `bge-m3` 시맨틱 유사도).
 
-    관찰 지표만 제공하며 사람을 평가·비난하지 않는다.
+    기여도 불변식 #1/#4 준수:
+      - 모든 신호는 판단/경고가 아닌 중립 관찰(`severity="info"`)로 표기한다.
+      - 발언 편중(`monologue`)에서도 특정 개인 실명을 지목하지 않는다.
     """
     t0 = time.perf_counter()
     signals: list[dict[str, Any]] = []
@@ -215,6 +329,7 @@ def analyze_inefficiencies(
         return {
             "engine": "empty",
             "latency_ms": 0,
+            "signal_count": 0,
             "signals": [],
             "summary": "분석할 발화가 없습니다.",
         }
@@ -235,8 +350,8 @@ def analyze_inefficiencies(
                 if vectors is not None
                 else 0.0
             )
-            toks_i = set(re.findall(r"[가-힣a-zA-Z0-9]{2,}", texts[i].lower()))
-            toks_j = set(re.findall(r"[가-힣a-zA-Z0-9]{2,}", texts[j].lower()))
+            toks_i = set(_CONTENT_TOKEN_RE.findall(texts[i].lower()))
+            toks_j = set(_CONTENT_TOKEN_RE.findall(texts[j].lower()))
             sim_lex = (len(toks_i & toks_j) / len(toks_i | toks_j)) if (toks_i and toks_j) else 0.0
             if (use_semantic and sim_sem >= 0.78) or sim_lex >= 0.65:
                 best_sim = max(sim_sem, sim_lex)
@@ -244,8 +359,9 @@ def analyze_inefficiencies(
                     {
                         "kind": "repetition",
                         "kind_ko": "유사 내용 반복",
-                        "severity": "medium",
+                        "severity": "info",
                         "utterance_indices": [j, i],
+                        "utterance_ids": [_safe_uid(utterances[j], j), _safe_uid(utterances[i], i)],
                         "score": round(best_sim, 3),
                         "method": "semantic" if (use_semantic and sim_sem >= 0.78) else "lexical",
                         "detail": (
@@ -268,8 +384,9 @@ def analyze_inefficiencies(
                     {
                         "kind": "topic_drift",
                         "kind_ko": "주제 급이탈 가능성",
-                        "severity": "low",
+                        "severity": "info",
                         "utterance_indices": [i],
+                        "utterance_ids": [_safe_uid(utterances[i], i)],
                         "score": round(sim, 3),
                         "method": "semantic",
                         "detail": (
@@ -292,59 +409,102 @@ def analyze_inefficiencies(
         signals.append(
             {
                 "kind": "overlap_spike",
-                "kind_ko": "발화 겹침 빈번",
-                "severity": "medium",
+                "kind_ko": "발언 겹침 빈번",
+                "severity": "info",
                 "utterance_indices": overlap_indices[:5],
+                "utterance_ids": [_safe_uid(utterances[idx], idx) for idx in overlap_indices[:5]],
                 "score": float(overlaps),
                 "method": "timestamp",
-                "detail": f"발화 구간이 겹친 지점이 {overlaps}회 관찰되었습니다.",
+                "detail": f"발언 구간이 겹친 지점이 {overlaps}회 관찰되었습니다.",
             }
         )
 
-    # 4) 단독 장시간 발화 (전체 발화 글자수의 65% 이상을 1인이 차지, 4발화 이상일 때)
+    # 4) 단독 장시간 발언 (4발화 이상·2인 이상, 특정 개인 실명 비노출 — 불변식 #1 준수)
     speaker_chars: dict[str, int] = {}
     for u in utterances:
         spk = str(u.get("speaker", "화자"))
         speaker_chars[spk] = speaker_chars.get(spk, 0) + len(str(u.get("text", "")))
     total_chars = sum(speaker_chars.values())
-    if len(speaker_chars) >= 2 and total_chars > 80:
+    if len(utterances) >= 4 and len(speaker_chars) >= 2 and total_chars > 80:
         top_spk, top_len = max(speaker_chars.items(), key=lambda kv: kv[1])
         share = top_len / total_chars
         if share >= 0.68:
+            top_indices = [i for i, u in enumerate(utterances) if u.get("speaker") == top_spk][:5]
             signals.append(
                 {
                     "kind": "monologue",
                     "kind_ko": "발언 비중 편중",
-                    "severity": "low",
-                    "utterance_indices": [
-                        i for i, u in enumerate(utterances) if u.get("speaker") == top_spk
-                    ][:5],
+                    "severity": "info",
+                    "utterance_indices": top_indices,
+                    "utterance_ids": [_safe_uid(utterances[idx], idx) for idx in top_indices],
                     "score": round(share, 3),
                     "method": "distribution",
                     "detail": (
-                        f"특정 화자({top_spk})의 발화 분량이 전체의 {share:.0%}로 "
-                        "집중되어 있습니다."
+                        f"한 참여자의 발언 분량이 전체의 {share:.0%}로 집중되어 있습니다 "
+                        "(누구인지가 아니라 회의 진행 균형 참고용 관찰입니다)."
                     ),
                 }
             )
 
-    # 5) 미응답 질문 (물음표/질문 이후 3발화 안에 답변 없이 주제 전환)
-    for i, _u in enumerate(utterances):
+    # 5) 미응답 질문 (질문 이후 후속 3발화 안에 타 화자의 응답/관련 발언이 없으면 탐지)
+    answer_cues = ("네", "예", "그건", "때문", "입니다", "예요", "할게", "하겠", "결정", "확정")
+    for i, u in enumerate(utterances):
         txt = texts[i]
-        if "?" in txt or txt.endswith(("까요", "나요", "가요", "인가요")):
-            following = utterances[i + 1 : i + 3]
-            if not following:
-                signals.append(
-                    {
-                        "kind": "unanswered_question",
-                        "kind_ko": "미응답 질문",
-                        "severity": "medium",
-                        "utterance_indices": [i],
-                        "score": 1.0,
-                        "method": "discourse",
-                        "detail": f"#{i + 1} 질문 이후 후속 응답 없이 회의가 끝났습니다.",
-                    }
-                )
+        if "?" not in txt and not txt.endswith(("까요", "나요", "가요", "인가요")):
+            continue
+        q_speaker = str(u.get("speaker", ""))
+        q_tokens = set(_CONTENT_TOKEN_RE.findall(txt.lower()))
+        following_indices = list(range(i + 1, min(len(utterances), i + 4)))
+        if not following_indices:
+            signals.append(
+                {
+                    "kind": "unanswered_question",
+                    "kind_ko": "답변 없는 질문",
+                    "severity": "info",
+                    "utterance_indices": [i],
+                    "utterance_ids": [_safe_uid(u, i)],
+                    "score": 1.0,
+                    "method": "discourse",
+                    "detail": f"#{i + 1} 질문 이후 후속 응답 없이 회의가 끝났습니다.",
+                }
+            )
+            continue
+
+        answered = False
+        for j in following_indices:
+            f_spk = str(utterances[j].get("speaker", ""))
+            f_txt = texts[j]
+            if f_spk and q_speaker and f_spk == q_speaker:
+                continue
+            # 다음 화자 발언이 또 질문만 던지면 응답으로 보지 않는다.
+            if "?" in f_txt and not any(c in f_txt for c in answer_cues):
+                continue
+            f_tokens = set(_CONTENT_TOKEN_RE.findall(f_txt.lower()))
+            lex_overlap = (len(q_tokens & f_tokens) / max(1, len(q_tokens))) if q_tokens else 0.0
+            sem_sim = (
+                cosine_similarity(vectors[i], vectors[j])
+                if vectors is not None
+                else 0.0
+            )
+            if any(c in f_txt for c in answer_cues) or lex_overlap >= 0.20 or sem_sim >= 0.45:
+                answered = True
+                break
+        if not answered:
+            signals.append(
+                {
+                    "kind": "unanswered_question",
+                    "kind_ko": "답변 없는 질문",
+                    "severity": "info",
+                    "utterance_indices": [i],
+                    "utterance_ids": [_safe_uid(u, i)],
+                    "score": 0.85,
+                    "method": "semantic" if vectors is not None else "discourse",
+                    "detail": (
+                        f"#{i + 1} 질문 이후 이어진 3개 발언에서 "
+                        "직접 응답이 확인되지 않았습니다."
+                    ),
+                }
+            )
 
     return {
         "engine": eng.effective_engine if use_semantic else "lexical-rules",
@@ -355,15 +515,25 @@ def analyze_inefficiencies(
 
 
 def parse_korean_due_date(text: str, *, today: date | None = None) -> str | None:
-    """한국어 상대 날짜('내일', '이번 주 금요일', '12월 15일')를 ISO 날짜로 파싱."""
-    ref = today or date.today()
-    if "오늘" in text:
-        return ref.isoformat()
-    if "내일" in text:
-        return (ref + timedelta(days=1)).isoformat()
-    if "모레" in text:
-        return (ref + timedelta(days=2)).isoformat()
+    """한국어 명시/상대 날짜('12월 20일', '이번 주 금요일', '내일')를 ISO 날짜로 파싱.
 
+    명시 날짜(MM월 DD일) → 요일 표현 → 상대 단어(오늘/내일/모레, 단어 경계 검증) 순으로
+    우선 적용해 '오늘 회의에서 12월 20일까지' 나 '안내일정' 오매칭을 방지한다.
+    """
+    ref = today or date.today()
+
+    # 1) 명시적 월/일 ('12월 20일') 최우선
+    m_md = re.search(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일", text)
+    if m_md:
+        try:
+            month, day = int(m_md.group(1)), int(m_md.group(2))
+            next_yr = (month, day) < (ref.month, ref.day) and (ref.month - month) > 6
+            year = ref.year + (1 if next_yr else 0)
+            return date(year, month, day).isoformat()
+        except ValueError:
+            pass
+
+    # 2) 요일 표현 ('이번 주 금요일', '다음 주 수요일')
     weekdays = {"월": 0, "화": 1, "수": 2, "목": 3, "금": 4, "토": 5, "일": 6}
     m_wd = re.search(r"(이번\s*주|다음\s*주)?\s*([월화수목금토일])요일", text)
     if m_wd:
@@ -374,22 +544,29 @@ def parse_korean_due_date(text: str, *, today: date | None = None) -> str | None
             delta += 7
         return (ref + timedelta(days=delta)).isoformat()
 
-    m_md = re.search(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일", text)
-    if m_md:
-        try:
-            month, day = int(m_md.group(1)), int(m_md.group(2))
-            next_yr = (month, day) < (ref.month, ref.day) and (ref.month - month) > 6
-            year = ref.year + (1 if next_yr else 0)
-            return date(year, month, day).isoformat()
-        except ValueError:
-            pass
+    # 3) 상대 날짜 단어 (단어 앞 한글/영문 결합 차단 → '안내일정' 오매칭 방지)
+    if re.search(r"(?<![가-힣a-zA-Z0-9])내일(?![가-힣a-zA-Z0-9]|정)", text) or re.search(
+        r"(?<![가-힣a-zA-Z0-9])내일(?:까지|중|오전|오후|안|내로|로|에)", text
+    ):
+        return (ref + timedelta(days=1)).isoformat()
+    if re.search(r"(?<![가-힣a-zA-Z0-9])모레(?:까지|중|오전|오후|안|내로|로|에|\b)", text):
+        return (ref + timedelta(days=2)).isoformat()
+    if re.search(r"(?<![가-힣a-zA-Z0-9])오늘(?:까지|중|오전|오후|안|내로|밤|마감|\b)", text):
+        return ref.isoformat()
     return None
+
+
+def _as_str_list(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    return [str(x).strip() for x in raw if x is not None and str(x).strip()]
 
 
 def analyze_meeting(
     utterances: list[dict[str, Any]],
     *,
-    mode: str = "hybrid",  # llm | rule | hybrid | fake
+    mode: str = "hybrid",  # llm | rules | hybrid | fake
+    today: date | None = None,
 ) -> dict[str, Any]:
     """회의록 종합 분석: 요약 · 결정사항 · 업무 후보(근거 연결) · 미해결 쟁점 · 하이라이트."""
     t0 = time.perf_counter()
@@ -406,7 +583,7 @@ def analyze_meeting(
         }
 
     formatted = "\n".join(
-        f"[#{u.get('id', i + 1)}] {u.get('speaker', '화자')}: {u.get('text', '')}"
+        f"[#{_safe_uid(u, i)}] {u.get('speaker', '화자')}: {u.get('text', '')}"
         for i, u in enumerate(utterances)
     )
     used_engine = "structured-rules"
@@ -426,38 +603,43 @@ def analyze_meeting(
         if parsed:
             used_engine = _DEFAULT_LLM_MODEL
 
-    valid_ids = {int(u.get("id", i + 1)) for i, u in enumerate(utterances)}
+    valid_ids = {_safe_uid(u, i) for i, u in enumerate(utterances)}
 
     if parsed:
         summary = str(parsed.get("summary") or "").strip()
-        decisions = [str(x).strip() for x in parsed.get("decisions", []) if str(x).strip()]
-        unresolved = [str(x).strip() for x in parsed.get("unresolved_issues", []) if str(x).strip()]
-        next_agenda = [str(x).strip() for x in parsed.get("next_agenda", []) if str(x).strip()]
+        decisions = _as_str_list(parsed.get("decisions"))
+        unresolved = _as_str_list(parsed.get("unresolved_issues"))
+        next_agenda = _as_str_list(parsed.get("next_agenda"))
         tasks = []
-        for item in parsed.get("tasks", []):
-            if not isinstance(item, dict) or not str(item.get("title", "")).strip():
-                continue
-            ev_ids = [
-                int(eid)
-                for eid in (item.get("evidence_ids") or [])
-                if isinstance(eid, int) and eid in valid_ids
-            ]
-            tasks.append(
-                {
-                    "title": str(item["title"]).strip()[:120],
-                    "assignee_hint": item.get("assignee_hint") or None,
-                    "due_date_hint": item.get("due_date_hint") or None,
-                    "evidence_ids": ev_ids,
-                }
-            )
+        raw_tasks = parsed.get("tasks")
+        if isinstance(raw_tasks, list):
+            for item in raw_tasks:
+                if not isinstance(item, dict) or not str(item.get("title", "")).strip():
+                    continue
+                raw_ev = item.get("evidence_ids")
+                ev_ids = [
+                    int(eid)
+                    for eid in (raw_ev if isinstance(raw_ev, list) else [])
+                    if isinstance(eid, int) and not isinstance(eid, bool) and eid in valid_ids
+                ]
+                # 근거 발화 ID 가 0건인 업무는 환각 방지를 위해 폐기한다
+                if not ev_ids:
+                    continue
+                tasks.append(
+                    {
+                        "title": str(item["title"]).strip()[:120],
+                        "assignee_hint": item.get("assignee_hint") or None,
+                        "due_date_hint": item.get("due_date_hint") or None,
+                        "evidence_ids": ev_ids,
+                    }
+                )
     else:
-        # 규칙 기반 구조화 추출 (무GPU/폴백에서도 정직한 근거 연결)
         decisions = []
         tasks = []
         unresolved = []
         next_agenda = []
         for i, u in enumerate(utterances):
-            uid = int(u.get("id", i + 1))
+            uid = _safe_uid(u, i)
             spk = str(u.get("speaker", "화자"))
             txt = str(u.get("text", "")).strip()
             if any(k in txt for k in ("결정", "확정", "하기로", "채택")):
@@ -480,7 +662,7 @@ def analyze_meeting(
                     {
                         "title": (clean_title or txt)[:100],
                         "assignee_hint": spk,
-                        "due_date_hint": parse_korean_due_date(txt),
+                        "due_date_hint": parse_korean_due_date(txt, today=today),
                         "evidence_ids": [uid],
                     }
                 )
@@ -491,15 +673,14 @@ def analyze_meeting(
 
         speakers = list(dict.fromkeys(str(u.get("speaker", "화자")) for u in utterances))
         summary = (
-            f"참여자 {len(speakers)}명({', '.join(speakers)})의 총 {len(utterances)}개 발화에서 "
+            f"참여자 {len(speakers)}명({', '.join(speakers)})의 총 {len(utterances)}개 발언에서 "
             f"결정 {len(decisions)}건, 업무 후보 {len(tasks)}건이 추출되었습니다."
         )
 
-    # 하이라이트: 결정·업무·리스크 키워드 포함 상위 4개 발화
     highlights: list[dict[str, Any]] = []
     for i, u in enumerate(utterances):
         txt = str(u.get("text", "")).strip()
-        uid = int(u.get("id", i + 1))
+        uid = _safe_uid(u, i)
         reason = None
         if any(k in txt for k in ("결정", "확정", "하기로")):
             reason = "결정"
@@ -532,27 +713,59 @@ def analyze_meeting(
     }
 
 
+def _has_lexical_overlap(question: str, text: str) -> bool:
+    q_toks = set(_CONTENT_TOKEN_RE.findall(question.lower()))
+    t_toks = set(_CONTENT_TOKEN_RE.findall(text.lower()))
+    if not q_toks or not t_toks:
+        return False
+    if q_toks & t_toks:
+        return True
+    # 2글자 부분 문자열(한국어 어간 일치: '인증' in '인증은') 보완
+    return any(
+        qt in tt or tt in qt
+        for qt in q_toks
+        if len(qt) >= 2
+        for tt in t_toks
+        if len(tt) >= 2
+    )
+
+
 def answer_with_citations(
     question: str,
     corpus: list[dict[str, Any]],
     *,
     top_k: int = 5,
-    min_score: float = 0.25,
+    min_score: float | None = None,
     embedding_engine: EmbeddingEngine | None = None,
     use_llm: bool = True,
 ) -> dict[str, Any]:
-    """크로스-미팅 시맨틱 검색 + 근거 강제 Q&A.
-
-    근거가 임계치 미만이면 절대 지어내지 않고 "관련 회의 근거를 찾지 못했습니다" 를 반환한다.
-    """
+    """크로스-미팅 시맨틱 검색 + 근거 강제 Q&A (환각 차단 및 인용 ID 검증)."""
     t0 = time.perf_counter()
     eng = embedding_engine or EmbeddingEngine()
     items = [(str(doc.get("text", "")), doc) for doc in corpus if str(doc.get("text", "")).strip()]
-    hits = semantic_search(question, items, engine=eng, top_k=top_k, min_score=min_score)
+
+    # 실제 밀집 임베딩(bge-m3)은 비관련 문장 바닥이 ~0.38 이므로 기본 하한 0.50 적용.
+    # 경량 ngram-hash 모드에서는 0.20 을 기본값으로 사용하되 명시 전달값은 존중한다.
+    probe_min = min_score if min_score is not None else 0.15
+    hits = semantic_search(question, items, engine=eng, top_k=top_k, min_score=probe_min)
+    is_dense = not eng.effective_engine.startswith("ngram-hash")
+    effective_floor = (
+        max(0.50, min_score if min_score is not None else 0.50)
+        if is_dense
+        else (min_score if min_score is not None else 0.20)
+    )
+    filtered_hits = [
+        h
+        for h in hits
+        if h.score >= effective_floor
+        and (not is_dense or h.score >= 0.58 or _has_lexical_overlap(question, h.text))
+    ]
 
     citations = [
         {
-            "utterance_id": h.metadata.get("utterance_id", h.metadata.get("id", h.index + 1)),
+            "utterance_id": h.metadata.get("utterance_id")
+            if h.metadata.get("utterance_id") is not None
+            else _safe_uid(h.metadata, h.index),
             "meeting_id": h.metadata.get("meeting_id"),
             "meeting_title": h.metadata.get("meeting_title", ""),
             "speaker": h.metadata.get("speaker", ""),
@@ -560,20 +773,23 @@ def answer_with_citations(
             "text": h.text,
             "similarity": h.score,
         }
-        for h in hits
+        for h in filtered_hits
     ]
 
     if not citations:
         return {
             "question": question,
             "grounded": False,
-            "answer": "질문과 일치하는 회의 발화 근거를 찾지 못했습니다.",
+            "answer": "질문과 일치하는 회의 발언 근거를 찾지 못했습니다.",
             "citations": [],
             "embedding_engine": eng.effective_engine,
             "llm_engine": "none",
             "latency_ms": int((time.perf_counter() - t0) * 1000),
         }
 
+    valid_cite_ids = {
+        int(c["utterance_id"]) for c in citations if c.get("utterance_id") is not None
+    }
     llm_engine = "extractive"
     answer_text = ""
     if use_llm and not _is_fake_mode():
@@ -583,22 +799,50 @@ def answer_with_citations(
         )
         sys_p = (
             "당신은 근거 기반 회의 검색 도우미입니다. "
-            "반드시 제공된 발화([#ID]) 내용만 사용해 2~3문장으로 간결하게 한국어로 답하고, "
-            "답변 끝에 참조한 [#ID]를 적으세요. 근거에 없는 추측은 금지입니다. "
-            '형식: {"answer": "..."}'
+            "반드시 제공된 발언([#ID]) 내용만 사용해 2~3문장으로 간결하게 한국어로 답하고, "
+            "답변 끝에 반드시 참조한 [#ID]를 적으세요. "
+            "제공된 발언에 질문의 답이 없으면 grounded=false 로 답하고 추측하지 마세요. "
+            '형식: {"grounded": true, "answer": "... [#1]"}'
         )
         parsed = _generate_qwen_json(
             sys_p, f"질문: {question}\n\n검색된 회의 근거:\n{evidence_block}", max_new_tokens=300
         )
-        if parsed and str(parsed.get("answer", "")).strip():
-            answer_text = str(parsed["answer"]).strip()
-            llm_engine = _DEFAULT_LLM_MODEL
+        if parsed:
+            if parsed.get("grounded") is False:
+                return {
+                    "question": question,
+                    "grounded": False,
+                    "answer": "질문과 직접 일치하는 회의 발언 근거를 찾지 못했습니다.",
+                    "citations": [],
+                    "embedding_engine": eng.effective_engine,
+                    "llm_engine": _DEFAULT_LLM_MODEL,
+                    "latency_ms": int((time.perf_counter() - t0) * 1000),
+                }
+            cand_ans = str(parsed.get("answer") or "").strip()
+            if cand_ans and any(cue in cand_ans for cue in _REFUSAL_CUES):
+                return {
+                    "question": question,
+                    "grounded": False,
+                    "answer": cand_ans,
+                    "citations": [],
+                    "embedding_engine": eng.effective_engine,
+                    "llm_engine": _DEFAULT_LLM_MODEL,
+                    "latency_ms": int((time.perf_counter() - t0) * 1000),
+                }
+            cited_in_text = {int(m) for m in _CITATION_REF_RE.findall(cand_ans)} & valid_cite_ids
+            if cand_ans and cited_in_text:
+                answer_text = cand_ans
+                llm_engine = _DEFAULT_LLM_MODEL
+            elif cand_ans and citations[0]["similarity"] >= 0.60:
+                # 근거 유사도가 높은데 LLM 이 [#ID] 접미사만 누락한 경우 상위 근거 ID 를 부착
+                answer_text = f"{cand_ans} [#{citations[0]['utterance_id']}]"
+                llm_engine = _DEFAULT_LLM_MODEL
 
     if not answer_text:
         top = citations[0]
-        extra = f" 외 관련 발화 {len(citations) - 1}건" if len(citations) > 1 else ""
+        extra = f" 외 관련 발언 {len(citations) - 1}건" if len(citations) > 1 else ""
         answer_text = (
-            f"관련 근거(#{top['utterance_id']}, 유사도 {top['similarity']:.0%})에 따르면 "
+            f"관련 근거([#{top['utterance_id']}], 관련도 {top['similarity']:.0%})에 따르면 "
             f'{top["speaker"]}님이 "{top["text"]}"라고 발언했습니다{extra}.'
         )
 
@@ -611,6 +855,13 @@ def answer_with_citations(
         "llm_engine": llm_engine,
         "latency_ms": int((time.perf_counter() - t0) * 1000),
     }
+
+
+def _truncate_text(text: str, limit: int) -> str:
+    cleaned = " ".join(str(text or "").split())
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: max(1, limit - 1)].rstrip() + "…"
 
 
 def build_pre_meeting_brief(
@@ -628,19 +879,21 @@ def build_pre_meeting_brief(
     bullets: list[dict[str, Any]] = []
 
     if overdue_tasks:
-        titles = ", ".join(str(t.get("title", ""))[:36] for t in overdue_tasks[:3])
+        titles = ", ".join(_truncate_text(t.get("title", ""), 36) for t in overdue_tasks[:3])
         extra = f" 외 {len(overdue_tasks) - 3}건" if len(overdue_tasks) > 3 else ""
         bullets.append(
             {
                 "category": "overdue",
                 "label": f"기한 경과 업무 {len(overdue_tasks)}건 점검",
-                "detail": f"{titles}{extra}의 현재 진행 상태와 일정 재조정 여부를 먼저 확인하세요.",
+                "detail": f"{titles}{extra}의 진행 상태와 일정을 먼저 확인하세요.",
                 "task_ids": [t.get("id") for t in overdue_tasks[:5] if t.get("id") is not None],
             }
         )
 
     if unresolved_issues:
-        first_issues = " / ".join(str(x.get("text", ""))[:45] for x in unresolved_issues[:2])
+        first_issues = " / ".join(
+            _truncate_text(x.get("text", ""), 52) for x in unresolved_issues[:2]
+        )
         bullets.append(
             {
                 "category": "unresolved",
@@ -657,7 +910,7 @@ def build_pre_meeting_brief(
         )
 
     if next_agenda:
-        first_agenda = " / ".join(str(x.get("text", ""))[:45] for x in next_agenda[:3])
+        first_agenda = " / ".join(_truncate_text(x.get("text", ""), 52) for x in next_agenda[:3])
         bullets.append(
             {
                 "category": "agenda",
@@ -674,7 +927,7 @@ def build_pre_meeting_brief(
         )
 
     if upcoming and len(bullets) < 3:
-        titles = ", ".join(str(t.get("title", ""))[:36] for t in upcoming[:3])
+        titles = ", ".join(_truncate_text(t.get("title", ""), 36) for t in upcoming[:3])
         bullets.append(
             {
                 "category": "upcoming",
@@ -745,38 +998,48 @@ def draft_task_from_chat(
     if mention_match:
         assignee_hint = mention_match.group(1)
     elif member_names:
-        for name in member_names:
+        for name in sorted(member_names, key=len, reverse=True):
             if name and name in raw:
                 assignee_hint = name
                 break
 
-    # 2) 깔끔한 업무 제목 정리 (멘션·기한·구어체 어미 제거)
-    title = re.sub(r"@[가-힣a-zA-Z0-9_]+\s*", "", raw)
+    # 2) 깔끔한 업무 제목 정리 (멘션·이름+호칭+조사·기한·구어체 어미 동반 제거)
+    title = re.sub(
+        r"@[가-힣a-zA-Z0-9_]+(?:\s*(?:님|씨))?(?:께서|에게|한테|이|가|은|는|을|를)?\s*",
+        "",
+        raw,
+    )
     if assignee_hint:
-        title = re.sub(rf"{re.escape(assignee_hint)}(?:님|씨|가|이)?\s*", "", title, count=1)
+        title = re.sub(
+            rf"{re.escape(assignee_hint)}(?:\s*(?:님|씨))?(?:께서|에게|한테|이|가|은|는|을|를)?\s*",
+            "",
+            title,
+            count=1,
+        )
     title = re.sub(
         r"(?:오늘|내일|모레|이번\s*주|다음\s*주)?\s*(?:[월화수목금토일]요일|\d{1,2}\s*월\s*\d{1,2}\s*일)?까지\s*",
         "",
         title,
     )
     title = re.sub(
-        r"(?:부탁드려요|부탁드립니다|부탁해요|해\s*주세요|해주세요|"
+        r"(?:마무리해\s*주세요|부탁드려요|부탁드립니다|부탁해요|해\s*주세요|해주세요|"
         r"맡아\s*주세요|진행해\s*주세요|하겠습니다|할게요)[.!?~]*$",
         "",
         title,
     ).strip()
+    title = " ".join(title.split())
     if not title:
         title = raw
     title = title[:100]
 
-    # 3) 기존 칸반 업무 시맨틱 중복 탐지
+    # 3) 기존 칸반 업무 시맨틱 중복 탐지 (완료 업무 제외)
     similar_tasks: list[dict[str, Any]] = []
     eng = embedding_engine or EmbeddingEngine()
     if existing_tasks and title:
         corpus = [
             (f"{t.get('title', '')} {t.get('description', '')}".strip(), t)
             for t in existing_tasks
-            if str(t.get("title", "")).strip()
+            if str(t.get("title", "")).strip() and str(t.get("status", "")).lower() != "done"
         ]
         hits = semantic_search(title, corpus, engine=eng, top_k=3, min_score=0.45)
         for h in hits:

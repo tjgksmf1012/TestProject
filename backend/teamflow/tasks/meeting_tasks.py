@@ -94,11 +94,68 @@ def _build_steps(capture_mode: str):
             api_key=settings.resolved_llm_api_key() or "",
             timeout=settings.llm_timeout_sec,
         )
-    else:
+    elif settings.llm_backend == "ai_hub":
+        client = None
+    elif settings.llm_backend == "fake":
         client = FakeLLMClient(MeetingAnalysis(summary="", decisions=[], tasks=[]))
+    else:
+        raise ValueError(f"지원하지 않는 LLM_BACKEND 설정입니다: {settings.llm_backend!r}")
 
     class _Analyzer:
         def analyze(self, utterances, *, prior_decisions=None, open_tasks=None):
+            if settings.llm_backend == "ai_hub":
+                import sys
+                from pathlib import Path
+
+                packages_dir = str(Path(__file__).resolve().parents[3] / "packages")
+                if packages_dir not in sys.path:
+                    sys.path.insert(0, packages_dir)
+                from teamflow.meeting.schema import (
+                    ExtractedDecision,
+                    ExtractedIssue,
+                    ExtractedTask,
+                )
+                from teamflow_ai.client import LocalAiHubClient
+
+                hub = LocalAiHubClient(
+                    base_url=settings.ai_hub_url, timeout=settings.ai_hub_timeout_sec
+                )
+                payload_utts = [
+                    {
+                        "id": getattr(u, "id", i + 1),
+                        "speaker": getattr(u, "speaker", "참여자"),
+                        "text": getattr(u, "text", ""),
+                        "start_sec": round(getattr(u, "start_ms", 0) / 1000.0, 2),
+                        "end_sec": round(getattr(u, "end_ms", 0) / 1000.0, 2),
+                    }
+                    for i, u in enumerate(utterances)
+                ]
+                res = hub.analyze_meeting(payload_utts, mode="hybrid")
+                return MeetingAnalysis(
+                    summary=str(res.get("summary") or ""),
+                    decisions=[
+                        ExtractedDecision(content=str(d), evidence=[1])
+                        for d in (res.get("decisions") or [])
+                        if str(d).strip()
+                    ],
+                    tasks=[
+                        ExtractedTask(
+                            title=str(t.get("title") or ""),
+                            assignee_hint=t.get("assignee_hint"),
+                            deadline_hint=t.get("due_date_hint"),
+                            evidence=list(t.get("evidence_ids") or []),
+                        )
+                        for t in (res.get("tasks") or [])
+                        if isinstance(t, dict) and str(t.get("title") or "").strip()
+                    ],
+                    unresolved_issues=[
+                        ExtractedIssue(content=str(x), evidence=[])
+                        for x in (res.get("unresolved_issues") or [])
+                        if str(x).strip()
+                    ],
+                    next_agenda=[str(x) for x in (res.get("next_agenda") or []) if str(x).strip()],
+                )
+
             from teamflow.meeting.schema import format_transcript
 
             return client.analyze_meeting(
@@ -232,7 +289,7 @@ def process_meeting_task(self: Task, meeting_id: int) -> dict:
     from teamflow.services import progress_service
 
     lock_backend = None
-    if not progress_service.is_redis_circuit_open():
+    if not progress_service.is_redis_circuit_open(settings.redis_url):
         try:
             import redis as redis_lib
 
@@ -243,7 +300,7 @@ def process_meeting_task(self: Task, meeting_id: int) -> dict:
                 socket_timeout=1.5,
             )
         except Exception:
-            progress_service.mark_redis_failed()
+            progress_service.mark_redis_failed(settings.redis_url)
             logger.warning("Redis 연결 실패. GPU 락 없이 진행합니다.")
             lock_backend = None
 
@@ -338,6 +395,11 @@ def process_meeting_sync(meeting_id: int) -> dict:
 
     loader, transcriber, analyzer = _build_steps(capture_mode)
     from teamflow.pipeline import runtime
+    from teamflow.services import progress_service
+
+    class _LocalFileProgress:
+        def report(self, mid: int, stage: str, percent: int, detail: str = "") -> None:
+            progress_service.write_local_progress(mid, stage, percent, detail)
 
     diarizer = runtime.build_diarizer(settings) if capture_mode == "single" else None
     result = process_meeting(
@@ -350,7 +412,7 @@ def process_meeting_sync(meeting_id: int) -> dict:
         capture_mode=capture_mode,
         diarizer=diarizer,
         lock_backend=None,
-        progress=None,
+        progress=_LocalFileProgress(),
         prior_decisions=prior_decisions,
         open_tasks=open_tasks,
         existing_task_titles=open_tasks,

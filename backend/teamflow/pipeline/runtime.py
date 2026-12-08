@@ -465,6 +465,64 @@ class ScriptedTranscriber:
         return [line for i, line in enumerate(self.script) if i % 3 == index % 3]
 
 
+class AiHubTranscriber:
+    """공유 RTX 4090 AI 허브(:8830 /v1/stt/file)로 오디오 트랙을 위임 전사한다."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        timeout: float = 300.0,
+        model_name: str = "large-v3-turbo",
+    ) -> None:
+        self.base_url = base_url
+        self.timeout = timeout
+        self.model_name = model_name
+
+    def transcribe(
+        self, samples: np.ndarray, sample_rate: int, *, language: str = "ko"
+    ) -> list[tuple[int, int, str, float]]:
+        import io
+        import sys
+        import wave
+        from pathlib import Path
+
+        if samples is None or samples.size == 0:
+            return []
+        pcm = np.clip(samples.astype(np.float32) * 32767.0, -32768, 32767).astype(np.int16)
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(int(sample_rate))
+            wf.writeframes(pcm.tobytes())
+
+        packages_dir = str(Path(__file__).resolve().parents[3] / "packages")
+        if packages_dir not in sys.path:
+            sys.path.insert(0, packages_dir)
+        from teamflow_ai.client import LocalAiHubClient
+
+        engine = "qwen3" if "qwen" in self.model_name.lower() else "faster-whisper"
+        client = LocalAiHubClient(base_url=self.base_url, timeout=self.timeout)
+        res = client.transcribe_file(
+            buf.getvalue(),
+            filename="track.wav",
+            engine=engine,
+            model_name="large-v3-turbo" if engine == "qwen3" else self.model_name,
+            language=language,
+            diarize=False,
+        )
+        out: list[tuple[int, int, str, float]] = []
+        for seg in res.get("segments") or []:
+            st_ms = round(float(seg.get("start_sec", 0.0)) * 1000)
+            en_ms = round(float(seg.get("end_sec", 0.0)) * 1000)
+            txt = str(seg.get("text") or "").strip()
+            conf = float(seg.get("confidence", 0.9))
+            if txt:
+                out.append((st_ms, max(st_ms, en_ms), txt, conf))
+        return out
+
+
 def build_transcriber(settings: Settings, *, capture_mode: str = "multitrack"):
     """ASR 구현을 고른다.
 
@@ -486,6 +544,13 @@ def build_transcriber(settings: Settings, *, capture_mode: str = "multitrack"):
             api_key=settings.asr_api_key or "",
             model=settings.asr_model,
             timeout=settings.asr_api_timeout_sec,
+        )
+
+    if settings.asr_backend == "ai_hub":
+        return AiHubTranscriber(
+            base_url=settings.ai_hub_url,
+            timeout=max(float(settings.ai_hub_timeout_sec), 300.0),
+            model_name=settings.asr_model,
         )
 
     if settings.asr_backend in ("qwen3", "real"):

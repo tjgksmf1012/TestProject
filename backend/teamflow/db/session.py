@@ -21,6 +21,12 @@ def _enable_sqlite_pragmas(dbapi_conn, _connection_record) -> None:
     try:
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.execute("PRAGMA busy_timeout=5000")
+        # 파일 기반 SQLite 에서는 WAL + synchronous=NORMAL 로 동시 쓰기 락 경합을 대폭 완화한다.
+        db_list = cursor.execute("PRAGMA database_list").fetchall()
+        main_path = str(db_list[0][2]) if db_list and len(db_list[0]) >= 3 else ""
+        if main_path and main_path != ":memory:":
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
     finally:
         cursor.close()
 

@@ -533,6 +533,10 @@ class TaskDeadlineChange(Base):
     reason: Mapped[str | None] = mapped_column(Text)
     changed_at: Mapped[datetime] = _now()
 
+    __table_args__ = (
+        Index("ix_task_deadline_changes_task", "task_id"),
+    )
+
 
 class TaskDependency(Base):
     __tablename__ = "task_dependencies"
@@ -717,6 +721,7 @@ class Meeting(Base):
     __table_args__ = (
         Index("ix_meetings_project_status", "project_id", "status"),
         Index("ix_meetings_project_scheduled", "project_id", "scheduled_at"),
+        Index("ix_meetings_project_created", "project_id", "created_at"),
     )
 
 
@@ -1091,6 +1096,10 @@ class ScoreRun(Base):
     period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     computed_at: Mapped[datetime] = _now()
 
+    __table_args__ = (
+        Index("ix_score_runs_project_computed", "project_id", "computed_at"),
+    )
+
 
 class ScoreResult(Base):
     __tablename__ = "score_results"
@@ -1229,6 +1238,10 @@ class AudioAsset(Base):
     # 녹음이 끊긴 것과는 다른 문구가 나가야 한다.
     deleted_reason: Mapped[str | None] = mapped_column(String(30))
     created_at: Mapped[datetime] = _now()
+
+    __table_args__ = (
+        Index("ix_audio_assets_meeting", "meeting_id"),
+    )
 
     __table_args__ = (
         Index("ix_audio_retention", "retention_until", "deleted_at"),

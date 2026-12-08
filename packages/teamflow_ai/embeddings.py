@@ -13,17 +13,28 @@ import logging
 import math
 import os
 import re
+import threading
+import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
-from teamflow_ai.model_registry import registry
+from teamflow_ai.model_registry import registry, release_cuda_memory
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "BAAI/bge-m3")
 _TOKEN_RE = re.compile(r"[가-힣a-zA-Z0-9]+")
+_EMBED_FAIL_UNTIL: float = 0.0
+_VEC_CACHE_MAX = 4096
+_VEC_CACHE_LOCK = threading.Lock()
+_VEC_CACHE: OrderedDict[tuple[str, str], np.ndarray] = OrderedDict()
+
+
+def _text_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
 
 
 def _char_ngram_hash_vector(text: str, dim: int = 384) -> np.ndarray:
@@ -88,7 +99,8 @@ class EmbeddingEngine:
         return SentenceTransformer(self.model_name, device=device, **kwargs)
 
     def embed(self, texts: list[str]) -> np.ndarray:
-        """문장 목록을 L2-정규화 float32 행렬 `(N, D)` 로 변환한다."""
+        """문장 목록을 L2-정규화 float32 행렬 `(N, D)` 로 변환한다(엔진+해시 LRU 캐시 적용)."""
+        global _EMBED_FAIL_UNTIL
         if not texts:
             return np.zeros((0, 384), dtype=np.float32)
 
@@ -96,25 +108,61 @@ class EmbeddingEngine:
             self._effective_engine = "ngram-hash"
             return np.stack([_char_ngram_hash_vector(t) for t in texts], axis=0)
 
+        if time.monotonic() < _EMBED_FAIL_UNTIL:
+            self._effective_engine = "ngram-hash-fallback"
+            return np.stack([_char_ngram_hash_vector(t) for t in texts], axis=0)
+
+        keys = [(self.model_name, _text_hash(t)) for t in texts]
+        cached_vecs: list[np.ndarray | None] = [None] * len(texts)
+        missing_idx: list[int] = []
+        with _VEC_CACHE_LOCK:
+            for idx, key in enumerate(keys):
+                hit = _VEC_CACHE.get(key)
+                if hit is not None:
+                    _VEC_CACHE.move_to_end(key)
+                    cached_vecs[idx] = hit
+                else:
+                    missing_idx.append(idx)
+
+        if not missing_idx:
+            self._effective_engine = self.model_name
+            return np.stack([v for v in cached_vecs if v is not None], axis=0)
+
+        missing_texts = [texts[i] for i in missing_idx]
         try:
-            model = registry.get_or_load(
+            with registry.acquire(
                 "embeddings",
                 model_name=self.model_name,
                 tier="semantic",
                 estimated_vram_mb=1200,
                 idle_ttl_sec=600.0,
                 loader=self._load_st_model,
-            )
-            vectors = model.encode(
-                texts,
-                normalize_embeddings=True,
-                convert_to_numpy=True,
-                show_progress_bar=False,
-            )
+                exclusive=True,
+            ) as model:
+                computed = np.asarray(
+                    model.encode(
+                        missing_texts,
+                        normalize_embeddings=True,
+                        convert_to_numpy=True,
+                        show_progress_bar=False,
+                    ),
+                    dtype=np.float32,
+                )
+            with _VEC_CACHE_LOCK:
+                for pos, orig_idx in enumerate(missing_idx):
+                    vec = computed[pos]
+                    cached_vecs[orig_idx] = vec
+                    k = keys[orig_idx]
+                    _VEC_CACHE[k] = vec
+                    _VEC_CACHE.move_to_end(k)
+                    while len(_VEC_CACHE) > _VEC_CACHE_MAX:
+                        _VEC_CACHE.popitem(last=False)
             self._effective_engine = self.model_name
-            return np.asarray(vectors, dtype=np.float32)
+            return np.stack([v for v in cached_vecs if v is not None], axis=0)
         except Exception as exc:
             logger.warning("임베딩 모델(%s) 로드 실패, 경량 벡터로 폴백: %s", self.model_name, exc)
+            _EMBED_FAIL_UNTIL = time.monotonic() + 30.0
+            release_cuda_memory()
             self._effective_engine = "ngram-hash-fallback"
             return np.stack([_char_ngram_hash_vector(t) for t in texts], axis=0)
 
