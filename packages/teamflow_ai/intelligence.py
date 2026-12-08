@@ -442,6 +442,22 @@ _RHETORICAL_TAG_RE = re.compile(
     r"(?:맞죠|알겠죠|그렇죠|그쵸|있잖아|없잖아|괜찮죠|문제\s*없죠|보길래요|어때요)\s*\??$"
 )
 
+_HOST_CHECKIN_RE = re.compile(
+    r"(?:궁금하신\s*(?:사항|점|내용|거|게)|질문\s*(?:있으신|하실|이나\s*제안|이나\s*추가)|"
+    r"추가(?:적인)?\s*(?:안건|질문|의견)|다른\s*(?:의견|질문|궁금)|"
+    r"더\s*하실\s*말씀|말씀해\s*주실\s*분|이슈\s*있으신\s*분)"
+)
+
+
+def _is_host_checkin_prompt(text: str) -> bool:
+    """'혹시 추가적으로 궁금하신 사항 있으실까요?' 같은 진행자 확인 멘트인지 판별한다."""
+    stripped = text.strip()
+    if not stripped:
+        return False
+    # 짧거나 문장 끝부분에 진행자 확인 질문이 있는 경우
+    tail = stripped[-80:]
+    return bool(_HOST_CHECKIN_RE.search(tail))
+
 
 def _is_backchannel_only(text: str) -> bool:
     """'네, 네. 네, 네.' 같은 순수 추임새·맞장구 반복 발화인지 판별한다."""
@@ -504,9 +520,14 @@ def analyze_inefficiencies(
     vectors = eng.embed(texts) if use_semantic and texts else None
 
     # 1) 반복 발언 탐지 (시맨틱 코사인 >= 0.78 또는 어휘 Jaccard >= 0.65)
-    #    순수 추임새('네, 네. 네, 네.')와 내용 토큰 1개 이하 짧은 발화는 오탐 방지를 위해 제외
+    #    순수 추임새('네, 네. 네, 네.'), 진행자 확인 멘트('궁금하신 사항 있으실까요?'),
+    #    내용 토큰 1개 이하 짧은 발화는 오탐 방지를 위해 제외
     for i in range(1, len(utterances)):
-        if len(texts[i]) < 8 or _is_backchannel_only(texts[i]):
+        if (
+            len(texts[i]) < 8
+            or _is_backchannel_only(texts[i])
+            or (len(texts[i]) < 80 and _is_host_checkin_prompt(texts[i]))
+        ):
             continue
         toks_i = {
             t for t in _CONTENT_TOKEN_RE.findall(texts[i].lower()) if t not in _BACKCHANNEL_WORDS
@@ -514,7 +535,11 @@ def analyze_inefficiencies(
         if len(toks_i) < 2:
             continue
         for j in range(max(0, i - 8), i):
-            if len(texts[j]) < 8 or _is_backchannel_only(texts[j]):
+            if (
+                len(texts[j]) < 8
+                or _is_backchannel_only(texts[j])
+                or (len(texts[j]) < 80 and _is_host_checkin_prompt(texts[j]))
+            ):
                 continue
             toks_j = {
                 t
@@ -667,7 +692,7 @@ def analyze_inefficiencies(
         txt = texts[i]
         if "?" not in txt and not txt.endswith(("까요", "나요", "가요", "인가요")):
             continue
-        if _is_rhetorical_or_self_answered_question(txt):
+        if _is_rhetorical_or_self_answered_question(txt) or _is_host_checkin_prompt(txt):
             continue
         q_speaker = str(u.get("speaker", ""))
         q_tokens = set(_CONTENT_TOKEN_RE.findall(txt.lower()))
@@ -909,9 +934,50 @@ def _clean_task_title(raw: str) -> str:
 _EMPTY_ITEM_RE = re.compile(
     r"^(?:없음|해당\s*없음|특이\s*사항\s*없음|별도\s*없음|"
     r"다음\s*(?:회의\s*)?안건\s*없음|미해결\s*(?:쟁점|항목|이슈)\s*없음|"
-    r"결정\s*(?:사항)?\s*없음|none|n/a|na|null|nil|-+)$",
+    r"결정\s*(?:사항)?\s*없음|간결한\s*업무명|핵심\s*결정|결정\s*\d+|"
+    r"핵심\s*미해결|미해결\s*\d+|다음\s*안건\s*\d*|none|n/a|na|null|nil|-+)$",
     re.IGNORECASE,
 )
+
+_CJK_HAN_RE = re.compile(r"[\u4e00-\u9fff]+")
+_CJK_KO_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    ("流程", "절차"),
+    ("文档", "문서"),
+    ("总结", "요약"),
+    ("会议", "회의"),
+    ("团队", "팀"),
+    ("问题", "문제"),
+    ("计划", "계획"),
+    ("任务", "업무"),
+    ("决定", "결정"),
+    ("讨论", "논의"),
+    ("更新", "업데이트"),
+    ("内容", "내용"),
+    ("进展", "진행"),
+    ("建议", "제안"),
+)
+
+
+def _sanitize_llm_korean_text(text: str, *, complete_sentence: bool = False) -> str:
+    """소형 Qwen 모델의 중국어 한자 혼입('流程')과 끝문장 잘림을 정제한다."""
+    cleaned = " ".join(str(text or "").split()).strip()
+    if not cleaned:
+        return ""
+    if _CJK_HAN_RE.search(cleaned):
+        for zh, ko in _CJK_KO_REPLACEMENTS:
+            cleaned = cleaned.replace(zh, ko)
+        cleaned = _CJK_HAN_RE.sub("", cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if (
+        complete_sentence
+        and cleaned
+        and not re.search(r"(?:[.!?\"'”’]|[다요음함임됨])$", cleaned)
+    ):
+        # 끝부분이 조사·명사 파편으로 끊긴 경우 마지막 완결 문장까지만 보존
+        last_end = max(cleaned.rfind("."), cleaned.rfind("!"), cleaned.rfind("?"))
+        if last_end >= 20:
+            cleaned = cleaned[: last_end + 1].strip()
+    return cleaned
 
 
 def _as_str_list(raw: Any) -> list[str]:
@@ -921,7 +987,7 @@ def _as_str_list(raw: Any) -> list[str]:
     for x in raw:
         if x is None:
             continue
-        s = str(x).strip()
+        s = _sanitize_llm_korean_text(str(x))
         if not s or _EMPTY_ITEM_RE.fullmatch(s):
             continue
         out.append(s)
@@ -1151,6 +1217,13 @@ _LONG_MEETING_CHAR_THRESHOLD = 3_400
 _MAP_CHUNK_CHAR_BUDGET = 2_800
 _FILLER_TASK_TITLES = frozenset(
     {
+        "간결한 업무명",
+        "업무명",
+        "구체적 업무명",
+        "핵심 결정",
+        "결정1",
+        "미해결1",
+        "다음안건1",
         "그 전까지",
         "그전까지",
         "제가 하겠습니다",
@@ -1169,9 +1242,9 @@ _FILLER_TASK_TITLES = frozenset(
 
 
 def _is_valid_task_title(title: str) -> bool:
-    """'그 전까지', '제가 하겠습니다.' 같은 무의미한 구어체 파편을 업무 제목에서 배제한다."""
+    """'그 전까지', '간결한 업무명' 같은 파편·스키마 예시 문자열을 업무 제목에서 배제한다."""
     cleaned = " ".join(title.strip().split()).rstrip(".!?~ ")
-    if not cleaned or cleaned in _FILLER_TASK_TITLES:
+    if not cleaned or cleaned in _FILLER_TASK_TITLES or _EMPTY_ITEM_RE.fullmatch(cleaned):
         return False
     if _is_backchannel_only(cleaned):
         return False
@@ -1304,10 +1377,11 @@ def _analyze_long_meeting_map_reduce(
         "당신은 한국어 팀 프로젝트 회의록 편집자입니다. "
         f"오늘 기준일은 {ref.isoformat()}입니다. "
         "제공된 구간별 요약과 결정사항만 바탕으로 중복을 제거하고 전체 회의의 핵심을 "
-        "3~4문장의 자연스러운 한국어 요약(summary)으로 통합하세요. "
+        "3~4문장의 자연스러운 순수 한국어 요약(summary)으로 통합하세요. "
+        "절대 중국어 한자(예: 流程, 文档 등)를 섞지 말고 모든 문장을 마침표로 완결하세요. "
         "없는 사실을 지어내거나 팀원을 평가하지 마세요. "
-        '스키마: {"summary":"전체 회의 3~4문장 요약","decisions":["핵심 결정"],'
-        '"unresolved_issues":["핵심 미해결"],"next_agenda":["다음 안건"]}'
+        'JSON 키: summary(문자열), decisions(문자열 배열), '
+        "unresolved_issues(문자열 배열), next_agenda(문자열 배열)"
     )
     reduce_payload = json.dumps(
         {
@@ -1323,12 +1397,13 @@ def _analyze_long_meeting_map_reduce(
         },
         ensure_ascii=False,
     )
-    reduced = _generate_qwen_json(reduce_sys, reduce_payload, max_new_tokens=512)
-    final_summary = (
+    reduced = _generate_qwen_json(reduce_sys, reduce_payload, max_new_tokens=640)
+    raw_final_summary = (
         str(reduced.get("summary") or "").strip()
         if reduced and str(reduced.get("summary") or "").strip()
         else " ".join(s.split(": ", 1)[-1] for s in chunk_summaries[:3])
     )
+    final_summary = _sanitize_llm_korean_text(raw_final_summary, complete_sentence=True)
     final_decisions = (
         _dedupe_str_items(_as_str_list(reduced.get("decisions")), limit=10)
         if reduced and _as_str_list(reduced.get("decisions"))
@@ -1424,10 +1499,12 @@ def analyze_meeting(
             "안건이나 미해결 항목이 없으면 빈 배열([])로 두고 '없음' 문자열을 넣지 마세요. "
             "assignee_hint는 직접 맡겠다고 한 화자나 지목된 사람만 적고 불명확하면 null로 두세요. "
             "절대로 팀원을 평가하거나 순위를 매기지 마세요. "
-            '스키마: {"summary":"3줄 이내 요약","decisions":["결정1"],'
-            '"tasks":[{"title":"간결한 업무명","assignee_hint":"이름 또는 null",'
+            "중국어 한자를 섞지 말고 순수 한국어로만 작성하며, "
+            "스키마 예시 문구 자체를 복사하지 마세요. "
+            '스키마: {"summary":"...","decisions":["..."],'
+            '"tasks":[{"title":"...","assignee_hint":"이름 또는 null",'
             '"due_date_hint":"YYYY-MM-DD 또는 null","evidence_ids":[1]}],'
-            '"unresolved_issues":["미해결1"],"next_agenda":["다음안건1"]}'
+            '"unresolved_issues":[],"next_agenda":[]}'
         )
         if is_long_meeting:
             parsed = _analyze_long_meeting_map_reduce(utterances, sys_p=sys_p, ref=ref)
@@ -1481,7 +1558,9 @@ def analyze_meeting(
     )
 
     if parsed:
-        summary = str(parsed.get("summary") or "").strip()
+        summary = _sanitize_llm_korean_text(
+            str(parsed.get("summary") or "").strip(), complete_sentence=True
+        )
         decisions = _as_str_list(parsed.get("decisions"))
         summary, decisions = _sanitize_summary_and_decisions(summary, decisions, utterances)
         unresolved = _as_str_list(parsed.get("unresolved_issues"))
@@ -1509,7 +1588,7 @@ def analyze_meeting(
                     ]
                     if non_q:
                         ev_ids = non_q
-                task_title = str(item["title"]).strip()[:120]
+                task_title = _sanitize_llm_korean_text(str(item["title"]).strip())[:120]
                 if conversational_prefix_re.match(task_title) or dangling_title_re.search(
                     task_title
                 ):

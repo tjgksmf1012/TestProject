@@ -999,3 +999,55 @@ def test_backend_ai_hub_analyzer_unpacks_pipeline_tuples(monkeypatch: pytest.Mon
         assert out.decisions[0].evidence_utterance_ids == [1]
     finally:
         get_settings.cache_clear()
+
+
+def test_schema_placeholder_cjk_and_host_checkin_guards(monkeypatch: pytest.MonkeyPatch) -> None:
+    """스키마 예시 복사('간결한 업무명')·중국어 한자('流程')·진행자 확인 멘트 오탐을 차단한다."""
+    from teamflow_ai import intelligence
+
+    monkeypatch.setenv("TEAMFLOW_AI_FAKE", "0")
+
+    # 1) CJK 치환 및 잘린 끝문장 정리
+    cleaned = intelligence._sanitize_llm_korean_text(
+        "한글화 팀은 Kubernetes 1.38 문서 업데이트를 진행 중입니다. AI 활용 가이던스와 PR 검토流程",
+        complete_sentence=True,
+    )
+    assert "流程" not in cleaned
+    assert cleaned.endswith("중입니다.")
+
+    # 2) 스키마 예시 문자열('간결한 업무명', '결정1') 차단
+    assert not intelligence._is_valid_task_title("간결한 업무명")
+    assert intelligence._as_str_list(["결정1", "핵심 결정", "실제 합의된 배포 일정"]) == [
+        "실제 합의된 배포 일정"
+    ]
+
+    # 3) 진행자 확인 질문('궁금하신 사항 있으실까요?') 반복·미응답 오탐 제외
+    utts = [
+        {
+            "id": 1,
+            "speaker": "발언자 1",
+            "text": "혹시 또 추가적으로 궁금하신 사항이 있으실까요?",
+            "start_sec": 0.0,
+            "end_sec": 3.0,
+        },
+        {
+            "id": 2,
+            "speaker": "발언자 1",
+            "text": "또 궁금하신 사항 있으실까요?",
+            "start_sec": 10.0,
+            "end_sec": 12.0,
+        },
+        {
+            "id": 3,
+            "speaker": "발언자 2",
+            "text": "혹시 배포 서버 포트는 몇 번을 쓰기로 했나요?",
+            "start_sec": 20.0,
+            "end_sec": 24.0,
+        },
+    ]
+    res = intelligence.analyze_inefficiencies(utts, use_semantic=False)
+    assert all(s["kind"] != "repetition" for s in res["signals"])
+    unanswered_ids = [
+        s["utterance_ids"][0] for s in res["signals"] if s["kind"] == "unanswered_question"
+    ]
+    assert unanswered_ids == [3]
