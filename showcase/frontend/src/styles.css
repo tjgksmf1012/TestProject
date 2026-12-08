@@ -1402,6 +1402,40 @@ body,
   cursor: not-allowed;
 }
 
+.ex-sample-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ex-sample-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  min-width: 0;
+  word-break: keep-all;
+}
+
+.ex-sample-card.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.ex-sample-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
 .ex-details {
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1894,6 +1928,7 @@ body,
   .ex-attract__main,
   .ex-mission-grid,
   .ex-scenario-grid,
+  .ex-sample-grid,
   .ex-qa-cards,
   .ex-prompt-grid,
   .ex-mode-tabs {
@@ -1974,6 +2009,7 @@ body,
   .modal-card,
   .ex-mission-card,
   .ex-scenario-btn,
+  .ex-sample-card,
   .ex-qa-card,
   .ex-step-pill,
   .ex-kpi-card,

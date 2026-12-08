@@ -20,6 +20,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import sys
 import time
@@ -56,6 +57,11 @@ from showcase.backend.db import (
     get_upload_dir,
     purge_expired_uploads,
     session_scope,
+)
+from showcase.backend.meeting_synth import (
+    SAMPLE_MEETING_SPECS,
+    SAMPLE_META_BY_FILENAME,
+    synthesize_meeting_wav,
 )
 from showcase.backend.models import (
     AiRun,
@@ -195,22 +201,56 @@ def _ensure_fallback_sample_wav() -> Path:
     return target
 
 
+_SAMPLE_ORDER = {spec["filename"]: idx for idx, spec in enumerate(SAMPLE_MEETING_SPECS)}
+_SYNTH_ID_RE = re.compile(r"^[0-9a-f]{16,64}$")
+
+
 def _list_sample_audio_files() -> list[str]:
     files = sorted(p.name for p in SAMPLES_DIR.glob("*.wav")) if SAMPLES_DIR.is_dir() else []
     if files:
-        # 무인 전시 일상 2인 회의 샘플 → 일반 2인 회의 샘플 순으로 맨 앞에 배치한다.
-        def _rank(name: str) -> tuple[int, str]:
-            low = name.lower()
-            if "exhibition" in low:
-                return (0, name)
-            if "2spk" in low or "meeting" in low:
-                return (1, name)
-            return (2, name)
-
-        files.sort(key=_rank)
+        files.sort(key=lambda name: (_SAMPLE_ORDER.get(name, 100), name))
         return files
     fallback = _ensure_fallback_sample_wav()
     return [fallback.name]
+
+
+def _build_sample_audio_catalog(sample_files: list[str]) -> list[dict[str, Any]]:
+    catalog: list[dict[str, Any]] = []
+    for fname in sample_files:
+        meta = SAMPLE_META_BY_FILENAME.get(fname)
+        if meta is not None:
+            lang = "en" if fname == "sample_en_global_2spk.wav" else "ko"
+            catalog.append(
+                {
+                    **meta,
+                    "language": lang,
+                    "audio_url": f"/api/showcase/samples/{fname}",
+                    "download_url": f"/api/showcase/samples/{fname}?download=1",
+                }
+            )
+        else:
+            catalog.append(
+                {
+                    "filename": fname,
+                    "title": fname.removesuffix(".wav").replace("_", " "),
+                    "description": "내장 회의 녹음 샘플 WAV 파일",
+                    "speakers": 2,
+                    "duration_hint": "샘플",
+                    "language": "auto",
+                    "audio_url": f"/api/showcase/samples/{fname}",
+                    "download_url": f"/api/showcase/samples/{fname}?download=1",
+                }
+            )
+    return catalog
+
+
+def _resolve_synth_audio_path(sid: str, audio_id: str) -> Path | None:
+    if not _SYNTH_ID_RE.fullmatch(audio_id):
+        return None
+    if not sid or len(sid) > 64 or not all(c.isalnum() or c in "-_" for c in sid):
+        return None
+    candidate = get_upload_dir() / f"synth_{sid}_{audio_id}.wav"
+    return candidate if candidate.is_file() else None
 
 
 def _resolve_sample_audio_path(filename: str) -> Path | None:
@@ -386,6 +426,11 @@ class ChatToTaskDraftIn(_StrippedModel):
     member_names: list[str] = Field(default_factory=list)
 
 
+class SynthMeetingIn(_StrippedModel):
+    utterances: list[UtteranceIn] = Field(min_length=1, max_length=16)
+    filename_hint: str = Field(default="teamflow_custom_meeting.wav", max_length=80)
+
+
 @app.get("/health")
 @app.get("/api/showcase/health")
 async def showcase_health() -> dict[str, Any]:
@@ -468,18 +513,79 @@ async def showcase_presets(request: Request, response: Response) -> dict[str, An
     return {
         "presets": SHOWCASE_PRESETS,
         "sample_audio_files": sample_audio_files,
+        "sample_audio_catalog": _build_sample_audio_catalog(sample_audio_files),
         "supported_languages": SUPPORTED_LANGUAGES,
         "default_live_asr_model": DEFAULT_LIVE_ASR_MODEL,
     }
 
 
 @app.get("/api/showcase/samples/{filename}")
-async def showcase_sample_audio(filename: str) -> FileResponse:
-    """샘플 오디오 WAV 스트리밍/재생 엔드포인트 (SCFE-006)."""
+async def showcase_sample_audio(
+    filename: str,
+    download: bool = Query(default=False),
+) -> FileResponse:
+    """샘플 오디오 WAV 스트리밍/다운로드 엔드포인트 (SCFE-006)."""
     target = await run_in_threadpool(_resolve_sample_audio_path, filename)
     if target is None or not target.is_file():
         raise HTTPException(404, f"샘플 오디오를 찾을 수 없습니다: {filename}")
-    return FileResponse(target, media_type="audio/wav", filename=target.name)
+    return FileResponse(
+        target,
+        media_type="audio/wav",
+        filename=target.name,
+        content_disposition_type="attachment" if download else "inline",
+    )
+
+
+@app.post("/api/showcase/tts/meeting")
+async def showcase_synth_meeting_audio(
+    payload: SynthMeetingIn, request: Request, response: Response
+) -> dict[str, Any]:
+    """임의 회의 대본을 다중 화자 16kHz PCM WAV 파일로 오프라인 합성한다."""
+    sid = _resolve_session_id(request, response)
+    try:
+        wav_bytes, duration_sec, speaker_count = await run_in_threadpool(
+            synthesize_meeting_wav,
+            [u.model_dump() for u in payload.utterances],
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+    audio_id = uuid4().hex
+    target = get_upload_dir() / f"synth_{sid}_{audio_id}.wav"
+    await run_in_threadpool(target.write_bytes, wav_bytes)
+    safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(payload.filename_hint).stem).strip("_")
+    safe_dl_name = f"{safe_stem or 'teamflow_custom_meeting'}.wav"
+    return {
+        "audio_id": audio_id,
+        "filename": safe_dl_name,
+        "duration_sec": duration_sec,
+        "speaker_count": speaker_count,
+        "size_bytes": len(wav_bytes),
+        "audio_url": f"/api/showcase/tts/audio/{audio_id}",
+        "download_url": f"/api/showcase/tts/audio/{audio_id}?download=1",
+    }
+
+
+@app.get("/api/showcase/tts/audio/{audio_id}")
+async def showcase_get_synth_audio(
+    audio_id: str,
+    request: Request,
+    response: Response,
+    download: bool = Query(default=False),
+) -> FileResponse:
+    """현재 세션에서 합성한 임의 회의 녹음 WAV 를 스트리밍·다운로드한다 (세션 격리)."""
+    sid = _resolve_session_id(request, response)
+    target = await run_in_threadpool(_resolve_synth_audio_path, sid, audio_id)
+    if target is None:
+        raise HTTPException(404, "합성된 회의 녹음 파일을 찾을 수 없습니다.")
+    return FileResponse(
+        target,
+        media_type="audio/wav",
+        filename=f"teamflow_meeting_{audio_id[:8]}.wav",
+        content_disposition_type="attachment" if download else "inline",
+    )
 
 
 def _save_stt_run(
@@ -549,13 +655,14 @@ async def showcase_stt_file(
     response: Response,
     file: Annotated[UploadFile | None, File()] = None,
     preset_audio: Annotated[str | None, Form()] = None,
+    synth_audio_id: Annotated[str | None, Form()] = None,
     engine: Annotated[str, Form()] = "faster-whisper",
     model_name: Annotated[str, Form()] = DEFAULT_LIVE_ASR_MODEL,
     language: Annotated[str, Form()] = "auto",
     diarize: Annotated[bool, Form()] = True,
     num_speakers: Annotated[int | None, Form()] = None,
 ) -> dict[str, Any]:
-    """AI-01: 오디오 파일(또는 내장 샘플) 전사 + 화자분리 실행 및 결과 DB 저장."""
+    """AI-01: 오디오 파일(또는 내장 샘플·임의 합성 WAV) 전사 + 화자분리 실행 및 결과 DB 저장."""
     sid = _resolve_session_id(request, response)
     filename = "sample.wav"
     data: bytes = b""
@@ -578,6 +685,12 @@ async def showcase_stt_file(
         # QA-P1-10: 사용자 파일명은 디스크 경로에 보간하지 않고 UUID + 화이트리스트 확장자만 사용
         upload_target = get_upload_dir() / f"{uuid4().hex}{ext}"
         await run_in_threadpool(upload_target.write_bytes, data)
+    elif synth_audio_id:
+        target = await run_in_threadpool(_resolve_synth_audio_path, sid, synth_audio_id)
+        if target is None:
+            raise HTTPException(404, "합성된 회의 녹음 파일을 찾을 수 없습니다.")
+        filename = f"custom_meeting_{synth_audio_id[:8]}.wav"
+        data = await run_in_threadpool(target.read_bytes)
     elif preset_audio:
         target = await run_in_threadpool(_resolve_sample_audio_path, preset_audio)
         if target is None or not target.is_file():

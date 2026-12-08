@@ -4,6 +4,7 @@ import {
   type GpuStatus,
   type RunDetailBundle,
   type RunSummary,
+  type SampleAudioItem,
   type ShowcaseConfig,
 } from './api.ts';
 import { AttractScreen } from './exhibition/AttractScreen.tsx';
@@ -177,6 +178,7 @@ export default function App() {
   const [telemetryOpen, setTelemetryOpen] = useState(false);
   const [presets, setPresets] = useState<Record<string, any>>({});
   const [sampleAudioFiles, setSampleAudioFiles] = useState<string[]>([]);
+  const [sampleAudioCatalog, setSampleAudioCatalog] = useState<SampleAudioItem[]>([]);
   const [transferredUtts, setTransferredUtts] = useState<ScriptUtterance[] | null>(null);
   const [transferredNonce, setTransferredNonce] = useState(0);
 
@@ -283,6 +285,7 @@ export default function App() {
       .then((res) => {
         setPresets(res.presets ?? {});
         setSampleAudioFiles(res.sample_audio_files ?? []);
+        setSampleAudioCatalog(res.sample_audio_catalog ?? []);
       })
       .catch(() => setOffline(true));
 
@@ -703,6 +706,7 @@ export default function App() {
               {exView === 'meeting' && (
                 <MeetingStoryTour
                   sampleAudioFiles={sampleAudioFiles}
+                  sampleAudioCatalog={sampleAudioCatalog}
                   sprintUtterances={exMeetingUtts}
                   ineffUtterances={exIneffUtts}
                   autoRunNonce={autoRunMeetingNonce}
@@ -866,6 +870,7 @@ export default function App() {
             <div className="lab-panel" hidden={active !== 'file-stt'}>
               <FileSttLab
                 sampleAudioFiles={sampleAudioFiles}
+                sampleAudioCatalog={sampleAudioCatalog}
                 onRunComplete={handleRunComplete}
                 onSendToAnalysis={(utts) => {
                   setTransferredUtts(utts);

@@ -13,6 +13,27 @@ export interface ShowcaseConfig {
   teamflow_app_url: string;
 }
 
+export interface SampleAudioItem {
+  filename: string;
+  title: string;
+  description: string;
+  speakers: number;
+  duration_hint: string;
+  language?: string;
+  audio_url: string;
+  download_url: string;
+}
+
+export interface SynthMeetingResult {
+  audio_id: string;
+  filename: string;
+  duration_sec: number;
+  speaker_count: number;
+  size_bytes: number;
+  audio_url: string;
+  download_url: string;
+}
+
 export interface GpuStatus {
   gpu: {
     available: boolean;
@@ -150,6 +171,21 @@ export const showcaseApi = {
     }),
   sampleAudioUrl: (filename: string) =>
     `/api/showcase/samples/${encodeURIComponent(filename)}`,
+  sampleAudioDownloadUrl: (filename: string) =>
+    `/api/showcase/samples/${encodeURIComponent(filename)}?download=1`,
+  synthMeeting: (
+    payload: {
+      utterances: Array<{ speaker: string; text: string }>;
+      filename_hint?: string;
+    },
+    signal?: AbortSignal,
+  ) =>
+    req<SynthMeetingResult>('/api/showcase/tts/meeting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    }),
   gpuStatus: (signal?: AbortSignal) => req<GpuStatus>('/api/showcase/gpu/status', { signal }),
   gpuUnload: (slot: string | null = null, signal?: AbortSignal) =>
     req<GpuStatus>('/api/showcase/gpu/unload', {
@@ -162,6 +198,7 @@ export const showcaseApi = {
     req<{
       presets: Record<string, any>;
       sample_audio_files: string[];
+      sample_audio_catalog?: SampleAudioItem[];
       supported_languages: Record<string, { name: string; en_name: string }>;
       default_live_asr_model: string;
     }>('/api/showcase/presets', { signal }),

@@ -369,3 +369,72 @@ def test_exhibition_everyday_presets_and_run_previews() -> None:
     assert qa.status_code == 200
     runs = client.get("/api/showcase/runs").json()["runs"]
     assert runs[0]["preview"] and "순위표" in runs[0]["preview"]
+
+
+def test_showcase_sample_catalog_and_custom_meeting_tts_isolation() -> None:
+    """샘플 카탈로그·WAV 다운로드 및 임의 회의 녹음(WAV) 합성 + 세션 IDOR 격리 회귀."""
+    c_a = TestClient(showcase_app)
+    c_b = TestClient(showcase_app)
+
+    presets = c_a.get("/api/showcase/presets").json()
+    catalog = presets["sample_audio_catalog"]
+    assert len(catalog) >= 1
+    first = catalog[0]
+    assert first["title"] and first["audio_url"] and first["download_url"]
+
+    dl = c_a.get(first["download_url"])
+    assert dl.status_code == 200
+    assert dl.content[:4] == b"RIFF"
+    assert "attachment" in dl.headers.get("content-disposition", "")
+
+    # 임의 3인 회의 대본 → WAV 합성
+    synth_r = c_a.post(
+        "/api/showcase/tts/meeting",
+        json={
+            "utterances": [
+                {"speaker": "김민수", "text": "발표 자료는 금요일까지 확정하기로 결정했습니다."},
+                {"speaker": "이하늘", "text": "제가 수요일까지 포스터 시안을 정리하겠습니다."},
+                {"speaker": "박서연", "text": "그럼 저는 리허설 일정을 잡겠습니다."},
+            ],
+            "filename_hint": "univ_demo.wav",
+        },
+    )
+    assert synth_r.status_code == 200
+    sbody = synth_r.json()
+    audio_id = sbody["audio_id"]
+    assert sbody["speaker_count"] == 3
+    assert sbody["duration_sec"] > 0
+    assert sbody["filename"] == "univ_demo.wav"
+
+    # 세션 A 는 스트리밍·다운로드·STT 파이프라인 연동 모두 성공
+    wav_get = c_a.get(sbody["audio_url"])
+    assert wav_get.status_code == 200
+    assert wav_get.content[:4] == b"RIFF"
+    wav_dl = c_a.get(sbody["download_url"])
+    assert wav_dl.status_code == 200
+    assert "attachment" in wav_dl.headers.get("content-disposition", "")
+
+    stt_r = c_a.post(
+        "/api/showcase/stt/file",
+        data={"synth_audio_id": audio_id, "engine": "fake", "language": "ko", "diarize": "true"},
+    )
+    assert stt_r.status_code == 200
+    assert len(stt_r.json()["segments"]) >= 1
+
+    # 세션 B 는 타 세션의 합성 WAV 다운로드·STT 접근 모두 404 차단 (IDOR 격리)
+    assert c_b.get(sbody["audio_url"]).status_code == 404
+    assert (
+        c_b.post(
+            "/api/showcase/stt/file",
+            data={"synth_audio_id": audio_id, "engine": "fake", "language": "ko"},
+        ).status_code
+        == 404
+    )
+    # 경로 순회 시도도 404 차단
+    assert (
+        c_a.post(
+            "/api/showcase/stt/file",
+            data={"synth_audio_id": "../../etc/passwd", "engine": "fake"},
+        ).status_code
+        == 404
+    )

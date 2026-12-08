@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isAbortError, showcaseApi } from '../api.ts';
+import {
+  isAbortError,
+  showcaseApi,
+  type SampleAudioItem,
+  type SynthMeetingResult,
+} from '../api.ts';
 import { InferenceLoadingCard } from '../components/InferenceLoadingCard.tsx';
 import { fmtLatency, labelEngine } from '../labels.ts';
 import type { ScriptUtterance } from '../labs/MeetingLabs.tsx';
 
 interface MeetingStoryTourProps {
   sampleAudioFiles: string[];
+  sampleAudioCatalog?: SampleAudioItem[];
   sprintUtterances: ScriptUtterance[];
   ineffUtterances: ScriptUtterance[];
   autoRunNonce?: number;
@@ -13,12 +19,25 @@ interface MeetingStoryTourProps {
   onNextCourse: () => void;
 }
 
-type ScenarioId = 'audio-full' | 'ineff-check' | 'custom';
+type ScenarioId = 'audio-full' | 'ineff-check' | 'custom' | 'custom-audio';
+
+interface RunOptions {
+  customLines?: ScriptUtterance[];
+  sampleFile?: string;
+  sampleLang?: string;
+  audioTitle?: string;
+  downloadUrl?: string;
+  audioFilename?: string;
+}
 
 interface UnifiedResult {
   scenario: ScenarioId;
   engine: string;
   audioUrl?: string;
+  downloadUrl?: string;
+  audioFilename?: string;
+  audioTitle?: string;
+  speakerCount?: number;
   diarizationNote?: string | null;
   sttLatencyMs?: number;
   utterances: Array<ScriptUtterance & { labelKo?: string; confidence?: number }>;
@@ -50,8 +69,26 @@ function cleanHint(v: string | null | undefined): string | null {
   return s;
 }
 
+function parseDialogueText(raw: string): ScriptUtterance[] {
+  return raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((line, i) => {
+      const m = line.match(/^([가-힣a-zA-Z0-9_\s]{1,18})\s*[:：]\s*(.+)$/);
+      return {
+        id: i + 1,
+        speaker: m ? m[1]!.trim() : `참여자 ${i + 1}`,
+        text: m ? m[2]!.trim() : line,
+        start_sec: i * 5,
+        end_sec: i * 5 + 4.5,
+      };
+    });
+}
+
 export function MeetingStoryTour({
   sampleAudioFiles,
+  sampleAudioCatalog = [],
   sprintUtterances,
   ineffUtterances,
   autoRunNonce = 0,
@@ -59,7 +96,10 @@ export function MeetingStoryTour({
   onNextCourse,
 }: MeetingStoryTourProps) {
   const [scenario, setScenario] = useState<ScenarioId>('audio-full');
+  const [activeSample, setActiveSample] = useState<string>(sampleAudioFiles[0] ?? '');
   const [busy, setBusy] = useState(false);
+  const [synthBusy, setSynthBusy] = useState(false);
+  const [synthPreview, setSynthPreview] = useState<SynthMeetingResult | null>(null);
   const [stepLabel, setStepLabel] = useState('');
   const [stepIndex, setStepIndex] = useState(0); // 1, 2, 3
   const [error, setError] = useState<string | null>(null);
@@ -80,6 +120,12 @@ export function MeetingStoryTour({
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
+  useEffect(() => {
+    if (!activeSample && sampleAudioFiles[0]) {
+      setActiveSample(sampleAudioFiles[0]);
+    }
+  }, [activeSample, sampleAudioFiles]);
+
   const jumpToEvidence = (uid: number) => {
     setHighlightedId(uid);
     const el = uttRefs.current.get(uid);
@@ -95,7 +141,7 @@ export function MeetingStoryTour({
   };
 
   const runPipeline = useCallback(
-    async (targetScenario: ScenarioId, customLines?: ScriptUtterance[]) => {
+    async (targetScenario: ScenarioId, opts?: RunOptions) => {
       if (busyRef.current) return;
       busyRef.current = true;
       setScenario(targetScenario);
@@ -111,24 +157,75 @@ export function MeetingStoryTour({
       try {
         let baseUtterances: ScriptUtterance[] = [];
         let audioUrl: string | undefined;
+        let downloadUrl: string | undefined;
+        let audioFilename: string | undefined;
+        let audioTitle: string | undefined;
+        let speakerCount: number | undefined;
         let diarizationNote: string | null | undefined;
         let sttLatencyMs: number | undefined;
 
-        if (customLines && customLines.length > 0) {
-          baseUtterances = customLines;
+        if (targetScenario === 'custom-audio' && opts?.customLines && opts.customLines.length > 0) {
+          setStepIndex(1);
+          setStepLabel('1/3 단계 · 입력하신 대사로 다중 화자 회의 녹음(WAV)을 합성하고 받아쓰는 중…');
+          const synth = await showcaseApi.synthMeeting(
+            {
+              utterances: opts.customLines.map((u) => ({ speaker: u.speaker, text: u.text })),
+              filename_hint: 'teamflow_custom_meeting.wav',
+            },
+            ctrl.signal,
+          );
+          setSynthPreview(synth);
+          audioUrl = synth.audio_url;
+          downloadUrl = synth.download_url;
+          audioFilename = synth.filename;
+          audioTitle = `직접 합성한 회의 녹음 (${synth.speaker_count}인 · ${synth.duration_sec}초)`;
+
+          const hasKorean = opts.customLines.some((u) => /[가-힣]/.test(u.text));
+          const form = new FormData();
+          form.append('synth_audio_id', synth.audio_id);
+          form.append('engine', 'faster-whisper');
+          form.append('language', hasKorean ? 'ko' : 'auto');
+          form.append('diarize', 'true');
+          const sttRes = await showcaseApi.sttFile(form, ctrl.signal);
+          sttLatencyMs = sttRes.latency_ms;
+          diarizationNote = sttRes.diarization_note ?? null;
+          speakerCount = sttRes.speakers.length;
+          baseUtterances = sttRes.segments.map((seg, i) => ({
+            id: i + 1,
+            speaker: seg.speaker,
+            start_sec: seg.start_sec,
+            end_sec: seg.end_sec,
+            text: seg.text,
+          }));
+          if (baseUtterances.length === 0) {
+            baseUtterances = opts.customLines;
+          }
+        } else if (opts?.customLines && opts.customLines.length > 0) {
+          baseUtterances = opts.customLines;
         } else if (targetScenario === 'audio-full' && sampleAudioFiles.length > 0) {
-          const sampleFile = sampleAudioFiles[0]!;
-          audioUrl = showcaseApi.sampleAudioUrl(sampleFile);
+          const sampleFile = opts?.sampleFile || sampleAudioFiles[0]!;
+          setActiveSample(sampleFile);
+          const catalogItem = sampleAudioCatalog.find((c) => c.filename === sampleFile);
+          audioUrl = catalogItem?.audio_url ?? showcaseApi.sampleAudioUrl(sampleFile);
+          downloadUrl =
+            opts?.downloadUrl ??
+            catalogItem?.download_url ??
+            showcaseApi.sampleAudioDownloadUrl(sampleFile);
+          audioFilename = opts?.audioFilename ?? sampleFile;
+          audioTitle = opts?.audioTitle ?? catalogItem?.title ?? sampleFile;
+          const lang = opts?.sampleLang ?? catalogItem?.language ?? 'auto';
+
           setStepIndex(1);
           setStepLabel('1/3 단계 · 실제 회의 녹음에서 글자와 발언자를 추출하는 중…');
           const form = new FormData();
           form.append('preset_audio', sampleFile);
           form.append('engine', 'faster-whisper');
-          form.append('language', 'ko');
+          form.append('language', lang);
           form.append('diarize', 'true');
           const sttRes = await showcaseApi.sttFile(form, ctrl.signal);
           sttLatencyMs = sttRes.latency_ms;
           diarizationNote = sttRes.diarization_note ?? null;
+          speakerCount = sttRes.speakers.length;
           baseUtterances = sttRes.segments.map((seg, i) => ({
             id: i + 1,
             speaker: seg.speaker,
@@ -178,6 +275,10 @@ export function MeetingStoryTour({
           scenario: targetScenario,
           engine: meetingRes.engine,
           audioUrl,
+          downloadUrl,
+          audioFilename,
+          audioTitle,
+          speakerCount,
           diarizationNote,
           sttLatencyMs,
           utterances: enrichedUtterances,
@@ -200,7 +301,7 @@ export function MeetingStoryTour({
         setStepIndex(0);
       }
     },
-    [sampleAudioFiles, sprintUtterances, ineffUtterances],
+    [sampleAudioFiles, sampleAudioCatalog, sprintUtterances, ineffUtterances],
   );
 
   // QA-02: 첫 화면 "가장 인기 바로 해보기" 클릭 시 1클릭 자동 실행
@@ -211,23 +312,34 @@ export function MeetingStoryTour({
     }
   }, [autoRunNonce, sampleAudioFiles.length, runPipeline]);
 
-  const runCustom = () => {
-    const parsed: ScriptUtterance[] = customText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .map((line, i) => {
-        const m = line.match(/^([가-힣a-zA-Z0-9_\s]{1,18})\s*[:：]\s*(.+)$/);
-        return {
-          id: i + 1,
-          speaker: m ? m[1]!.trim() : `참여자 ${i + 1}`,
-          text: m ? m[2]!.trim() : line,
-          start_sec: i * 5,
-          end_sec: i * 5 + 4.5,
-        };
-      });
+  const runCustomTextOnly = () => {
+    const parsed = parseDialogueText(customText);
     if (parsed.length === 0) return;
-    void runPipeline('custom', parsed);
+    void runPipeline('custom', { customLines: parsed });
+  };
+
+  const runCustomWithSynthAudio = () => {
+    const parsed = parseDialogueText(customText);
+    if (parsed.length === 0) return;
+    void runPipeline('custom-audio', { customLines: parsed });
+  };
+
+  const synthesizeWavOnly = async () => {
+    const parsed = parseDialogueText(customText);
+    if (parsed.length === 0 || busy || synthBusy) return;
+    setSynthBusy(true);
+    setError(null);
+    try {
+      const synth = await showcaseApi.synthMeeting({
+        utterances: parsed.map((u) => ({ speaker: u.speaker, text: u.text })),
+        filename_hint: 'teamflow_custom_meeting.wav',
+      });
+      setSynthPreview(synth);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '회의 녹음 WAV 파일 생성에 실패했습니다.');
+    } finally {
+      setSynthBusy(false);
+    }
   };
 
   return (
@@ -237,9 +349,9 @@ export function MeetingStoryTour({
           <span className="badge badge--accent">코스 01 · 핵심 체험</span>
           <h1 className="ex-tour__title">회의 녹음을 10초 만에 할 일로 정리하기</h1>
           <p className="ex-tour__sub">
-            아래 체험 카드 중 하나를 누르면 AI가 실제 팀 회의를 듣고{' '}
-            <strong>발언자 구분 → 발언 의도 분류 → 할 일 카드·원래 발언 연결 → 놓친 질문 탐지</strong>
-            까지 한 번에 보여줍니다.
+            직접 녹음하지 않아도 됩니다. 아래 체험 카드나{' '}
+            <strong>준비된 4종 회의 녹음 파일</strong>을 누르거나, 직접 대본을 써서{' '}
+            <strong>가짜 회의 녹음(WAV)</strong>을 바로 만들어 시험해 볼 수 있습니다.
           </p>
         </div>
       </div>
@@ -281,21 +393,90 @@ export function MeetingStoryTour({
         </button>
       </div>
 
-      {/* 직접 문장 입력해 보기 (접이식) */}
+      {/* 준비된 4종 회의 녹음 파일 선택 · WAV 내려받기 */}
+      {sampleAudioCatalog.length > 0 && (
+        <div className="card">
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <div>
+              <strong>녹음 없이 바로 써보는 회의 녹음 샘플 ({sampleAudioCatalog.length}종)</strong>
+              <p className="muted" style={{ margin: '4px 0 0', fontSize: 12 }}>
+                화자별 목소리가 분리된 실제 WAV 파일입니다. 여기서 바로 분석하거나{' '}
+                <strong>WAV 받기</strong>로 저장해 TeamFlow 본체 앱에 올려 테스트할 수 있습니다.
+              </p>
+            </div>
+          </div>
+          <div className="ex-sample-grid">
+            {sampleAudioCatalog.map((item) => {
+              const isSelected =
+                scenario === 'audio-full' && activeSample === item.filename && Boolean(result);
+              return (
+                <div
+                  key={item.filename}
+                  className={`ex-sample-card${isSelected ? ' is-selected' : ''}`}
+                >
+                  <div className="row" style={{ justifyContent: 'space-between' }}>
+                    <span className="badge badge--accent">{item.speakers}인 회의</span>
+                    <span className="mono muted" style={{ fontSize: 11 }}>
+                      {item.duration_hint}
+                    </span>
+                  </div>
+                  <strong style={{ fontSize: 14 }}>{item.title}</strong>
+                  <p className="muted" style={{ margin: 0, fontSize: 12, lineHeight: 1.45 }}>
+                    {item.description}
+                  </p>
+                  <div className="row" style={{ marginTop: 'auto', paddingTop: 4 }}>
+                    <button
+                      type="button"
+                      className="btn btn--sm btn--primary"
+                      disabled={busy}
+                      onClick={() =>
+                        void runPipeline('audio-full', {
+                          sampleFile: item.filename,
+                          sampleLang: item.language || 'auto',
+                          audioTitle: item.title,
+                          downloadUrl: item.download_url,
+                          audioFilename: item.filename,
+                        })
+                      }
+                    >
+                      ▶ 이 녹음 분석하기
+                    </button>
+                    <a
+                      className="btn btn--sm"
+                      href={item.download_url}
+                      download={item.filename}
+                    >
+                      WAV 받기
+                    </a>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 직접 대본으로 가짜 회의 녹음(WAV) 만들기 / 문장 입력 (접이식) */}
       <details
         className="ex-details"
         open={customOpen}
         onToggle={(e) => setCustomOpen((e.currentTarget as HTMLDetailsElement).open)}
       >
-        <summary>직접 회의 대화 문장을 써서 시험해 보고 싶다면? (선택)</summary>
+        <summary>
+          직접 회의 대본을 써서 가짜 회의 녹음(WAV)을 만들거나 문장으로 시험해 보고 싶다면?
+        </summary>
         <div className="ex-details__body">
+          <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+            <code>이름: 내용</code> 형식으로 여러 명 대사를 적으면 화자마다 목소리 톤을 다르게
+            합성한 실제 WAV 녹음 파일을 2~3초 만에 만들어 줍니다. (외부 API 없음 · 완전 로컬)
+          </p>
           <label className="field-stack" htmlFor="ex-custom-meeting">
-            <span className="field-inline__label">대화 입력 (이름: 내용 형식)</span>
+            <span className="field-inline__label">회의 대본 입력 (이름: 내용 형식, 최대 16줄)</span>
             <textarea
               id="ex-custom-meeting"
               className="textarea"
               value={customText}
-              disabled={busy}
+              disabled={busy || synthBusy}
               onChange={(e) => setCustomText(e.target.value)}
             />
           </label>
@@ -303,21 +484,57 @@ export function MeetingStoryTour({
             <button
               type="button"
               className="btn btn--primary"
-              disabled={busy || !customText.trim()}
-              onClick={runCustom}
+              disabled={busy || synthBusy || !customText.trim()}
+              onClick={runCustomWithSynthAudio}
             >
-              내가 쓴 회의 내용 AI로 정리하기
+              이 대사로 회의 녹음(WAV) 만들어 음성 분석하기
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy || synthBusy || !customText.trim()}
+              onClick={() => void synthesizeWavOnly()}
+            >
+              {synthBusy ? 'WAV 합성 중…' : 'WAV 파일만 만들어 내려받기'}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy || synthBusy || !customText.trim()}
+              onClick={runCustomTextOnly}
+            >
+              글자로만 빠르게 정리하기
             </button>
           </div>
+
+          {synthPreview && (
+            <div className="ex-answer-box">
+              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                <div className="row">
+                  <span className="badge badge--ok">임의 회의 WAV 생성 완료</span>
+                  <span className="badge">화자 {synthPreview.speaker_count}명</span>
+                  <span className="badge mono">{synthPreview.duration_sec}초</span>
+                </div>
+                <a
+                  className="btn btn--sm btn--primary"
+                  href={synthPreview.download_url}
+                  download={synthPreview.filename}
+                >
+                  WAV 파일 다운로드
+                </a>
+              </div>
+              <audio controls src={synthPreview.audio_url} style={{ width: '100%' }} />
+            </div>
+          )}
         </div>
       </details>
 
       {/* QA-02: 실행 전 하단 공백을 채우는 3단계 안내 가이드 */}
       {!busy && !result && !error && (
         <div className="card ex-empty-guide">
-          <strong>위 카드 중 하나를 누르면 아래 3가지가 한 화면에 펼쳐집니다</strong>
+          <strong>위 카드나 샘플 녹음 중 하나를 누르면 아래 3가지가 한 화면에 펼쳐집니다</strong>
           <div className="ex-steps">
-            <div className="ex-step">① 2인 녹음 받아쓰기 & 발언자 구분</div>
+            <div className="ex-step">① 다중 화자 녹음 받아쓰기 & 발언자 구분</div>
             <div className="ex-step">② 핵심 요약 & 담당자·마감일 할 일 카드</div>
             <div className="ex-step">③ 원래 발언 #번호 클릭 검증 & 오디오 재생</div>
           </div>
@@ -332,7 +549,7 @@ export function MeetingStoryTour({
         <div className="card ex-stepper-card">
           <div className="ex-steps" aria-label="분석 진행 단계">
             {[
-              { n: 1, title: '1. 회의 내용 읽기' },
+              { n: 1, title: '1. 회의 녹음 듣기·받아쓰기' },
               { n: 2, title: '2. 발언 의도·흐름 분석' },
               { n: 3, title: '3. 할 일·근거 정리' },
             ].map((st) => (
@@ -381,17 +598,31 @@ export function MeetingStoryTour({
           {result.audioUrl && (
             <div className="card">
               <div className="row" style={{ justifyContent: 'space-between' }}>
-                <strong>방금 AI가 들은 실제 회의 녹음 들어보기</strong>
-                {result.sttLatencyMs !== undefined && (
-                  <span className="badge mono">
-                    음성 받아쓰기 {fmtLatency(result.sttLatencyMs)}
-                  </span>
-                )}
+                <strong>
+                  방금 AI가 들은 회의 녹음
+                  {result.audioTitle ? ` · ${result.audioTitle}` : ''}
+                </strong>
+                <div className="row">
+                  {result.sttLatencyMs !== undefined && (
+                    <span className="badge mono">
+                      음성 받아쓰기 {fmtLatency(result.sttLatencyMs)}
+                    </span>
+                  )}
+                  {result.downloadUrl && (
+                    <a
+                      className="btn btn--sm"
+                      href={result.downloadUrl}
+                      download={result.audioFilename || 'teamflow_meeting.wav'}
+                    >
+                      이 WAV 파일 받기
+                    </a>
+                  )}
+                </div>
               </div>
               <audio ref={audioRef} controls src={result.audioUrl} style={{ width: '100%' }} />
               <span className="muted" style={{ fontSize: 12 }}>
                 {result.diarizationNote ||
-                  '목소리 특징으로 화자 1 · 화자 2를 자동 구분했습니다 (실제 팀 앱에서는 팀원 이름과 자동 연결됩니다).'}
+                  `목소리 특징으로 발언자 ${result.speakerCount ?? 2}명을 자동 구분했습니다 (실제 팀 앱에서는 팀원 이름과 자동 연결됩니다).`}
               </span>
             </div>
           )}

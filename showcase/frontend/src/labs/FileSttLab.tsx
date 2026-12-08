@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { isAbortError, showcaseApi } from '../api.ts';
+import {
+  isAbortError,
+  showcaseApi,
+  type SampleAudioItem,
+  type SynthMeetingResult,
+} from '../api.ts';
 import { InferenceLoadingCard } from '../components/InferenceLoadingCard.tsx';
 import { fmtLatency, labelEngine, LANGUAGE_OPTIONS } from '../labels.ts';
 
@@ -8,6 +13,7 @@ const ALLOWED_EXT = /\.(wav|mp3|m4a|webm|ogg|flac)$/i;
 
 interface Props {
   sampleAudioFiles: string[];
+  sampleAudioCatalog?: SampleAudioItem[];
   onRunComplete: () => void;
   onSendToAnalysis: (
     utterances: Array<{
@@ -20,7 +26,15 @@ interface Props {
   ) => void;
 }
 
-export function FileSttLab({ sampleAudioFiles, onRunComplete, onSendToAnalysis }: Props) {
+const DEFAULT_SYNTH_SCRIPT =
+  '김민수: 오늘 회의에서는 다음 주 월요일까지 프로토타입 시연 준비를 끝내기로 결정했습니다.\n이하늘: 네, 제가 목요일까지 발표 슬라이드와 데모 시나리오 문서를 작성해서 공유하겠습니다.\n박서연: 그럼 저는 금요일 오전까지 장비 점검과 테스트 녹음 파일 정리를 맡아서 진행하겠습니다.';
+
+export function FileSttLab({
+  sampleAudioFiles,
+  sampleAudioCatalog = [],
+  onRunComplete,
+  onSendToAnalysis,
+}: Props) {
   const [file, setFile] = useState<File | null>(null);
   const [presetAudio, setPresetAudio] = useState(sampleAudioFiles[0] ?? '');
   const [engine, setEngine] = useState<'faster-whisper' | 'qwen3'>('faster-whisper');
@@ -33,6 +47,9 @@ export function FileSttLab({ sampleAudioFiles, onRunComplete, onSendToAnalysis }
   );
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [audioIsBlob, setAudioIsBlob] = useState(false);
+  const [synthScript, setSynthScript] = useState(DEFAULT_SYNTH_SCRIPT);
+  const [synthBusy, setSynthBusy] = useState(false);
+  const [synthAudio, setSynthAudio] = useState<SynthMeetingResult | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -88,7 +105,7 @@ export function FileSttLab({ sampleAudioFiles, onRunComplete, onSendToAnalysis }
     }
   };
 
-  const runStt = async (useSample?: string) => {
+  const runStt = async (opts?: { useSample?: string; synth?: SynthMeetingResult }) => {
     if (busy) return;
     abortRef.current?.abort();
     const ctrl = new AbortController();
@@ -97,15 +114,24 @@ export function FileSttLab({ sampleAudioFiles, onRunComplete, onSendToAnalysis }
     setError(null);
     try {
       const form = new FormData();
-      if (useSample) {
-        form.append('preset_audio', useSample);
+      if (opts?.synth) {
+        form.append('synth_audio_id', opts.synth.audio_id);
+        if (blobUrlRef.current) {
+          URL.revokeObjectURL(blobUrlRef.current);
+          blobUrlRef.current = null;
+        }
+        setFile(null);
+        setAudioUrl(opts.synth.audio_url);
+        setAudioIsBlob(false);
+      } else if (opts?.useSample) {
+        form.append('preset_audio', opts.useSample);
         // SCFE-006: 샘플 오디오도 구간 클릭 재생이 가능하도록 <audio> 연결
         if (blobUrlRef.current) {
           URL.revokeObjectURL(blobUrlRef.current);
           blobUrlRef.current = null;
         }
         setFile(null);
-        setAudioUrl(showcaseApi.sampleAudioUrl(useSample));
+        setAudioUrl(showcaseApi.sampleAudioUrl(opts.useSample));
         setAudioIsBlob(false);
       } else if (file) {
         form.append('file', file);
@@ -133,6 +159,45 @@ export function FileSttLab({ sampleAudioFiles, onRunComplete, onSendToAnalysis }
       setBusy(false);
     }
   };
+
+  const handleSynthesize = async (runImmediately: boolean) => {
+    if (synthBusy || busy) return;
+    const utterances = synthScript
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((line, i) => {
+        const m = line.match(/^([가-힣a-zA-Z0-9_\s]{1,18})\s*[:：]\s*(.+)$/);
+        return {
+          speaker: m ? m[1]!.trim() : `참여자 ${i + 1}`,
+          text: m ? m[2]!.trim() : line,
+        };
+      });
+    if (utterances.length === 0) {
+      setError('음성으로 만들 회의 대사를 한 줄 이상 입력해 주세요.');
+      return;
+    }
+    setSynthBusy(true);
+    setError(null);
+    try {
+      const created = await showcaseApi.synthMeeting({
+        utterances,
+        filename_hint: 'teamflow_test_meeting.wav',
+      });
+      setSynthAudio(created);
+      if (runImmediately) {
+        setSynthBusy(false);
+        await runStt({ synth: created });
+        return;
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '회의 녹음 WAV 합성에 실패했습니다.');
+    } finally {
+      setSynthBusy(false);
+    }
+  };
+
+  const selectedSampleMeta = sampleAudioCatalog.find((c) => c.filename === presetAudio);
 
   const jumpTo = (sec: number) => {
     if (!audioRef.current) return;
@@ -267,27 +332,134 @@ export function FileSttLab({ sampleAudioFiles, onRunComplete, onSendToAnalysis }
           >
             {busy ? '변환 중…' : '텍스트 변환 실행'}
           </button>
+        </div>
 
-          {sampleAudioFiles.length > 0 && (
+        {sampleAudioFiles.length > 0 && (
+          <div className="ex-sample-bar">
+            <label className="field-inline" htmlFor="stt-sample-select" style={{ flex: '1 1 240px' }}>
+              <span className="field-inline__label">내장 회의 녹음 샘플</span>
+              <select
+                id="stt-sample-select"
+                className="select"
+                style={{ width: '100%' }}
+                value={presetAudio}
+                disabled={busy}
+                onChange={(e) => setPresetAudio(e.target.value)}
+              >
+                {(sampleAudioCatalog.length > 0
+                  ? sampleAudioCatalog
+                  : sampleAudioFiles.map((fn) => ({
+                      filename: fn,
+                      title: fn,
+                      speakers: 2,
+                      duration_hint: '',
+                      download_url: showcaseApi.sampleAudioDownloadUrl(fn),
+                    }))
+                ).map((item) => (
+                  <option key={item.filename} value={item.filename}>
+                    {item.title}
+                    {item.duration_hint ? ` · ${item.duration_hint}` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
             <button
               type="button"
-              className="btn"
-              disabled={busy}
-              onClick={() => {
-                setPresetAudio(sampleAudioFiles[0]!);
-                void runStt(sampleAudioFiles[0]!);
-              }}
+              className="btn btn--sm"
+              disabled={busy || !presetAudio}
+              onClick={() => void runStt({ useSample: presetAudio })}
             >
-              샘플 오디오 실행
+              선택 샘플 바로 변환
             </button>
-          )}
-        </div>
+            {presetAudio && (
+              <a
+                className="btn btn--sm"
+                href={
+                  selectedSampleMeta?.download_url ?? showcaseApi.sampleAudioDownloadUrl(presetAudio)
+                }
+                download={presetAudio}
+              >
+                샘플 WAV 받기
+              </a>
+            )}
+          </div>
+        )}
 
         {audioUrl && <audio ref={audioRef} controls src={audioUrl} style={{ width: '100%' }} />}
         <div role="alert" aria-live="assertive" className="alert-slot">
           {error && <div className="err-box">{error}</div>}
         </div>
       </div>
+
+      {/* 임의 회의 녹음(WAV) 즉석 합성기 */}
+      <details className="ex-details">
+        <summary>녹음 파일이 없다면? 임의 회의 녹음(WAV) 직접 만들어 테스트하기</summary>
+        <div className="ex-details__body">
+          <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+            <code>이름: 내용</code> 형식으로 대본을 적으면 화자마다 목소리 톤을 분리한 16kHz WAV
+            파일을 2~3초 만에 오프라인 합성합니다. 다운로드해 TeamFlow 본체 앱에 올려 테스트할 수도
+            있습니다.
+          </p>
+          <label className="field-stack" htmlFor="stt-synth-script">
+            <span className="field-inline__label">임의 회의 대본 (최대 16줄 · 한국어/영어 지원)</span>
+            <textarea
+              id="stt-synth-script"
+              className="textarea"
+              value={synthScript}
+              disabled={busy || synthBusy}
+              onChange={(e) => setSynthScript(e.target.value)}
+            />
+          </label>
+          <div className="row">
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={busy || synthBusy || !synthScript.trim()}
+              onClick={() => void handleSynthesize(true)}
+            >
+              {synthBusy ? 'WAV 합성 중…' : '가짜 회의 WAV 만들고 바로 텍스트 변환'}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy || synthBusy || !synthScript.trim()}
+              onClick={() => void handleSynthesize(false)}
+            >
+              WAV 파일만 생성
+            </button>
+          </div>
+
+          {synthAudio && (
+            <div className="ex-answer-box">
+              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                <div className="row">
+                  <span className="badge badge--ok">합성 WAV 준비됨</span>
+                  <span className="badge">화자 {synthAudio.speaker_count}명</span>
+                  <span className="badge mono">{synthAudio.duration_sec}초</span>
+                </div>
+                <div className="row">
+                  <button
+                    type="button"
+                    className="btn btn--sm btn--primary"
+                    disabled={busy}
+                    onClick={() => void runStt({ synth: synthAudio })}
+                  >
+                    이 WAV 변환 실행
+                  </button>
+                  <a
+                    className="btn btn--sm"
+                    href={synthAudio.download_url}
+                    download={synthAudio.filename}
+                  >
+                    WAV 다운로드
+                  </a>
+                </div>
+              </div>
+              <audio controls src={synthAudio.audio_url} style={{ width: '100%' }} />
+            </div>
+          )}
+        </div>
+      </details>
 
       {busy && (
         <InferenceLoadingCard
