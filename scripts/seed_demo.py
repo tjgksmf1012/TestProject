@@ -250,7 +250,8 @@ def seed(*, reset: bool) -> dict:
         project = m.Project(
             title=PROJECT_TITLE,
             started_at=MEETING_START - timedelta(days=14),
-            # GitHub 연동 UI 제거 후 시연 프로젝트는 회의·업무·일정 기준으로만 산정되도록 비워 둡니다.
+            # GitHub 연동 UI 제거 후 시연 프로젝트는 회의·업무·일정 기준으로만
+            # 산정되도록 비워 둡니다.
             github_repo=None,
             # ⚠️ **API 가 만드는 프로젝트와 같은 모양이어야 한다** (결함 91).
             #

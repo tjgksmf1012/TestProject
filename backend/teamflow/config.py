@@ -76,14 +76,11 @@ class Settings(BaseSettings):
     def resolved_database_url(self) -> str:
         return normalize_database_url(self.database_url)
 
-    # ── 스토리지 (로컬 디스크 AES-256-GCM 암호화 저장) ──────
-    storage_backend: str = "local"
-
-    # ── 오디오 저장 ───────────────────────────────────────
+    # ── 오디오 저장 (로컬 디스크 AES-256-GCM 암호화 저장) ──
     # 개인정보보호법상 생체인식정보는 다른 개인정보와 분리 보관해야 한다.
     # DB와 다른 볼륨, 다른 암호화 키, 다른 접근 권한.
     # docs/07-법적-윤리-요구사항.md P4
-    audio_storage_root: Path = Path("/var/teamflow/audio")
+    audio_storage_root: Path = Path("./data/audio_storage")
 
     # key_id는 식별자입니다. 실제 AES-GCM 키는 secret으로부터 파생합니다.
     # 두 값 모두 Settings를 통해 읽어 .env와 프로세스 환경의 동작을 맞춥니다.
@@ -262,7 +259,6 @@ TRUSTED_FIELDS = frozenset(
     {
         "environment",
         "debug",
-        "storage_backend",
         "llm_backend",
         "asr_backend",
         "asr_model",

@@ -79,7 +79,9 @@ def main():
             samples, sample_rate = sf.read(path, dtype="float32")
             if samples.ndim > 1:
                 samples = samples.mean(axis=1)
-            samples = audio_functions.resample(torch.from_numpy(samples), sample_rate, 16000).numpy()
+            samples = audio_functions.resample(
+                torch.from_numpy(samples), sample_rate, 16000
+            ).numpy()
             started = base + timedelta(seconds=offset)
             ended = started + timedelta(seconds=len(samples) / 16000)
             joined = client.post(f"/api/meetings/{mid}/tracks", json={
@@ -96,10 +98,14 @@ def main():
                     wav.setsampwidth(2)
                     wav.setframerate(16000)
                     wav.writeframes((np.clip(part, -1, 1) * 32767).astype("<i2").tobytes())
-                response = client.put(f"/api/meetings/{mid}/tracks/{tid}/chunks/{seq}",
-                    content=payload.getvalue(), headers={"X-Client-At-Ms": str(int(
-                        (started + timedelta(seconds=(start + len(part)) / 16000)).timestamp() * 1000
-                    ))})
+                client_at_ms = int(
+                    (started + timedelta(seconds=(start + len(part)) / 16000)).timestamp() * 1000
+                )
+                response = client.put(
+                    f"/api/meetings/{mid}/tracks/{tid}/chunks/{seq}",
+                    content=payload.getvalue(),
+                    headers={"X-Client-At-Ms": str(client_at_ms)},
+                )
                 assert response.status_code == 200, response.text
             response = client.post(f"/api/meetings/{mid}/tracks/{tid}/complete", json={
                 "ended_at": ended.isoformat(), "coverage": 1.0, "total_gap_ms": 0,
@@ -125,7 +131,14 @@ def main():
             assert session.scalars(select(m.Task)).all() == []
             assert session.get(m.Meeting, mid).status == "needs_review"
             transcript = " ".join(session.scalars(select(m.Utterance.text)).all())
-            for phrase in ("김민수", "이하늘", "로그인 API 구현", "회원가입 화면 구현", "다음 주 화요일"):
+            expected_phrases = (
+                "김민수",
+                "이하늘",
+                "로그인 API 구현",
+                "회원가입 화면 구현",
+                "다음 주 화요일",
+            )
+            for phrase in expected_phrases:
                 assert phrase.replace(" ", "") in transcript.replace(" ", ""), transcript
         response = owner.post(f"/api/meetings/{mid}/candidates/review", json={
             "items": [{"candidate_id": candidate["id"], "approve": True}

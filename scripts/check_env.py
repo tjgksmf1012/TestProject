@@ -16,18 +16,15 @@ import platform
 import shutil
 import subprocess
 import sys
+from contextlib import suppress
 from dataclasses import dataclass
 
 if hasattr(sys.stdout, "reconfigure"):
-    try:
+    with suppress(Exception):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
 if hasattr(sys.stderr, "reconfigure"):
-    try:
+    with suppress(Exception):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
 
 GREEN, YELLOW, RED, DIM, BOLD, RESET = (
     "\033[32m",
@@ -134,8 +131,12 @@ def detect_ram_gb() -> float | None:
         except Exception:
             pass
         try:
+            ps_cmd = (
+                "(Get-CimInstance Win32_PhysicalMemory | "
+                "Measure-Object -Property Capacity -Sum).Sum"
+            )
             out = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_PhysicalMemory | Measure-Object -Property Capacity -Sum).Sum"],
+                ["powershell", "-NoProfile", "-Command", ps_cmd],
                 capture_output=True, text=True, timeout=5, check=False,
             ).stdout.strip()
             if out.isdigit():
@@ -160,8 +161,12 @@ def detect_other_gpus() -> list[str]:
     names: list[str] = []
     if platform.system() == "Windows":
         try:
+            ps_gpu = (
+                "Get-CimInstance Win32_VideoController | "
+                "Select-Object -ExpandProperty Name"
+            )
             out = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name"],
+                ["powershell", "-NoProfile", "-Command", ps_gpu],
                 capture_output=True, text=True, timeout=5, check=False,
             ).stdout
             for line in out.strip().splitlines():
@@ -321,7 +326,10 @@ def check_hardware() -> tuple[float, float | None]:
             other = detect_other_gpus()
             if other:
                 print(f"{INFO} 감지된 그래픽 장치: {', '.join(other)}")
-                print(f"{WARN} PyTorch CUDA 가속은 NVIDIA GPU 전용입니다 — CPU 전용 구성으로 진행합니다")
+                print(
+                    f"{WARN} PyTorch CUDA 가속은 NVIDIA GPU 전용입니다 — "
+                    "CPU 전용 구성으로 진행합니다"
+                )
             else:
                 print(f"{WARN} 사용 가능한 GPU 없음 — CPU 전용 구성으로 진행합니다")
         return 0.0, ram
@@ -393,9 +401,11 @@ def check_packages() -> None:
         ("celery", "작업 큐"),
     ]
     optional = [
-        ("transformers", "ASR/LLM — v5.13+ 필요 (Qwen3-ASR 네이티브 지원)"),
+        ("transformers", "ASR/LLM/번역 — v5.13+ 필요 (Qwen3-ASR 네이티브 지원)"),
+        ("faster_whisper", "실시간 스트리밍 자막 (large-v3-turbo)"),
+        ("sentence_transformers", "시맨틱 검색·근거 Q&A·중복 감지 (BAAI/bge-m3)"),
         ("pyannote.audio", "화자 분리 — v4.0+ (community-1)"),
-        ("vllm", "LLM 서빙 + guided decoding"),
+        ("pynvml", "GPU VRAM·온도 실시간 텔레메트리 (nvidia-ml-py)"),
         ("soundfile", "오디오 IO"),
     ]
 
@@ -447,7 +457,7 @@ def check_https_note() -> None:
     print(f"  http://192.168.x.x 로는 {BOLD}마이크 권한 요청이 뜨지 않습니다{RESET}.")
     print()
     print(f"  {BOLD}확인 절차{RESET}")
-    print(f"  1. {DIM}cloudflared tunnel --url http://localhost:3000{RESET}")
+    print(f"  1. {DIM}cloudflared tunnel --url http://127.0.0.1:8811{RESET}")
     print("  2. 출력된 https://xxx.trycloudflare.com 주소를 폰 2대로 접속")
     print("  3. 마이크 권한 팝업이 뜨는지 확인")
     print()

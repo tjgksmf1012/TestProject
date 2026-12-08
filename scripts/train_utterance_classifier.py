@@ -83,6 +83,38 @@ def print_report(title: str, samples: list[tuple[str, str]], classifier=classify
     }
 
 
+def stratified_split(
+    samples: list[tuple[str, str]],
+    *,
+    eval_ratio: float = 0.2,
+    seed: int = 42,
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """라벨별 비율을 유지한 80/20 계층적 분할 (데이터 누수 방지, QA-P2-11)."""
+    import random
+    from collections import defaultdict
+
+    rng = random.Random(seed)
+    by_label: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for row in samples:
+        by_label[row[1]].append(row)
+    train_rows: list[tuple[str, str]] = []
+    eval_rows: list[tuple[str, str]] = []
+    for label_rows in by_label.values():
+        shuffled = list(label_rows)
+        rng.shuffle(shuffled)
+        if len(shuffled) <= 1:
+            train_rows.extend(shuffled)
+            continue
+        n_eval = max(1, round(len(shuffled) * eval_ratio))
+        if n_eval >= len(shuffled):
+            n_eval = len(shuffled) - 1
+        eval_rows.extend(shuffled[:n_eval])
+        train_rows.extend(shuffled[n_eval:])
+    rng.shuffle(train_rows)
+    rng.shuffle(eval_rows)
+    return train_rows, eval_rows
+
+
 def train_klue_roberta(
     *,
     train_path: Path,
@@ -94,6 +126,7 @@ def train_klue_roberta(
     lr: float,
 ) -> None:
     try:
+        import numpy as np
         import torch
         from torch.utils.data import Dataset
         from transformers import (
@@ -108,8 +141,17 @@ def train_klue_roberta(
             "설치: pip install torch transformers accelerate"
         ) from exc
 
-    train_samples = load_jsonl(train_path)
-    eval_samples = load_jsonl(eval_path) if eval_path else train_samples
+    all_train = load_jsonl(train_path)
+    if eval_path is not None:
+        train_samples = all_train
+        eval_samples = load_jsonl(eval_path)
+    else:
+        train_samples, eval_samples = stratified_split(all_train, eval_ratio=0.2, seed=42)
+        if not eval_samples:
+            raise SystemExit(
+                "계층적 80/20 검증 분할을 만들 표본이 부족합니다. "
+                "라벨당 2건 이상 확보하거나 --eval-dataset 을 별도로 지정하세요."
+            )
     label2id = {label: i for i, label in enumerate(LABELS)}
     id2label = {i: label for label, i in label2id.items()}
 
@@ -139,6 +181,21 @@ def train_klue_roberta(
             item["labels"] = torch.tensor(self.labels[idx], dtype=torch.long)
             return item
 
+    def compute_metrics(eval_pred) -> dict[str, float]:
+        logits, labels = eval_pred
+        preds = np.argmax(logits, axis=-1)
+        f1s: list[float] = []
+        for cls_id in range(len(LABELS)):
+            tp = int(np.sum((preds == cls_id) & (labels == cls_id)))
+            fp = int(np.sum((preds == cls_id) & (labels != cls_id)))
+            fn = int(np.sum((preds != cls_id) & (labels == cls_id)))
+            denom = 2 * tp + fp + fn
+            if denom > 0:
+                f1s.append((2.0 * tp) / denom)
+        acc = float(np.mean(preds == labels)) if len(labels) else 0.0
+        macro_f1 = float(sum(f1s) / len(f1s)) if f1s else 0.0
+        return {"accuracy": acc, "macro_f1": macro_f1}
+
     args = TrainingArguments(
         output_dir=str(output_dir),
         num_train_epochs=epochs,
@@ -147,7 +204,10 @@ def train_klue_roberta(
         learning_rate=lr,
         eval_strategy="epoch",
         save_strategy="epoch",
+        save_total_limit=2,
         load_best_model_at_end=True,
+        metric_for_best_model="macro_f1",
+        greater_is_better=True,
         logging_steps=10,
     )
     trainer = Trainer(
@@ -155,6 +215,7 @@ def train_klue_roberta(
         args=args,
         train_dataset=UtteranceDataset(train_samples),
         eval_dataset=UtteranceDataset(eval_samples),
+        compute_metrics=compute_metrics,
     )
     trainer.train()
     output_dir.mkdir(parents=True, exist_ok=True)

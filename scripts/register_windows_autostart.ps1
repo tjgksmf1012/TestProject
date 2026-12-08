@@ -10,7 +10,7 @@ $taskName = 'TeamFlow-Server'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $python = Join-Path $root '.venv\Scripts\pythonw.exe'
 $runner = Join-Path $PSScriptRoot 'run_windows_watchdog.py'
-$db = Join-Path $root 'demo.db'
+$db = Join-Path $root 'data\teamflow.db'
 foreach ($path in @($python, $runner, $db)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing required file: $path" }
 }

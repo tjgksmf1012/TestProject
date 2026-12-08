@@ -475,9 +475,17 @@ AppSettings = Annotated[Settings, Depends(get_settings)]
 
 
 @app.get("/health")
-def health(settings: AppSettings) -> dict[str, Any]:
-    # safe_dump 를 쓴다 — 시크릿이 헬스체크로 새는 사고가 흔하다
-    return {"status": "ok", **safe_dump(settings)}
+def health(session: DbSession, settings: AppSettings) -> dict[str, Any]:
+    # safe_dump 를 쓴다 — 시크릿이 헬스체크로 새는 사고가 흔하다.
+    # DB 연결 가능 여부도 가볍게(SELECT 1) 점검해 손상/잠금 시 조기 탐지한다 (QA-P2-12).
+    from sqlalchemy import text as sql_text
+
+    try:
+        session.execute(sql_text("SELECT 1"))
+    except Exception as exc:
+        logger.error("헬스체크 DB 프로브 실패: %s", exc)
+        raise HTTPException(status_code=503, detail="데이터베이스에 연결할 수 없습니다") from exc
+    return {"status": "ok", "db": "ok", **safe_dump(settings)}
 
 
 # ══════════════════════════════════════════════════════════════

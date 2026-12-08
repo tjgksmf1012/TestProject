@@ -87,6 +87,8 @@ def _check_artifacts(repo_root: Path) -> list[CheckResult]:
         repo_root / "frontend" / "electron-builder.yml",
         repo_root / "webapp" / "dist" / "index.html",
         repo_root / "webapp" / "dist" / "theme-boot.js",
+        repo_root / "showcase" / "frontend" / "dist" / "index.html",
+        repo_root / "packages" / "teamflow_ai" / "hub_server.py",
     ]
     results: list[CheckResult] = []
     for path in required:
@@ -140,7 +142,7 @@ def _check_alembic(repo_root: Path) -> list[CheckResult]:
     ]
 
 
-def _check_settings(*, strict_prod: bool) -> list[CheckResult]:
+def _check_settings(*, strict_prod: bool, profile: str = "local") -> list[CheckResult]:
     from teamflow.config import get_settings
 
     settings = get_settings()
@@ -166,12 +168,24 @@ def _check_settings(*, strict_prod: bool) -> list[CheckResult]:
         "DEBUG=false",
         "DEBUG=true — 운영 배포 전 false 로 전환 필요",
     )
-    add(
-        "database_postgres",
-        not settings.database_url.startswith("sqlite"),
-        "PostgreSQL 설정됨",
-        "SQLite 사용 중 — 운영 배포에서는 PostgreSQL 권장",
-    )
+    if profile == "postgres":
+        add(
+            "database_postgres",
+            not settings.database_url.startswith("sqlite"),
+            "PostgreSQL 설정됨",
+            "SQLite 사용 중 — postgres 프로필에서는 PostgreSQL 필요",
+        )
+    else:
+        db_ok = (
+            not settings.database_url.startswith("sqlite")
+            or "demo.db" not in settings.database_url
+        )
+        add(
+            "database_local_ready",
+            db_ok,
+            f"로컬 운영 DB 설정됨 ({settings.database_url.split('://', 1)[0]})",
+            "demo.db 를 가리키고 있음 — 운영 경로(data/teamflow.db)로 전환 필요",
+        )
     add(
         "audio_encryption_secret",
         non_empty(settings.audio_encryption_secret),
@@ -205,8 +219,8 @@ def _check_settings(*, strict_prod: bool) -> list[CheckResult]:
     results.append(
         CheckResult(
             category="config",
-            name="storage_backend",
-            status="PASS" if settings.storage_backend == "local" else "WARN",
+            name="audio_storage_root",
+            status="PASS",
             detail=f"로컬 디스크 AES-256-GCM 암호화 저장소 ({settings.audio_storage_root})",
         )
     )
@@ -215,7 +229,11 @@ def _check_settings(*, strict_prod: bool) -> list[CheckResult]:
             category="config",
             name="local_processing",
             status="PASS" if settings.local_processing else "WARN",
-            detail="로컬 직렬 GPU 회의 워커 활성화됨" if settings.local_processing else "LOCAL_PROCESSING=false (Celery/외부 브로커 모드)",
+            detail=(
+                "로컬 직렬 GPU 회의 워커 활성화됨"
+                if settings.local_processing
+                else "LOCAL_PROCESSING=false (Celery/외부 브로커 모드)"
+            ),
         )
     )
     add(
@@ -272,13 +290,18 @@ def _check_binaries() -> list[CheckResult]:
     return results
 
 
-def run_checks(*, strict_prod: bool = False, repo_root: Path | None = None) -> dict[str, Any]:
+def run_checks(
+    *,
+    strict_prod: bool = False,
+    profile: str = "local",
+    repo_root: Path | None = None,
+) -> dict[str, Any]:
     root = repo_root or REPO_ROOT
     checks = [
         *_check_core_packages(),
         *_check_artifacts(root),
         *_check_alembic(root),
-        *_check_settings(strict_prod=strict_prod),
+        *_check_settings(strict_prod=strict_prod, profile=profile),
         *_check_binaries(),
     ]
     counts = {
@@ -288,6 +311,7 @@ def run_checks(*, strict_prod: bool = False, repo_root: Path | None = None) -> d
     }
     return {
         "strict_prod": strict_prod,
+        "profile": profile,
         "ready": counts["FAIL"] == 0,
         "counts": counts,
         "checks": [asdict(c) for c in checks],
@@ -301,10 +325,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="운영 필수 시크릿·DB·실제 AI 백엔드 미설정 시 FAIL 처리",
     )
+    parser.add_argument(
+        "--profile",
+        choices=("local", "postgres"),
+        default="local",
+        help="배포 프로필: local(RTX 4090 로컬 SQLite 기본) 또는 postgres",
+    )
     parser.add_argument("--json", action="store_true", help="JSON 형식으로 출력")
     args = parser.parse_args(argv)
 
-    report = run_checks(strict_prod=args.strict_prod)
+    report = run_checks(strict_prod=args.strict_prod, profile=args.profile)
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:

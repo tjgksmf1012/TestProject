@@ -31,9 +31,11 @@ WORKDIR /app
 # 의존성 목록만 먼저 복사한다 — 소스만 바뀌었을 때 pip 층을 다시 안 태운다.
 COPY pyproject.toml README.md ./
 COPY backend/teamflow/__init__.py backend/teamflow/__init__.py
+COPY packages/teamflow_ai/__init__.py packages/teamflow_ai/__init__.py
 RUN pip install --upgrade pip && pip install -e .
 
 COPY backend/ backend/
+COPY packages/ packages/
 COPY alembic.ini ./
 
 # ⚠️ 화면을 빼먹으면 **컨테이너에서 모든 화면이 404** 입니다.

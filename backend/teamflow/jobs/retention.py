@@ -118,6 +118,7 @@ def purge_expired_audio(
     storage_root: Path,
     now: datetime | None = None,
     dry_run: bool = False,
+    raw_audio_retention_days: int = 30,
 ) -> PurgeReport:
     """보존기간이 지난 오디오 원본을 삭제한다.
 
@@ -172,9 +173,10 @@ def purge_expired_audio(
             )
         )
 
-    # 녹음 도중 탭을 닫아 complete_track / AudioAsset 등록 없이 30일 이상 방치된
-    # 미완료 트랙의 원본 오디오 조각도 법적 보존기간에 맞춰 파기한다 (BE-CLD-02).
-    cutoff = now - timedelta(days=30)
+    # 녹음 도중 탭을 닫아 complete_track / AudioAsset 등록 없이 보존기간 이상 방치된
+    # 미완료 트랙의 원본 오디오 조각도 법적 보존기간에 맞춰 파기한다 (BE-CLD-02, QA-P1-19).
+    retention_days = max(1, int(raw_audio_retention_days))
+    cutoff = now - timedelta(days=retention_days)
     abandoned_tracks = session.scalars(
         select(m.MeetingTrack).where(
             m.MeetingTrack.ended_at.is_(None),
@@ -189,14 +191,17 @@ def purge_expired_audio(
         if has_asset is not None:
             continue
         if dry_run:
+            report.deleted_untracked_tracks.append(track.id)
             continue
         removed, size, error = _safe_remove(storage_root, storage_key)
         if error:
-            report.failed[track.id] = error
+            # asset.id(양수) 와 키 충돌을 피하기 위해 미완료 트랙은 음수 키를 사용한다.
+            report.failed[-int(track.id)] = error
             logger.error("방치 트랙 오디오 삭제 실패 track=%s: %s", track.id, error)
             continue
         track.ended_at = now
         track.status = "aborted"
+        report.deleted_untracked_tracks.append(track.id)
         report.freed_bytes += size
         meeting = session.get(m.Meeting, track.meeting_id)
         session.add(
@@ -554,18 +559,46 @@ def purge_expired_attachments(
     return report
 
 
+def purge_expired_sessions(
+    session: Session,
+    *,
+    now: datetime | None = None,
+    revoked_grace_days: int = 7,
+) -> int:
+    """만료되었거나 폐기 후 유예기간이 지난 사용자 세션 레코드를 정리한다 (QA-P1-19)."""
+    from sqlalchemy import delete, or_
+
+    now = now or datetime.now(UTC)
+    revoked_cutoff = now - timedelta(days=max(1, revoked_grace_days))
+    stmt = delete(m.UserSession).where(
+        or_(
+            m.UserSession.expires_at <= now,
+            m.UserSession.revoked_at <= revoked_cutoff,
+        )
+    )
+    res = session.execute(stmt)
+    session.flush()
+    return int(res.rowcount or 0)
+
+
 def recover_stale_processing_meetings(
     session: Session,
     *,
     stale_minutes: int = 15,
     now: datetime | None = None,
+    storage_root: Path | None = None,
 ) -> list[int]:
-    """서버리스 타임아웃/강제 종료로 `"processing"` 에 영구 고착된 회의를 `"failed"` 로 회수한다."""
+    """서버리스 타임아웃/강제 종료로 `"processing"` 에 영구 고착된 회의를 `"failed"` 로 회수한다.
+
+    로컬 직렬 GPU 워커가 살아있는 하트비트로 해당 회의를 실제로 처리 중인 경우(긴 회의 >15분)에는
+    강제 실패 처리하지 않고 보호한다 (QA-P1-19).
+    """
     from datetime import timedelta
 
     from sqlalchemy import func
 
     from teamflow.clock import as_utc
+    from teamflow.jobs.local_worker import is_meeting_actively_processed
 
     now = now or datetime.now(UTC)
     cutoff = now - timedelta(minutes=max(1, stale_minutes))
@@ -574,6 +607,12 @@ def recover_stale_processing_meetings(
     ).all()
     recovered: list[int] = []
     for meeting in stuck:
+        if is_meeting_actively_processed(storage_root, meeting.id):
+            logger.info(
+                "회의 %s 는 로컬 GPU 워커가 처리 중이므로 복구 대상에서 제외합니다",
+                meeting.id,
+            )
+            continue
         latest_track_end = session.scalar(
             select(func.max(m.MeetingTrack.ended_at)).where(
                 m.MeetingTrack.meeting_id == meeting.id

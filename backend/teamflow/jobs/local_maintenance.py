@@ -20,11 +20,15 @@ logger = logging.getLogger(__name__)
 
 
 def run_once() -> dict[str, int]:
-    """만료·종료된 대상만 처리하며 반복 실행해도 중복 효과가 없습니다."""
+    """만료·종료된 대상만 처리하며 반복 실행해도 중복 효과가 없습니다.
+
+    디스크 파일 삭제가 동반되는 단계와 일반 DB 정리/알림 단계를 트랜잭션으로 분리해
+    후속 단계 실패 시 이미 삭제된 파일의 DB 메타데이터가 롤백되는 불일치를 막는다 (QA-P1-19).
+    """
     settings = get_settings()
     now = datetime.now(UTC)
+    # 1단계: 오디오·첨부 파기 (PostgreSQL 환경은 advisory lock 으로 단일 실행 보장)
     with session_scope() as session:
-        # PostgreSQL 멀티 인스턴스 Cron 동시 실행 방지를 위한 트랜잭션 범위 advisory lock
         bind = session.get_bind()
         if bind is not None and bind.dialect.name == "postgresql":
             acquired = bool(
@@ -36,17 +40,24 @@ def run_once() -> dict[str, int]:
                     "skipped": 1,
                     "deleted": 0,
                     "deleted_attachments": 0,
+                    "deleted_sessions": 0,
                     "failed": 0,
                     "revoked": 0,
                     "recovered_meetings": 0,
                     "notices": 0,
                 }
         purged = retention.purge_expired_audio(
-            session, storage_root=settings.audio_storage_root, now=now,
+            session,
+            storage_root=settings.audio_storage_root,
+            now=now,
+            raw_audio_retention_days=settings.raw_audio_retention_days,
         )
         purged_att = retention.purge_expired_attachments(
             session, storage_root=settings.resolved_chat_attachment_root(), now=now,
         )
+
+    # 2단계: 성문 폐기 · 만료 세션 정리 · 고착 회의 복구 · 예정 회의 알림 (독립 트랜잭션)
+    with session_scope() as session:
         revoked = retention.purge_revoked_voiceprints(session)
         for project_id in session.scalars(
             select(m.Project.id).where(m.Project.status == vocab.ProjectStatus.FINISHED)
@@ -54,11 +65,15 @@ def run_once() -> dict[str, int]:
             revoked += len(retention.revoke_project_voiceprints(
                 session, project_id, now=now,
             ).revoked_voiceprints)
-        recovered = retention.recover_stale_processing_meetings(session, now=now)
+        deleted_sessions = retention.purge_expired_sessions(session, now=now)
+        recovered = retention.recover_stale_processing_meetings(
+            session, now=now, storage_root=settings.audio_storage_root,
+        )
         notices = notification_service.announce_upcoming_meetings(session, now=now)
     result = {
         "deleted": len(purged.deleted_assets),
         "deleted_attachments": len(purged_att.deleted_assets),
+        "deleted_sessions": deleted_sessions,
         "failed": len(purged.failed) + len(purged_att.failed),
         "revoked": revoked,
         "recovered_meetings": len(recovered),

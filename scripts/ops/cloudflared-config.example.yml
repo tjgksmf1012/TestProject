@@ -1,0 +1,17 @@
+# Cloudflare Tunnel 설정 예시 (~/.cloudflared/config.yml)
+#
+# 실제 tunnel ID 와 credentials-file 경로는 본인 PC 의
+# `cloudflared tunnel create teamflow` 출력값으로 채운 뒤
+# `C:\Users\<사용자>\.cloudflared\config.yml` 에 배치하세요.
+# (실제 자격증명 JSON 파일은 절대 저장소에 커밋하지 않습니다.)
+
+tunnel: <YOUR-CLOUDFLARED-TUNNEL-UUID>
+credentials-file: C:\Users\<YOUR-USER>\.cloudflared\<YOUR-CLOUDFLARED-TUNNEL-UUID>.json
+
+ingress:
+  - hostname: teamflow-ai.stream
+    service: http://127.0.0.1:8811
+  - hostname: www.teamflow-ai.stream
+    service: http://127.0.0.1:8811
+  # 선택: 독립 AI Showcase Studio(:8820)는 로컬 전용(http://127.0.0.1:8820) 권장
+  - service: http_status:404

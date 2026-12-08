@@ -7,6 +7,7 @@ import os
 import subprocess
 import time
 import traceback
+from contextlib import suppress
 from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
@@ -72,8 +73,17 @@ def contain_process_tree() -> None:
     # 자식은 이 핸들을 상속하지 않습니다. 실행기 종료 시 Windows가 마지막 핸들을 닫습니다.
 
 
+def _prune_old_logs(log_root: Path, keep: int = 20) -> None:
+    files = sorted(log_root.glob("*-scheduled.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for stale in files[keep:]:
+        with suppress(OSError):
+            stale.unlink(missing_ok=True)
+
+
 def supervise_watchdog(command: list[str], log: BinaryIO) -> int:
+    consecutive = 0
     while True:
+        started = time.monotonic()
         result = subprocess.run(
             command,
             cwd=ROOT,
@@ -86,15 +96,20 @@ def supervise_watchdog(command: list[str], log: BinaryIO) -> int:
         # 정상 종료 또는 운영 DB 경로 오류는 예약 작업에 결과를 돌려줍니다.
         if result.returncode in {0, 78}:
             return result.returncode
-        message = f"워치독 종료(코드 {result.returncode}). 5초 뒤 다시 시작합니다.\n"
+        if time.monotonic() - started >= 120.0:
+            consecutive = 0
+        consecutive += 1
+        delay = min(60, 5 * (2 ** min(consecutive - 1, 4)))
+        message = f"워치독 종료(코드 {result.returncode}). {delay}초 뒤 다시 시작합니다.\n"
         log.write(message.encode("utf-8"))
         log.flush()
-        time.sleep(5)
+        time.sleep(delay)
 
 
 def main() -> int:
     log_root = Path(os.environ["LOCALAPPDATA"]) / "TeamFlow" / "logs"
     log_root.mkdir(parents=True, exist_ok=True)
+    _prune_old_logs(log_root, keep=20)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     with (log_root / f"{stamp}-{os.getpid()}-scheduled.log").open("xb") as log:
         try:

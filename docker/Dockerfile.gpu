@@ -38,6 +38,7 @@ WORKDIR /app
 
 COPY pyproject.toml README.md ./
 COPY backend/teamflow/__init__.py backend/teamflow/__init__.py
+COPY packages/teamflow_ai/__init__.py packages/teamflow_ai/__init__.py
 
 # torch 를 먼저 따로 깐다. 여기서 실패하면 원인이 명확하고,
 # 뒤 의존성 해석에 끌려다니지 않는다.
@@ -47,6 +48,7 @@ RUN python3 -m pip install --upgrade pip \
     && python3 -m pip check
 
 COPY backend/ backend/
+COPY packages/ packages/
 COPY alembic.ini ./
 
 RUN mkdir -p /var/teamflow/audio /models

@@ -32,7 +32,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       # ⚠️ 검사는 **스스로 SQLite 를 만듭니다** — DATABASE_URL 이 필요 없습니다.
       - run: .venv/bin/python -m pytest backend/tests -q
-      - run: .venv/bin/ruff check backend
+      - run: .venv/bin/ruff check backend scripts
 
   frontend:
     name: 레거시 (검사 · 타입 · 빌드)
