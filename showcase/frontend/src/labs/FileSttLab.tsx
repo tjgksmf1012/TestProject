@@ -6,7 +6,7 @@ import {
   type SynthMeetingResult,
 } from '../api.ts';
 import { InferenceLoadingCard } from '../components/InferenceLoadingCard.tsx';
-import { fmtLatency, labelEngine, LANGUAGE_OPTIONS } from '../labels.ts';
+import { fmtLatency, fmtRtfSpeed, labelEngine, LANGUAGE_OPTIONS } from '../labels.ts';
 
 const MAX_BYTES = 100 * 1024 * 1024;
 const ALLOWED_EXT = /\.(wav|mp3|m4a|webm|ogg|flac)$/i;
@@ -177,6 +177,11 @@ export function FileSttLab({
       setError('음성으로 만들 회의 대사를 한 줄 이상 입력해 주세요.');
       return;
     }
+    if (utterances.length > 16) {
+      setSynthAudio(null);
+      setError(`회의 녹음 합성은 최대 16줄까지만 지원합니다 (현재 ${utterances.length}줄).`);
+      return;
+    }
     setSynthBusy(true);
     setError(null);
     try {
@@ -198,6 +203,11 @@ export function FileSttLab({
   };
 
   const selectedSampleMeta = sampleAudioCatalog.find((c) => c.filename === presetAudio);
+  const synthLineCount = synthScript
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean).length;
+  const synthTooManyLines = synthLineCount > 16;
 
   const jumpTo = (sec: number) => {
     if (!audioRef.current) return;
@@ -319,7 +329,7 @@ export function FileSttLab({
             </select>
           </label>
 
-          <label className="row" style={{ gap: 6, fontSize: 13 }}>
+          <label className="row touch-check-label" style={{ gap: 8, fontSize: 13 }}>
             <input type="checkbox" checked={diarize} onChange={(e) => setDiarize(e.target.checked)} />
             발언자 자동 구분
           </label>
@@ -401,7 +411,12 @@ export function FileSttLab({
             있습니다.
           </p>
           <label className="field-stack" htmlFor="stt-synth-script">
-            <span className="field-inline__label">임의 회의 대본 (최대 16줄 · 한국어/영어 지원)</span>
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <span className="field-inline__label">임의 회의 대본 (한국어/영어 지원)</span>
+              <span className={`badge mono ${synthTooManyLines ? 'badge--warn' : ''}`}>
+                현재 {synthLineCount} / 최대 16줄
+              </span>
+            </div>
             <textarea
               id="stt-synth-script"
               className="textarea"
@@ -414,7 +429,7 @@ export function FileSttLab({
             <button
               type="button"
               className="btn btn--primary"
-              disabled={busy || synthBusy || !synthScript.trim()}
+              disabled={busy || synthBusy || !synthScript.trim() || synthTooManyLines}
               onClick={() => void handleSynthesize(true)}
             >
               {synthBusy ? 'WAV 합성 중…' : '가짜 회의 WAV 만들고 바로 텍스트 변환'}
@@ -422,7 +437,7 @@ export function FileSttLab({
             <button
               type="button"
               className="btn"
-              disabled={busy || synthBusy || !synthScript.trim()}
+              disabled={busy || synthBusy || !synthScript.trim() || synthTooManyLines}
               onClick={() => void handleSynthesize(false)}
             >
               WAV 파일만 생성
@@ -478,9 +493,9 @@ export function FileSttLab({
                 className={`badge mono ${
                   result.rtf < 1 ? 'badge--ok' : result.rtf <= 2 ? 'badge--warn' : 'badge--danger'
                 }`}
-                title="실시간 배속(RTF): 1.0 미만이면 오디오 길이보다 빠르게 처리됨"
+                title="RTF(실시간 대비 처리 비율): 1.0 미만이면 오디오 길이보다 빠르게 처리됨"
               >
-                {fmtLatency(result.latency_ms)} · 배속 {result.rtf.toFixed(2)}x
+                {fmtLatency(result.latency_ms)} · {fmtRtfSpeed(result.rtf)}
               </span>
               <span className="badge">발언자 {result.speakers.length}명</span>
             </div>

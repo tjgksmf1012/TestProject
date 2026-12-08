@@ -625,7 +625,87 @@ def test_exhibition_qa_guardrails_emoji_assignee_overlap_and_chatter(
     ineff_diff = intelligence.analyze_inefficiencies(diff_spk, use_semantic=False)
     assert any(s["kind"] == "overlap_spike" for s in ineff_diff["signals"])
 
-    # 4) 채팅→업무 비업무 일상 잡담("짜장면 시켜줘") 안내
+    # 4) 채팅→업무 비업무 일상 잡담("짜장면 시켜줘", "오늘 점심 뭐 드실래요?") 안내 및 마감일 미생성
     chatter = intelligence.draft_task_from_chat("짜장면 시켜줘", existing_tasks=[])
     assert chatter["is_likely_task"] is False
     assert chatter["non_task_note"]
+    lunch_q = intelligence.draft_task_from_chat(
+        "오늘 점심 뭐 드실래요?", existing_tasks=[], today=date(2026, 12, 8)
+    )
+    assert lunch_q["is_likely_task"] is False
+    assert lunch_q["suggested_due_date"] is None
+    assert lunch_q["non_task_note"]
+
+
+def test_p1_english_dates_past_year_guard_speaker_attribution_and_clean_titles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2차 블라인드 QA 회귀(P1-02, P1-05): 영어 날짜·2023 과거 환각 차단·화자 오귀속·구어체 제거."""
+    from teamflow_ai import intelligence
+
+    ref = date(2026, 12, 8)  # 화요일
+    assert (
+        intelligence.parse_korean_due_date("finish slides by this Friday", today=ref)
+        == "2026-12-11"
+    )
+    assert intelligence.parse_korean_due_date("share it tomorrow", today=ref) == "2026-12-09"
+    assert intelligence.parse_korean_due_date("launch next Monday", today=ref) == "2026-12-14"
+
+    # 구어체 서두·마감 부사구 제거 확인
+    cleaned = intelligence._clean_task_title(
+        "네. 동의합니다. 제가 이번 주 금요일까지 "
+        "발표 자료와 홍보 포스터 초안을 맡아서 정리하겠습니다."
+    )
+    assert cleaned == "발표 자료와 홍보 포스터 초안"
+
+    # 영어 약속 발화 분류가 'commitment' 로 잡히는지 확인
+    cls = intelligence.classify_utterances(
+        [
+            {"speaker": "화자 1", "text": "Today we decided to launch next Monday."},
+            {"speaker": "화자 2", "text": "Sounds great. I will finish the slides by this Friday."},
+        ],
+        mode="rules",
+    )
+    assert cls["items"][0]["label"] == "decision"
+    assert cls["items"][1]["label"] == "commitment"
+
+    # 과거 연도('2023-04-17') 환각 및 '화자 1' 발언의 '화자 2' 오귀속 차단
+    monkeypatch.setenv("TEAMFLOW_AI_FAKE", "0")
+    monkeypatch.setattr(
+        intelligence,
+        "_generate_qwen_json",
+        lambda *_a, **_kw: {
+            "summary": "요약",
+            "decisions": ["발표 순서 확정"],
+            "tasks": [
+                {
+                    "title": "부스 발표 준비",
+                    "assignee_hint": "화자 2",
+                    "due_date_hint": "2023-04-17",
+                    "evidence_ids": [1],
+                },
+                {
+                    "title": "네. 동의합니다. 제가 금요일까지 포스터 초안을 맡아서 정리하겠습니다.",
+                    "assignee_hint": "화자 2",
+                    "due_date_hint": "2023-04-17",
+                    "evidence_ids": [2],
+                },
+            ],
+            "unresolved_issues": [],
+            "next_agenda": [],
+        },
+    )
+    utts = [
+        {"id": 1, "speaker": "화자 1", "text": "발표 순서는 시연 먼저 진행하기로 결정했습니다."},
+        {
+            "id": 2,
+            "speaker": "화자 2",
+            "text": "I will finish the user guide by this Friday.",
+        },
+    ]
+    res = intelligence.analyze_meeting(utts, mode="hybrid", today=ref)
+    assert res["tasks"][0]["assignee_hint"] is None  # 화자 1 발언에 화자 2 오귀속 차단
+    assert res["tasks"][0]["due_date_hint"] is None  # 2023-04-17 과거 연도 환각 차단
+    assert res["tasks"][1]["assignee_hint"] == "화자 2"
+    assert res["tasks"][1]["due_date_hint"] == "2026-12-11"  # this Friday 기준일 계산
+    assert not res["tasks"][1]["title"].startswith("네.")

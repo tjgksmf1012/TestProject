@@ -167,10 +167,17 @@ def _translate_with_causal_lm(
             if k in text and k not in existing_keys and len(effective_pairs) < 20:
                 effective_pairs.append((k, v))
 
+    active_pairs = [(k, v) for k, v in effective_pairs[:20] if k in text]
     glossary_hint = ""
-    if effective_pairs:
-        pairs = ", ".join(f"{k} -> {v}" for k, v in effective_pairs[:20])
-        glossary_hint = f" Preserve these exact glossary terms: {pairs}."
+    if active_pairs:
+        pairs = ", ".join(f'"{k}" -> "{v}"' for k, v in active_pairs)
+        glossary_hint = (
+            " MANDATORY glossary: every source term below appears in the input and MUST "
+            f"appear verbatim using its exact target spelling in your output: {pairs}."
+        )
+    elif effective_pairs:
+        pairs = ", ".join(f'"{k}" -> "{v}"' for k, v in effective_pairs[:20])
+        glossary_hint = f" Preserve these exact glossary terms when present: {pairs}."
 
     system_msg = (
         f"You are a real-time meeting subtitle translator. "
@@ -178,14 +185,10 @@ def _translate_with_causal_lm(
         f"Output ONLY the translated text with no explanation, quotes, or extra commentary."
         f"{glossary_hint}"
     )
-    messages = [
-        {"role": "system", "content": system_msg},
-        {"role": "user", "content": text},
-    ]
-    with ctx as pair:
-        tokenizer, model = pair
+
+    def _run_gen(tokenizer: Any, model: Any, msgs: list[dict[str, str]]) -> str:
         prompt = tokenizer.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True
+            msgs, tokenize=False, add_generation_prompt=True
         )
         inputs = tokenizer(prompt, return_tensors="pt")
         if torch.cuda.is_available():
@@ -200,10 +203,42 @@ def _translate_with_causal_lm(
                 pad_token_id=tokenizer.eos_token_id,
             )
         decoded = tokenizer.decode(out[0][input_len:], skip_special_tokens=True).strip()
+        stripped = decoded.strip().strip('"').strip("'")
+        cleaned_lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
+        return cleaned_lines[0] if cleaned_lines else ""
 
-    stripped = decoded.strip().strip('"').strip("'")
-    cleaned_lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
-    return cleaned_lines[0] if cleaned_lines else ""
+    messages = [
+        {"role": "system", "content": system_msg},
+        {"role": "user", "content": text},
+    ]
+    with ctx as pair:
+        tokenizer, model = pair
+        first_out = _run_gen(tokenizer, model, messages)
+        # P2-03: 소형 3B 모델이 필수 용어집 단어(팀플로우→TeamFlow)를 누락한 경우 1회 보정
+        missing = [
+            (k, v)
+            for k, v in active_pairs
+            if v.lower() not in first_out.lower()
+        ]
+        if missing and first_out:
+            missing_desc = ", ".join(f'"{k}" -> "{v}"' for k, v in missing)
+            retry_msgs = [
+                {"role": "system", "content": system_msg},
+                {"role": "user", "content": text},
+                {"role": "assistant", "content": first_out},
+                {
+                    "role": "user",
+                    "content": (
+                        f"Your translation omitted required glossary term(s): {missing_desc}. "
+                        f"Rewrite the {tgt_name} translation so every required term appears "
+                        "verbatim. Output ONLY the corrected translation."
+                    ),
+                },
+            ]
+            retried = _run_gen(tokenizer, model, retry_msgs)
+            if retried and all(v.lower() in retried.lower() for _, v in missing):
+                return retried
+        return first_out
 
 
 def _translate_with_nllb(

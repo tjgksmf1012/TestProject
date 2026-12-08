@@ -302,9 +302,19 @@ def test_showcase_config_and_exhibition_session_reset(
     assert cfg.status_code == 200
     body = cfg.json()
     assert body["kiosk_default"] is True
-    assert body["idle_timeout_sec"] == 75
+    assert body["idle_timeout_sec"] == 105
     assert body["idle_countdown_sec"] == 15
     assert body["allow_gpu_unload"] is True
+
+    # P2-06: 로컬 접속 시 로컬 본체 앱 URL 반환, 외부 도메인 접속 시 퍼블릭 URL 반환
+    cfg_local = TestClient(showcase_app, base_url="http://127.0.0.1:8820").get(
+        "/api/showcase/config"
+    ).json()
+    assert cfg_local["teamflow_app_url"] == "http://127.0.0.1:8811/app/"
+    cfg_pub = TestClient(showcase_app, base_url="https://demo.teamflow-ai.stream").get(
+        "/api/showcase/config"
+    ).json()
+    assert cfg_pub["teamflow_app_url"] == "https://teamflow-ai.stream/app/"
 
     monkeypatch.setenv("SHOWCASE_KIOSK_DEFAULT", "0")
     monkeypatch.setenv("SHOWCASE_IDLE_TIMEOUT_SEC", "45")

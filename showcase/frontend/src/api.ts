@@ -66,6 +66,7 @@ export interface RunSummary {
   preview?: string | null;
   latency_ms: number;
   rtf: number | null;
+  cached?: boolean;
   created_at: string | null;
 }
 
@@ -118,8 +119,20 @@ function formatErrorDetail(detail: unknown, status: number): string {
         const field = Array.isArray(item.loc)
           ? item.loc.filter((seg) => seg !== 'body').join('.')
           : '';
-        const msg = typeof item.msg === 'string' ? item.msg : '유효하지 않은 값';
-        return field ? `${field}: ${msg}` : msg;
+        const rawMsg = typeof item.msg === 'string' ? item.msg : '유효하지 않은 값';
+        // P2-01: FastAPI/Pydantic 영문 리스트·문자열 길이 오류를 친절한 한국어로 변환
+        const maxListMatch = rawMsg.match(/at most (\d+) items.*not (\d+)/i);
+        if (maxListMatch) {
+          return `최대 ${maxListMatch[1]}줄까지만 입력할 수 있습니다 (현재 ${maxListMatch[2]}줄)`;
+        }
+        const minListMatch = rawMsg.match(/at least (\d+) item/i);
+        if (minListMatch) {
+          return `최소 ${minListMatch[1]}줄 이상 입력해 주세요`;
+        }
+        if (/at least 1 character/i.test(rawMsg)) {
+          return '빈 내용은 입력할 수 없습니다';
+        }
+        return field ? `${field}: ${rawMsg}` : rawMsg;
       })
       .filter(Boolean);
     if (parts.length > 0) {

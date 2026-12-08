@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { isAbortError, showcaseApi, type GpuStatus, type RunSummary } from '../api.ts';
 import { InferenceLoadingCard } from '../components/InferenceLoadingCard.tsx';
-import { fmtLatency, fmtNum, labelEngine, labelModule, labelTier } from '../labels.ts';
+import {
+  fmtLatency,
+  fmtNum,
+  fmtRtfSpeed,
+  labelEngine,
+  labelModule,
+  labelTier,
+} from '../labels.ts';
 
 export function SemanticQaLab({
   corpus,
@@ -573,7 +580,7 @@ export function GpuMonitorLab({
                     </div>
                     <span className={`badge mono ${rtfClass}`} title={rtfHint}>
                       {fmtLatency(r.latency_ms)}
-                      {r.rtf != null ? ` · 배속 ${r.rtf.toFixed(2)}x` : ''}
+                      {r.rtf != null && r.rtf > 0 ? ` · ${fmtRtfSpeed(r.rtf)}` : ''}
                     </span>
                   </div>
                 </button>

@@ -86,6 +86,18 @@ function parseDialogueText(raw: string): ScriptUtterance[] {
     });
 }
 
+const MAX_SYNTH_LINES = 16;
+
+function triggerFileDownload(url: string, filename: string) {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
 export function MeetingStoryTour({
   sampleAudioFiles,
   sampleAudioCatalog = [],
@@ -95,6 +107,7 @@ export function MeetingStoryTour({
   onRunComplete,
   onNextCourse,
 }: MeetingStoryTourProps) {
+  const [inputTab, setInputTab] = useState<'samples' | 'synth'>('samples');
   const [scenario, setScenario] = useState<ScenarioId>('audio-full');
   const [activeSample, setActiveSample] = useState<string>(sampleAudioFiles[0] ?? '');
   const [busy, setBusy] = useState(false);
@@ -105,7 +118,6 @@ export function MeetingStoryTour({
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<UnifiedResult | null>(null);
   const [highlightedId, setHighlightedId] = useState<number | null>(null);
-  const [customOpen, setCustomOpen] = useState(false);
   const [customText, setCustomText] = useState(
     '김민수: 이번 주 발표 자료는 수요일까지 초안을 확정하기로 결정했습니다.\n이하늘: 네, 제가 수요일 오후까지 홍보 포스터와 발표 영상을 맡아서 정리하겠습니다.\n박서연: 아 그런데 어제 먹은 점심 파스타 집이 진짜 맛있더라고요.',
   );
@@ -113,6 +125,7 @@ export function MeetingStoryTour({
   const abortRef = useRef<AbortController | null>(null);
   const uttRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const resultAnchorRef = useRef<HTMLDivElement | null>(null);
   const busyRef = useRef(false);
   const lastAutoRunRef = useRef(0);
   const onRunCompleteRef = useRef(onRunComplete);
@@ -125,6 +138,12 @@ export function MeetingStoryTour({
       setActiveSample(sampleAudioFiles[0]);
     }
   }, [activeSample, sampleAudioFiles]);
+
+  const scrollToResultArea = useCallback(() => {
+    requestAnimationFrame(() => {
+      resultAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }, []);
 
   const jumpToEvidence = (uid: number) => {
     setHighlightedId(uid);
@@ -149,6 +168,8 @@ export function MeetingStoryTour({
       setError(null);
       setResult(null);
       setHighlightedId(null);
+      // P1-01: 시작 즉시 진행 단계 영역이 첫 시야에 들어오도록 자동 스크롤
+      scrollToResultArea();
 
       const ctrl = new AbortController();
       abortRef.current = ctrl;
@@ -290,6 +311,7 @@ export function MeetingStoryTour({
           signals: ineffRes.signals,
           totalLatencyMs: Math.round(performance.now() - t0),
         });
+        scrollToResultArea();
         onRunCompleteRef.current?.();
       } catch (e) {
         if (!isAbortError(e)) {
@@ -301,46 +323,68 @@ export function MeetingStoryTour({
         setStepIndex(0);
       }
     },
-    [sampleAudioFiles, sampleAudioCatalog, sprintUtterances, ineffUtterances],
+    [sampleAudioFiles, sampleAudioCatalog, sprintUtterances, ineffUtterances, scrollToResultArea],
   );
 
   // QA-02: 첫 화면 "가장 인기 바로 해보기" 클릭 시 1클릭 자동 실행
   useEffect(() => {
     if (autoRunNonce > 0 && autoRunNonce !== lastAutoRunRef.current && sampleAudioFiles.length > 0) {
       lastAutoRunRef.current = autoRunNonce;
+      setInputTab('samples');
       void runPipeline('audio-full');
     }
   }, [autoRunNonce, sampleAudioFiles.length, runPipeline]);
 
+  const parsedCustomLines = parseDialogueText(customText);
+  const customLineCount = parsedCustomLines.length;
+  const tooManyLines = customLineCount > MAX_SYNTH_LINES;
+
   const runCustomTextOnly = () => {
-    const parsed = parseDialogueText(customText);
-    if (parsed.length === 0) return;
-    void runPipeline('custom', { customLines: parsed });
+    if (parsedCustomLines.length === 0) return;
+    void runPipeline('custom', { customLines: parsedCustomLines });
   };
 
   const runCustomWithSynthAudio = () => {
-    const parsed = parseDialogueText(customText);
-    if (parsed.length === 0) return;
-    void runPipeline('custom-audio', { customLines: parsed });
+    if (parsedCustomLines.length === 0) return;
+    if (parsedCustomLines.length > MAX_SYNTH_LINES) {
+      setSynthPreview(null);
+      setError(
+        `회의 녹음 합성은 최대 ${MAX_SYNTH_LINES}줄까지만 지원합니다 (현재 ${parsedCustomLines.length}줄). 줄 수를 줄여 주세요.`,
+      );
+      return;
+    }
+    void runPipeline('custom-audio', { customLines: parsedCustomLines });
   };
 
   const synthesizeWavOnly = async () => {
-    const parsed = parseDialogueText(customText);
-    if (parsed.length === 0 || busy || synthBusy) return;
+    if (parsedCustomLines.length === 0 || busy || synthBusy) return;
+    if (parsedCustomLines.length > MAX_SYNTH_LINES) {
+      setSynthPreview(null);
+      setError(
+        `회의 녹음 합성은 최대 ${MAX_SYNTH_LINES}줄까지만 지원합니다 (현재 ${parsedCustomLines.length}줄). 줄 수를 줄여 주세요.`,
+      );
+      return;
+    }
     setSynthBusy(true);
     setError(null);
     try {
       const synth = await showcaseApi.synthMeeting({
-        utterances: parsed.map((u) => ({ speaker: u.speaker, text: u.text })),
+        utterances: parsedCustomLines.map((u) => ({ speaker: u.speaker, text: u.text })),
         filename_hint: 'teamflow_custom_meeting.wav',
       });
       setSynthPreview(synth);
+      // UX-01: '만들어 바로 내려받기' 클릭 시 1클릭으로 즉시 다운로드 개시
+      triggerFileDownload(synth.download_url, synth.filename);
     } catch (e) {
-      setError(e instanceof Error ? e.message : '회의 녹음 WAV 파일 생성에 실패했습니다.');
+      setSynthPreview(null);
+      setError(e instanceof Error ? e.message : '회의 녹음 파일 생성에 실패했습니다.');
     } finally {
       setSynthBusy(false);
     }
   };
+
+  const showInlineSynthPreview =
+    synthPreview !== null && result?.audioUrl !== synthPreview.audio_url;
 
   return (
     <div className="ex-tour">
@@ -349,64 +393,50 @@ export function MeetingStoryTour({
           <span className="badge badge--accent">코스 01 · 핵심 체험</span>
           <h1 className="ex-tour__title">회의 녹음을 10초 만에 할 일로 정리하기</h1>
           <p className="ex-tour__sub">
-            직접 녹음하지 않아도 됩니다. 아래 체험 카드나{' '}
-            <strong>준비된 4종 회의 녹음 파일</strong>을 누르거나, 직접 대본을 써서{' '}
-            <strong>가짜 회의 녹음(WAV)</strong>을 바로 만들어 시험해 볼 수 있습니다.
+            직접 녹음하지 않아도 됩니다. 아래에서 <strong>준비된 4종 회의 녹음</strong>을 1클릭으로
+            체험하거나, <strong>내가 쓴 대본으로 3초 만에 가짜 회의 녹음</strong>을 바로 만들어
+            시험해 보세요.
           </p>
         </div>
       </div>
 
-      {/* 원클릭 시나리오 선택 카드 2개 (QA-02: 명확한 실행 버튼 포함) */}
-      <div className="ex-scenario-grid">
+      {/* P1-01 & UX-05: 중복 카드 제거 + 킬러 기능(임의 녹음 생성) 상단 2-탭 배치 */}
+      <div className="ex-mode-tabs" role="tablist" aria-label="회의 체험 방식 선택">
         <button
           type="button"
-          className={`ex-scenario-btn${scenario === 'audio-full' && result ? ' is-selected' : ''}`}
-          disabled={busy}
-          onClick={() => void runPipeline('audio-full')}
+          role="tab"
+          aria-selected={inputTab === 'samples'}
+          className={`ex-mode-tab${inputTab === 'samples' ? ' is-active' : ''}`}
+          onClick={() => setInputTab('samples')}
         >
-          <div className="row" style={{ justifyContent: 'space-between', width: '100%' }}>
-            <span className="badge badge--accent">추천 · 음성 → 할 일 풀코스</span>
-            <span className="muted" style={{ fontSize: 12 }}>약 10초</span>
-          </div>
-          <strong>실제 팀 회의 녹음 듣고 자동 정리하기</strong>
-          <span className="muted" style={{ fontSize: 13 }}>
-            2명이 나눈 전시 발표 준비 회의를 AI가 받아쓰고, 결정사항과 담당자·마감일까지 자동으로 뽑습니다.
-          </span>
-          <span className="ex-scenario-cta">▶ 1클릭으로 바로 정리하기</span>
+          준비된 4종 회의 녹음 바로 체험 (1클릭)
         </button>
-
         <button
           type="button"
-          className={`ex-scenario-btn${scenario === 'ineff-check' && result ? ' is-selected' : ''}`}
-          disabled={busy}
-          onClick={() => void runPipeline('ineff-check')}
+          role="tab"
+          aria-selected={inputTab === 'synth'}
+          className={`ex-mode-tab${inputTab === 'synth' ? ' is-active' : ''}`}
+          onClick={() => setInputTab('synth')}
         >
-          <div className="row" style={{ justifyContent: 'space-between', width: '100%' }}>
-            <span className="badge badge--warn">비효율 회의 진단 체험</span>
-            <span className="muted" style={{ fontSize: 12 }}>약 10초</span>
-          </div>
-          <strong>문제 있는 회의에서 삼천포·반복·미응답 찾기</strong>
-          <span className="muted" style={{ fontSize: 13 }}>
-            말 반복, 말 겹침, 갑자기 딴소리(어제 먹은 파스타), 답변 없이 끝난 질문을 AI가 자동으로 짚어냅니다.
-          </span>
-          <span className="ex-scenario-cta">▶ 1클릭으로 진단해 보기</span>
+          내 대본으로 가짜 회의 녹음 만들기 (NEW · 3초)
         </button>
       </div>
 
-      {/* 준비된 4종 회의 녹음 파일 선택 · WAV 내려받기 */}
-      {sampleAudioCatalog.length > 0 && (
-        <div className="card">
+      {inputTab === 'samples' ? (
+        <div className="card" style={{ gap: 14 }}>
           <div className="row" style={{ justifyContent: 'space-between' }}>
             <div>
-              <strong>녹음 없이 바로 써보는 회의 녹음 샘플 ({sampleAudioCatalog.length}종)</strong>
+              <strong>녹음 없이 바로 써보는 회의 녹음 4종</strong>
               <p className="muted" style={{ margin: '4px 0 0', fontSize: 12 }}>
-                화자별 목소리가 분리된 실제 WAV 파일입니다. 여기서 바로 분석하거나{' '}
-                <strong>WAV 받기</strong>로 저장해 TeamFlow 본체 앱에 올려 테스트할 수 있습니다.
+                발언자별로 목소리가 구분된 실제 음성 파일입니다. 바로 분석하거나{' '}
+                <strong>음성 파일(WAV) 받기</strong>로 저장해 TeamFlow 본체 앱에 올려 볼 수 있습니다.
               </p>
             </div>
+            <span className="badge badge--ok">AI 분석 소요 약 8~10초</span>
           </div>
+
           <div className="ex-sample-grid">
-            {sampleAudioCatalog.map((item) => {
+            {sampleAudioCatalog.map((item, idx) => {
               const isSelected =
                 scenario === 'audio-full' && activeSample === item.filename && Boolean(result);
               return (
@@ -415,9 +445,12 @@ export function MeetingStoryTour({
                   className={`ex-sample-card${isSelected ? ' is-selected' : ''}`}
                 >
                   <div className="row" style={{ justifyContent: 'space-between' }}>
-                    <span className="badge badge--accent">{item.speakers}인 회의</span>
+                    <div className="row" style={{ gap: 6 }}>
+                      <span className="badge badge--accent">{item.speakers}인 회의</span>
+                      {idx === 0 && <span className="badge badge--ok">기본 추천</span>}
+                    </div>
                     <span className="mono muted" style={{ fontSize: 11 }}>
-                      {item.duration_hint}
+                      녹음 길이 {item.duration_hint}
                     </span>
                   </div>
                   <strong style={{ fontSize: 14 }}>{item.title}</strong>
@@ -446,56 +479,80 @@ export function MeetingStoryTour({
                       href={item.download_url}
                       download={item.filename}
                     >
-                      WAV 받기
+                      음성 파일(WAV) 받기
                     </a>
                   </div>
                 </div>
               );
             })}
           </div>
-        </div>
-      )}
 
-      {/* 직접 대본으로 가짜 회의 녹음(WAV) 만들기 / 문장 입력 (접이식) */}
-      <details
-        className="ex-details"
-        open={customOpen}
-        onToggle={(e) => setCustomOpen((e.currentTarget as HTMLDetailsElement).open)}
-      >
-        <summary>
-          직접 회의 대본을 써서 가짜 회의 녹음(WAV)을 만들거나 문장으로 시험해 보고 싶다면?
-        </summary>
-        <div className="ex-details__body">
-          <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-            <code>이름: 내용</code> 형식으로 여러 명 대사를 적으면 화자마다 목소리 톤을 다르게
-            합성한 실제 WAV 녹음 파일을 2~3초 만에 만들어 줍니다. (외부 API 없음 · 완전 로컬)
-          </p>
+          <div className="ex-sample-bar" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: 13 }}>
+              <strong>비효율 회의 5종 종합 진단</strong> — 반복·겹침·발언 편중·파스타 삼천포·미응답 질문이 모두 들어간 예시
+            </span>
+            <button
+              type="button"
+              className="btn btn--sm"
+              disabled={busy}
+              onClick={() => void runPipeline('ineff-check')}
+            >
+              ▶ 비효율 5종 예시 진단하기
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="card" style={{ gap: 14 }}>
+          <div>
+            <strong>내가 쓴 회의 대본 → 다중 발언자 회의 녹음(WAV) 즉석 생성</strong>
+            <p className="muted" style={{ margin: '4px 0 0', fontSize: 12 }}>
+              <code>이름: 내용</code> 형식으로 여러 명 대사를 적으면 발언자마다 목소리 톤을 다르게
+              합성한 실제 음성 파일을 1~3초 만에 만들어 줍니다. (외부 유료 서비스 없음 · 100% 이 PC 처리)
+            </p>
+          </div>
           <label className="field-stack" htmlFor="ex-custom-meeting">
-            <span className="field-inline__label">회의 대본 입력 (이름: 내용 형식, 최대 16줄)</span>
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <span className="field-inline__label">회의 대본 입력 (이름: 내용 형식)</span>
+              <span
+                className={`badge mono ${tooManyLines ? 'badge--warn' : ''}`}
+                aria-live="polite"
+              >
+                현재 {customLineCount} / 최대 {MAX_SYNTH_LINES}줄
+              </span>
+            </div>
             <textarea
               id="ex-custom-meeting"
               className="textarea"
               value={customText}
               disabled={busy || synthBusy}
-              onChange={(e) => setCustomText(e.target.value)}
+              onChange={(e) => {
+                setCustomText(e.target.value);
+                if (error) setError(null);
+              }}
             />
           </label>
+          {tooManyLines && (
+            <div className="ex-dup-alert" role="status">
+              회의 녹음 합성은 최대 {MAX_SYNTH_LINES}줄까지만 지원합니다 (현재 {customLineCount}줄).
+              줄 수를 {MAX_SYNTH_LINES}줄 이하로 줄여 주세요.
+            </div>
+          )}
           <div className="row">
             <button
               type="button"
               className="btn btn--primary"
-              disabled={busy || synthBusy || !customText.trim()}
+              disabled={busy || synthBusy || !customText.trim() || tooManyLines}
               onClick={runCustomWithSynthAudio}
             >
-              이 대사로 회의 녹음(WAV) 만들어 음성 분석하기
+              이 대사로 가짜 회의 녹음 만들어 음성 분석하기
             </button>
             <button
               type="button"
               className="btn"
-              disabled={busy || synthBusy || !customText.trim()}
+              disabled={busy || synthBusy || !customText.trim() || tooManyLines}
               onClick={() => void synthesizeWavOnly()}
             >
-              {synthBusy ? 'WAV 합성 중…' : 'WAV 파일만 만들어 내려받기'}
+              {synthBusy ? '음성 파일 생성 중…' : '음성 파일(WAV) 만들어 바로 내려받기'}
             </button>
             <button
               type="button"
@@ -507,36 +564,39 @@ export function MeetingStoryTour({
             </button>
           </div>
 
-          {synthPreview && (
+          {showInlineSynthPreview && synthPreview && (
             <div className="ex-answer-box">
               <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
                 <div className="row">
-                  <span className="badge badge--ok">임의 회의 WAV 생성 완료</span>
-                  <span className="badge">화자 {synthPreview.speaker_count}명</span>
-                  <span className="badge mono">{synthPreview.duration_sec}초</span>
+                  <span className="badge badge--ok">음성 파일 생성 및 다운로드 완료</span>
+                  <span className="badge">발언자 {synthPreview.speaker_count}명</span>
+                  <span className="badge mono">녹음 {synthPreview.duration_sec}초</span>
                 </div>
                 <a
                   className="btn btn--sm btn--primary"
                   href={synthPreview.download_url}
                   download={synthPreview.filename}
                 >
-                  WAV 파일 다운로드
+                  다시 내려받기 (WAV)
                 </a>
               </div>
               <audio controls src={synthPreview.audio_url} style={{ width: '100%' }} />
             </div>
           )}
         </div>
-      </details>
+      )}
 
-      {/* QA-02: 실행 전 하단 공백을 채우는 3단계 안내 가이드 */}
+      {/* P1-01: 진행 단계 및 결과 자동 스크롤 앵커 */}
+      <div ref={resultAnchorRef} className="ex-scroll-anchor" />
+
+      {/* QA-02: 실행 전 하단 안내 가이드 */}
       {!busy && !result && !error && (
         <div className="card ex-empty-guide">
-          <strong>위 카드나 샘플 녹음 중 하나를 누르면 아래 3가지가 한 화면에 펼쳐집니다</strong>
+          <strong>위 녹음 중 하나를 누르면 아래 3가지가 한 화면에 펼쳐집니다</strong>
           <div className="ex-steps">
-            <div className="ex-step">① 다중 화자 녹음 받아쓰기 & 발언자 구분</div>
+            <div className="ex-step">① 2~3인 녹음 받아쓰기 & 발언자 구분</div>
             <div className="ex-step">② 핵심 요약 & 담당자·마감일 할 일 카드</div>
-            <div className="ex-step">③ 원래 발언 #번호 클릭 검증 & 오디오 재생</div>
+            <div className="ex-step">③ 원래 발언 #번호 클릭 검증 & 구간 재생</div>
           </div>
         </div>
       )}

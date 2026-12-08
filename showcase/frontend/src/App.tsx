@@ -90,10 +90,10 @@ const EXHIBITION_COURSES: ReadonlyArray<{
 
 const DEFAULT_CONFIG: ShowcaseConfig = {
   kiosk_default: true,
-  idle_timeout_sec: 75,
+  idle_timeout_sec: 105,
   idle_countdown_sec: 15,
   allow_gpu_unload: false,
-  teamflow_app_url: 'http://127.0.0.1:8811/app',
+  teamflow_app_url: 'http://127.0.0.1:8811/app/',
 };
 
 interface ParsedRoute {
@@ -190,8 +190,17 @@ export default function App() {
   const modalCardRef = useRef<HTMLDivElement | null>(null);
   const modalCloseRef = useRef<HTMLButtonElement | null>(null);
   const prevModalFocusRef = useRef<HTMLElement | null>(null);
+  const stepNavRef = useRef<HTMLElement | null>(null);
   const initialExplicitRef = useRef(initialRoute.explicit);
   const isAdmin = isAdminQuery();
+
+  // UX-04: 모바일 가로 스크롤 코스 탭에서 활성 코스('04 로컬 GPU' 등)가 잘리지 않도록 자동 스크롤
+  useEffect(() => {
+    const nav = stepNavRef.current;
+    if (!nav) return;
+    const activePill = nav.querySelector<HTMLElement>('.ex-step-pill.is-active');
+    activePill?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  }, [exView, mode]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -481,7 +490,11 @@ export default function App() {
                     kind:
                       selectedRunDetail.run.module_type === 'pre_meeting_brief'
                         ? 'rule'
-                        : undefined,
+                        : selectedRunDetail.run.module_type === 'semantic_qa' ||
+                            selectedRunDetail.run.module_type === 'inefficiency' ||
+                            selectedRunDetail.run.module_type === 'chat_to_task'
+                          ? 'search'
+                          : 'gpu',
                   })}
                 </span>
               </div>
@@ -556,21 +569,29 @@ export default function App() {
               </div>
             )}
 
-            {selectedRunDetail.artifacts.length > 0 &&
-              (mode === 'exhibition' ? (
-                <details className="ex-details">
-                  <summary>개발자 · 심사위원용 원문 데이터(JSON) 보기</summary>
-                  <div className="ex-details__body">
-                    <pre className="json-pre">
-                      {JSON.stringify(selectedRunDetail.artifacts[0]!.result, null, 2)}
-                    </pre>
-                  </div>
-                </details>
-              ) : (
-                <pre className="json-pre">
-                  {JSON.stringify(selectedRunDetail.artifacts[0]!.result, null, 2)}
-                </pre>
-              ))}
+            {/* P2-04: 파일 전사·번역·분석 등 모든 실행 유형에 원문 JSON 인라인 토글 일관 제공 */}
+            {mode === 'exhibition' ? (
+              <details className="ex-details">
+                <summary>개발자 · 심사위원용 원문 데이터(JSON) 보기</summary>
+                <div className="ex-details__body">
+                  <pre className="json-pre">
+                    {JSON.stringify(
+                      selectedRunDetail.artifacts[0]?.result ?? selectedRunDetail,
+                      null,
+                      2,
+                    )}
+                  </pre>
+                </div>
+              </details>
+            ) : (
+              <pre className="json-pre">
+                {JSON.stringify(
+                  selectedRunDetail.artifacts[0]?.result ?? selectedRunDetail,
+                  null,
+                  2,
+                )}
+              </pre>
+            )}
           </>
         )}
       </div>
@@ -606,12 +627,12 @@ export default function App() {
         </a>
 
         <header className="ex-topbar">
-          <div className="row" style={{ gap: 8 }}>
+          <div className="row ex-topbar__brand" style={{ gap: 8 }}>
             <button
               type="button"
               className="ex-brand-btn"
-              onClick={handleResetSession}
-              title="입력·기록을 비우고 전시 첫 화면으로 돌아가기"
+              onClick={() => navigateExhibition('home')}
+              title="4가지 체험 코스 홈으로 이동 (체험 기록 유지)"
             >
               <span className="brand__dot" aria-hidden="true" />
               <span>TeamFlow AI 체험관</span>
@@ -626,7 +647,7 @@ export default function App() {
           </div>
 
           {isInTour && (
-            <nav className="ex-step-pills" aria-label="전시 체험 코스 바로가기">
+            <nav ref={stepNavRef} className="ex-step-pills" aria-label="전시 체험 코스 바로가기">
               {EXHIBITION_COURSES.map((c) => (
                 <button
                   key={c.id}
@@ -642,7 +663,7 @@ export default function App() {
             </nav>
           )}
 
-          <div className="row" style={{ gap: 8 }}>
+          <div className="row ex-topbar__actions" style={{ gap: 6 }}>
             <button
               type="button"
               className="ex-trust-pill ex-trust-pill--btn"

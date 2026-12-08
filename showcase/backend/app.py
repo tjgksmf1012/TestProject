@@ -450,21 +450,28 @@ async def showcase_config(request: Request, response: Response) -> dict[str, Any
     kiosk_raw = os.environ.get("SHOWCASE_KIOSK_DEFAULT", "1").strip().lower()
     unload_raw = os.environ.get("SHOWCASE_ALLOW_GPU_UNLOAD", "1").strip().lower()
     try:
-        idle_timeout = max(0, int(os.environ.get("SHOWCASE_IDLE_TIMEOUT_SEC", "75")))
+        idle_timeout = max(0, int(os.environ.get("SHOWCASE_IDLE_TIMEOUT_SEC", "105")))
     except ValueError:
-        idle_timeout = 75
+        idle_timeout = 105
     try:
         idle_countdown = max(5, int(os.environ.get("SHOWCASE_IDLE_COUNTDOWN_SEC", "15")))
     except ValueError:
         idle_countdown = 15
+    # P2-06: 로컬 접속(127.0.0.1/localhost) 시 로컬 본체 앱(:8811) 우선, 외부 접속 시 퍼블릭 URL
+    configured_public = os.environ.get("TEAMFLOW_PUBLIC_URL", "").strip()
+    is_local_host = (request.url.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
+    if configured_public:
+        teamflow_app_url = configured_public
+    elif is_local_host:
+        teamflow_app_url = "http://127.0.0.1:8811/app/"
+    else:
+        teamflow_app_url = "https://teamflow-ai.stream/app/"
     return {
         "kiosk_default": kiosk_raw not in {"0", "false", "no"},
         "idle_timeout_sec": idle_timeout,
         "idle_countdown_sec": idle_countdown,
         "allow_gpu_unload": unload_raw not in {"0", "false", "no"},
-        "teamflow_app_url": os.environ.get(
-            "TEAMFLOW_PUBLIC_URL", "https://teamflow-ai.stream/app/"
-        ),
+        "teamflow_app_url": teamflow_app_url,
     }
 
 
@@ -758,6 +765,7 @@ def _save_translate_run(
                     "source_lang": source_lang,
                     "target_lang": target_lang,
                     "preview": f"{source_lang}→{target_lang} · {text[:36]}",
+                    "cached": bool(res.get("cached")),
                 },
                 latency_ms=int(res.get("latency_ms") or 0),
                 completed_at=datetime.now(UTC),
@@ -837,6 +845,7 @@ def _save_translate_compare_run(
                     "source_lang": source_lang,
                     "target_lang": target_lang,
                     "preview": f"{source_lang}→{target_lang} 비교 · {text[:32]}",
+                    "cached": bool(results) and all(bool(it.get("cached")) for it in results),
                 },
                 latency_ms=total_ms,
                 completed_at=datetime.now(UTC),
@@ -1071,6 +1080,7 @@ def _list_runs_for_session(sid: str, limit: int) -> list[dict[str, Any]]:
                     "audio_duration_sec": r.audio_duration_sec,
                     "latency_ms": r.latency_ms,
                     "rtf": r.rtf,
+                    "cached": bool(params.get("cached", False)),
                     "created_at": _iso_utc(r.created_at),
                 }
             )

@@ -161,6 +161,7 @@ body,
 .brand__sub {
   font-size: 11px;
   color: var(--muted);
+  word-break: keep-all;
 }
 
 .rail__nav {
@@ -1436,6 +1437,22 @@ body,
   background: var(--surface-2);
 }
 
+.ex-scroll-anchor {
+  scroll-margin-top: 76px;
+  height: 1px;
+}
+
+.ex-scroll-hint {
+  font-size: 11px;
+  color: var(--muted);
+  text-align: center;
+  padding-top: 4px;
+}
+
+.touch-check-label {
+  cursor: pointer;
+}
+
 .ex-details {
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1944,8 +1961,23 @@ body,
   }
   .ex-topbar {
     position: static;
-    padding: 10px 12px;
-    gap: 8px;
+    padding: 8px 12px;
+    gap: 6px;
+  }
+  .ex-topbar__brand {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .ex-topbar__actions {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: thin;
+  }
+  .ex-topbar__actions > * {
+    flex: 0 0 auto;
+    white-space: nowrap;
   }
   .ex-step-pills {
     flex-wrap: nowrap;
@@ -1974,11 +2006,13 @@ body,
   .input,
   .select,
   .nav-btn,
+  .ex-brand-btn,
   .ex-step-pill,
   .ex-trust-pill--btn,
   .theme-btn-label,
   .ex-details > summary,
-  .badge--clickable {
+  .badge--clickable,
+  .touch-check-label {
     min-height: 44px;
   }
   .theme-btn,
@@ -1986,8 +2020,8 @@ body,
     min-width: 44px;
   }
   input[type='checkbox'] {
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
   }
 }
 

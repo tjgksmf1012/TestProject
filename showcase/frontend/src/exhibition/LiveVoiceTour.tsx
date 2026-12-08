@@ -619,7 +619,9 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse }: LiveVoiceTourProp
                   >
                     <div className="row" style={{ marginBottom: 8 }}>
                       <span className={`badge ${isNllb ? '' : 'badge--accent'}`}>
-                        {isNllb ? '일반 번역기 (NLLB-200)' : '팀 용어 맞춤 AI (Qwen2.5-3B)'}
+                        {isNllb
+                          ? '일반 번역기 · Generic Translator'
+                          : '팀 용어 맞춤 AI · Team Glossary AI'}
                       </span>
                       <span
                         className="badge badge--ok mono"
@@ -628,10 +630,14 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse }: LiveVoiceTourProp
                         {fmtLatencyTransparent(item.latency_ms, { cached: item.cached })}
                       </span>
                       {!isNllb && hitCount > 0 && (
-                        <span className="badge badge--ok">고유 용어 {hitCount}개 정확 유지</span>
+                        <span className="badge badge--ok">
+                          고유 용어 {hitCount}개 유지 · Glossary kept
+                        </span>
                       )}
                       {isNllb && hitCount < glossaryValues.length && (
-                        <span className="badge badge--warn">고유 명사 직역·변형 주의</span>
+                        <span className="badge badge--warn">
+                          고유 명사 직역 주의 · Literal
+                        </span>
                       )}
                     </div>
                     <p className="translated-out translated-out--sm">

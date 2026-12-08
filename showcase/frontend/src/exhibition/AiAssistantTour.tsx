@@ -185,7 +185,7 @@ export function AiAssistantTour({
 
   const qaLatencyBadge = qaRes
     ? !qaRes.grounded && qaRes.llm_engine === 'none'
-      ? `의미 검색 ${fmtLatency(qaRes.latency_ms)} · 근거 없어 LLM 생략`
+      ? `실시간 검색 (${fmtLatency(qaRes.latency_ms)}) · 근거 없어 AI 답변 생략`
       : fmtLatency(qaRes.latency_ms)
     : '';
 
@@ -262,7 +262,7 @@ export function AiAssistantTour({
           <details className="ex-details">
             <summary>AI가 참고하는 지난 회의록 원문 미리보기 ({corpus.length}건)</summary>
             <div className="ex-details__body">
-              <div className="seg-list" style={{ maxHeight: 220 }}>
+              <div className="seg-list ex-scroll-list" style={{ maxHeight: 340 }}>
                 {corpus.map((item, idx) => (
                   <div key={idx} className="seg-row">
                     <div className="seg-row__head">
@@ -276,6 +276,11 @@ export function AiAssistantTour({
                   </div>
                 ))}
               </div>
+              {corpus.length > 3 && (
+                <span className="ex-scroll-hint">
+                  목록을 아래로 스크롤하면 {corpus.length}건 원문을 모두 볼 수 있습니다.
+                </span>
+              )}
             </div>
           </details>
         )}
@@ -390,18 +395,31 @@ export function AiAssistantTour({
 
           {draftRes && !draftBusy && (
             <div className="ex-task-card">
-              <div className="ex-task-card__title">제안 제목: {draftRes.suggested_title}</div>
-              <div className="row">
-                {draftRes.suggested_assignee_hint && (
-                  <span className="badge">담당 제안: {draftRes.suggested_assignee_hint}</span>
-                )}
-                {draftRes.suggested_due_date && (
-                  <span className="badge badge--accent">마감 제안: {draftRes.suggested_due_date}</span>
-                )}
-                <span className="badge mono">
-                  {fmtLatencyTransparent(draftRes.latency_ms, { kind: 'embedding' })}
-                </span>
-              </div>
+              {draftRes.is_likely_task === false ? (
+                <div className="row" style={{ justifyContent: 'space-between' }}>
+                  <span className="badge badge--warn">일상 대화 · 할 일 등록 비추천</span>
+                  <span className="badge mono">
+                    {fmtLatencyTransparent(draftRes.latency_ms, { kind: 'search' })}
+                  </span>
+                </div>
+              ) : (
+                <>
+                  <div className="ex-task-card__title">제안 제목: {draftRes.suggested_title}</div>
+                  <div className="row">
+                    {draftRes.suggested_assignee_hint && (
+                      <span className="badge">담당 제안: {draftRes.suggested_assignee_hint}</span>
+                    )}
+                    {draftRes.suggested_due_date && (
+                      <span className="badge badge--accent">
+                        마감 제안: {draftRes.suggested_due_date}
+                      </span>
+                    )}
+                    <span className="badge mono">
+                      {fmtLatencyTransparent(draftRes.latency_ms, { kind: 'search' })}
+                    </span>
+                  </div>
+                </>
+              )}
               {draftRes.non_task_note && (
                 <div className="ex-dup-alert">
                   <strong>일상 대화 안내:</strong> {draftRes.non_task_note}

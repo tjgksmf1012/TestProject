@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { GpuStatus, RunSummary } from '../api.ts';
 import { fmtLatencyTransparent, labelEngine, labelModule } from '../labels.ts';
 
@@ -49,6 +50,7 @@ export function LocalGpuStory({
   onOpenExpert,
   onFinishAndReset,
 }: LocalGpuStoryProps) {
+  const [showAllRuns, setShowAllRuns] = useState(false);
   const loaded = gpu?.loaded_models ?? [];
   const loadedBlob = loaded.map((m) => `${m.slot} ${m.model_name}`.toLowerCase()).join(' ');
   const vramPct =
@@ -81,7 +83,7 @@ export function LocalGpuStory({
           <span className="ex-kpi-card__label">외부 유료 서버 비용</span>
           <strong className="ex-kpi-card__val ex-kpi-card__val--ok">0원</strong>
           <span className="muted" style={{ fontSize: 12 }}>
-            API 키·월 과금 없이 무료 무제한
+            외부 유료 결제·월 과금 없이 무료 무제한
           </span>
         </div>
         <div className="ex-kpi-card">
@@ -122,12 +124,12 @@ export function LocalGpuStory({
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div>
-            <strong>이 PC 안에서 함께 일하는 4가지 AI 역할 (총 {loaded.length}개 모델 상주)</strong>
+            <strong>이 PC 안에서 함께 일하는 4가지 AI 역할 (총 {loaded.length}개 즉시 대기 중)</strong>
             <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>
               초록색 표시가 켜진 AI는 지금 그래픽카드 메모리에 대기 중이라 1~3초 안에 응답합니다.
             </p>
           </div>
-          <span className="badge badge--ok">메모리 대기 {loaded.length}개</span>
+          <span className="badge badge--ok">즉시 대기 {loaded.length}개</span>
         </div>
 
         <div className="grid-2">
@@ -138,7 +140,7 @@ export function LocalGpuStory({
                 <div className="row" style={{ justifyContent: 'space-between' }}>
                   <strong>{brain.role}</strong>
                   <span className={`badge ${isHot ? 'badge--ok' : ''}`}>
-                    {isHot ? 'GPU 대기 중 (즉시 응답)' : '요청 시 자동 기동'}
+                    {isHot ? '즉시 대기 중 (1~3초 응답)' : '요청 시 자동 기동'}
                   </span>
                 </div>
                 <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5 }}>{brain.metaphor}</p>
@@ -151,7 +153,7 @@ export function LocalGpuStory({
         </div>
       </div>
 
-      {/* 방금 내가 실행한 속도 기록 (QA-13.3: 입력 미리보기 + 모델명 투명 표시) */}
+      {/* 방금 내가 실행한 속도 기록 (P2-02 & P2-07: 캐시/실시간 구분 + 잘림 없는 더보기) */}
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div>
@@ -160,6 +162,15 @@ export function LocalGpuStory({
               가짜 미리보기가 아니라 방금 이 PC에서 직접 계산된 결과입니다. 항목을 누르면 상세 결과를 확인할 수 있습니다.
             </p>
           </div>
+          {runs.length > 5 && (
+            <button
+              type="button"
+              className="btn btn--sm"
+              onClick={() => setShowAllRuns((prev) => !prev)}
+            >
+              {showAllRuns ? '최근 5건만 보기' : `전체 ${runs.length}건 모두 보기`}
+            </button>
+          )}
         </div>
 
         {runs.length === 0 ? (
@@ -167,35 +178,44 @@ export function LocalGpuStory({
             아직 실행 기록이 없습니다. 01~03번 코스에서 버튼 하나만 눌러 보시면 여기에 실제 처리 속도가 쌓입니다.
           </p>
         ) : (
-          <div className="seg-list">
-            {runs.slice(0, 10).map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                className="seg-row seg-row--btn"
-                onClick={() => onSelectRun(r.id)}
-              >
-                <div className="seg-row__head">
-                  <div className="row">
-                    <span className="badge badge--accent">{labelModule(r.module_type)}</span>
-                    {r.preview && (
-                      <span className="ex-run-preview">{r.preview}</span>
-                    )}
+          <div className="seg-list" style={{ maxHeight: 'none', overflow: 'visible' }}>
+            {(showAllRuns ? runs : runs.slice(0, 5)).map((r) => {
+              const latencyKind =
+                r.module_type === 'pre_meeting_brief'
+                  ? 'rule'
+                  : r.module_type === 'semantic_qa' ||
+                      r.module_type === 'inefficiency' ||
+                      r.module_type === 'chat_to_task'
+                    ? 'search'
+                    : 'gpu';
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  className="seg-row seg-row--btn"
+                  onClick={() => onSelectRun(r.id)}
+                >
+                  <div className="seg-row__head">
+                    <div className="row">
+                      <span className="badge badge--accent">{labelModule(r.module_type)}</span>
+                      {r.preview && <span className="ex-run-preview">{r.preview}</span>}
+                    </div>
+                    <span className="badge badge--ok mono">
+                      {fmtLatencyTransparent(r.latency_ms, {
+                        cached: Boolean(r.cached),
+                        kind: latencyKind,
+                      })}
+                      {r.rtf != null && r.rtf > 0
+                        ? ` · 실시간 대비 ${(1 / Math.max(0.01, r.rtf)).toFixed(1)}배 빠름`
+                        : ''}
+                    </span>
                   </div>
-                  <span className="badge badge--ok mono">
-                    {fmtLatencyTransparent(r.latency_ms, {
-                      kind: r.module_type === 'pre_meeting_brief' ? 'rule' : undefined,
-                    })}
-                    {r.rtf != null && r.rtf > 0
-                      ? ` · 실시간 대비 ${(1 / Math.max(0.01, r.rtf)).toFixed(1)}배 빠름`
-                      : ''}
+                  <span className="mono muted" style={{ fontSize: 11 }}>
+                    사용 AI: {labelEngine(r.model_name)}
                   </span>
-                </div>
-                <span className="mono muted" style={{ fontSize: 11 }}>
-                  사용 AI: {labelEngine(r.model_name)}
-                </span>
-              </button>
-            ))}
+                </button>
+              );
+            })}
           </div>
         )}
       </div>

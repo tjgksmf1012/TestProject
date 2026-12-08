@@ -117,26 +117,36 @@ export function fmtNum(n: number | null | undefined): string {
 
 export function fmtLatency(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms)) return '-';
-  if (ms < 1) return '< 1ms';
+  if (ms < 1) return '< 0.01초';
   if (ms >= 1000) return `${(ms / 1000).toFixed(1)}초`;
   if (ms >= 100) return `${(ms / 1000).toFixed(2)}초`;
   return `${Math.round(ms)}ms`;
 }
 
+export function fmtRtfSpeed(rtf: number | null | undefined): string {
+  if (rtf === null || rtf === undefined || !Number.isFinite(rtf) || rtf <= 0) return '';
+  const speed = 1 / Math.max(0.01, rtf);
+  if (speed >= 1.5) {
+    return `실시간 대비 ${Math.round(speed)}배 빠름 (RTF ${rtf.toFixed(2)})`;
+  }
+  return `RTF ${rtf.toFixed(2)}`;
+}
+
 export function fmtLatencyTransparent(
   ms: number | null | undefined,
-  opts?: { cached?: boolean; kind?: 'rule' | 'embedding' | 'gpu' },
+  opts?: { cached?: boolean; kind?: 'rule' | 'embedding' | 'search' | 'gpu' },
 ): string {
-  if (opts?.cached || (ms !== null && ms !== undefined && ms < 1 && opts?.kind !== 'rule')) {
-    return opts?.kind === 'rule'
-      ? '규칙 즉시 정리 (< 1ms)'
-      : '캐시 즉시 응답 (< 1ms)';
+  if (opts?.cached) {
+    return '캐시 즉시 응답 (< 0.01초)';
   }
   if (opts?.kind === 'rule' && (ms ?? 0) < 5) {
-    return '규칙 즉시 정리 (< 1ms)';
+    return '규칙 즉시 정리 (< 0.01초)';
   }
-  if (opts?.kind === 'embedding') {
-    return `의미 검색 ${fmtLatency(ms)}`;
+  if (opts?.kind === 'search' || opts?.kind === 'embedding') {
+    return `실시간 의미 검색 (${fmtLatency(ms)})`;
+  }
+  if (ms !== null && ms !== undefined && ms < 1) {
+    return '실시간 즉시 처리 (< 0.01초)';
   }
   return fmtLatency(ms);
 }
