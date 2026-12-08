@@ -1,7 +1,7 @@
 """TeamFlow AI Showcase Studio 백엔드 서버 (`127.0.0.1:8820`).
 
 실사용 TeamFlow(:8811)와 DB·세션·오디오가 100% 물리 분리되며,
-추론은 공유 RTX 4090 GPU 허브(`127.0.0.1:8830`, 또는 인프로세스 폴백)를 통해
+추론은 공유 RTX 4090 GPU 허브(`127.0.0.1:8830`, 또는 테스트/가짜 폴백)를 통해
 TeamFlow 의 실제 AI 엔진을 그대로 체험·측정할 수 있게 한다.
 
 실행:
@@ -11,14 +11,24 @@ TeamFlow 의 실제 AI 엔진을 그대로 체험·측정할 수 있게 한다.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import hashlib
+import hmac
+import io
 import json
 import logging
+import math
 import os
+import secrets
 import sys
+import time
+import wave
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlencode, urlparse
 from uuid import uuid4
 
 from fastapi import (
@@ -27,14 +37,17 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Request,
+    Response,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
 )
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from showcase.backend.db import (
@@ -58,16 +71,82 @@ for _extra in (str(_REPO_ROOT / "packages"), str(_REPO_ROOT / "backend")):
     if _extra not in sys.path:
         sys.path.insert(0, _extra)
 
-from teamflow_ai.client import LocalAiHubClient  # noqa: E402
-from teamflow_ai.streaming_asr import DEFAULT_LIVE_ASR_MODEL, StreamingAsrSession  # noqa: E402
+from teamflow_ai.client import AiHubError, LocalAiHubClient  # noqa: E402
+from teamflow_ai.streaming_asr import (  # noqa: E402
+    DEFAULT_LIVE_ASR_MODEL,
+    TARGET_SAMPLE_RATE,
+    StreamingAsrSession,
+)
 from teamflow_ai.telemetry import read_gpu_snapshot  # noqa: E402
 from teamflow_ai.translator import SUPPORTED_LANGUAGES  # noqa: E402
 
 logger = logging.getLogger("showcase.api")
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB
+ALLOWED_AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".webm", ".ogg", ".flac"}
 SAMPLES_DIR = Path(__file__).resolve().parent / "samples"
 FRONTEND_DIST_DIR = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+SESSION_COOKIE_NAME = "showcase_session"
+_FALLBACK_SESSION_SECRET = secrets.token_hex(32)
+
+
+def _session_secret() -> bytes:
+    env_secret = os.environ.get("SHOWCASE_SESSION_SECRET", "").strip()
+    return (env_secret or _FALLBACK_SESSION_SECRET).encode("utf-8")
+
+
+def _sign_session_id(sid: str) -> str:
+    mac = hmac.new(_session_secret(), sid.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+    return f"{sid}.{mac}"
+
+
+def _verify_session_cookie(raw: str | None) -> str | None:
+    if not raw or "." not in raw:
+        return None
+    sid, sig = raw.rsplit(".", 1)
+    if not sid or len(sid) > 64 or not all(c.isalnum() or c in "-_" for c in sid):
+        return None
+    expected = hmac.new(_session_secret(), sid.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+    if not hmac.compare_digest(sig, expected):
+        return None
+    return sid
+
+
+def _resolve_session_id(request: Request, response: Response) -> str:
+    """서명된 HttpOnly 쿠키에서 세션 ID 를 검증·발급한다 (QA-P1-06)."""
+    verified = _verify_session_cookie(request.cookies.get(SESSION_COOKIE_NAME))
+    if verified is not None:
+        return verified
+    sid = uuid4().hex
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=_sign_session_id(sid),
+        httponly=True,
+        samesite="lax",
+        secure=(request.url.scheme == "https"),
+        path="/",
+        max_age=7 * 24 * 3600,
+    )
+    return sid
+
+
+def _is_origin_allowed(origin: str | None, host: str | None) -> bool:
+    """교차 출처(CSRF / CSWSH) 요청을 차단하고 동일 출처·로컬호스트만 허용한다 (QA-P1-07)."""
+    if not origin:
+        return True
+    parsed = urlparse(origin)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return False
+    allowed_extra = {
+        o.strip().rstrip("/")
+        for o in os.environ.get("SHOWCASE_ALLOWED_ORIGINS", "").split(",")
+        if o.strip()
+    }
+    if origin.rstrip("/") in allowed_extra:
+        return True
+    if host and parsed.netloc.lower() == host.lower():
+        return True
+    return parsed.hostname in {"127.0.0.1", "localhost", "::1"}
 
 
 def _hub() -> LocalAiHubClient:
@@ -77,13 +156,94 @@ def _hub() -> LocalAiHubClient:
     )
 
 
+def _iso_utc(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _safe_md_json_block(data: Any) -> str:
+    dumped = json.dumps(data, ensure_ascii=False, indent=2)
+    # 4개 이상의 물결표 펜스 탈출 방지
+    safe = dumped.replace("~~~~", "~~~ ~")
+    return f"~~~~json\n{safe}\n~~~~"
+
+
+def _ensure_fallback_sample_wav() -> Path:
+    """신규 클론 등 샘플 WAV가 없을 때 합성 데모 WAV 를 로컬 임시 폴더에 생성한다."""
+    sample_dir = get_upload_dir() / "_samples"
+    sample_dir.mkdir(parents=True, exist_ok=True)
+    target = sample_dir / "sample_demo_tone.wav"
+    if not target.is_file():
+        duration = 2.0
+        n_samples = int(TARGET_SAMPLE_RATE * duration)
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(TARGET_SAMPLE_RATE)
+            frames = bytearray()
+            for i in range(n_samples):
+                t = i / TARGET_SAMPLE_RATE
+                amp = 0.25 if 0.2 <= t <= 1.7 else 0.0
+                val = int(amp * math.sin(2.0 * math.pi * 440.0 * t) * 32767.0)
+                frames.extend(val.to_bytes(2, "little", signed=True))
+            wf.writeframes(bytes(frames))
+        target.write_bytes(buf.getvalue())
+    return target
+
+
+def _list_sample_audio_files() -> list[str]:
+    files = sorted(p.name for p in SAMPLES_DIR.glob("*.wav")) if SAMPLES_DIR.is_dir() else []
+    if files:
+        return files
+    fallback = _ensure_fallback_sample_wav()
+    return [fallback.name]
+
+
+def _resolve_sample_audio_path(filename: str) -> Path | None:
+    safe_name = Path(filename).name
+    if safe_name != filename or not safe_name.lower().endswith(".wav"):
+        return None
+    candidate = SAMPLES_DIR / safe_name
+    if candidate.is_file():
+        return candidate
+    fallback_dir = get_upload_dir() / "_samples"
+    fallback = fallback_dir / safe_name
+    if fallback.is_file():
+        return fallback
+    if safe_name == "sample_demo_tone.wav":
+        return _ensure_fallback_sample_wav()
+    return None
+
+
+async def _periodic_upload_purge() -> None:
+    """매시간 만료된 임시 시연 오디오를 정리한다 (QA-P3-05)."""
+    while True:
+        await asyncio.sleep(3600)
+        try:
+            removed = await run_in_threadpool(purge_expired_uploads, max_age_hours=24)
+            if removed:
+                logger.info("주기적 만료 시연 임시 오디오 %d건 정리 완료", removed)
+        except Exception as exc:
+            logger.warning("주기적 임시 오디오 정리 실패: %s", exc)
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
-    get_engine()
-    removed = purge_expired_uploads(max_age_hours=24)
+    await run_in_threadpool(get_engine)
+    removed = await run_in_threadpool(purge_expired_uploads, max_age_hours=24)
     if removed:
         logger.info("만료 시연 임시 오디오 %d건 정리 완료", removed)
-    yield
+    purge_task = asyncio.create_task(_periodic_upload_purge())
+    try:
+        yield
+    finally:
+        purge_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await purge_task
 
 
 app = FastAPI(
@@ -91,6 +251,39 @@ app = FastAPI(
     version="2.0.0",
     lifespan=_lifespan,
 )
+app.add_middleware(GZipMiddleware, minimum_size=500)
+
+
+@app.middleware("http")
+async def _security_and_origin_middleware(request: Request, call_next):
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        origin = request.headers.get("origin")
+        host = request.headers.get("host")
+        if not _is_origin_allowed(origin, host):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "허용되지 않은 출처(Origin)의 요청입니다."},
+            )
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    resp.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    return resp
+
+
+@app.exception_handler(AiHubError)
+async def _handle_ai_hub_error(_request: Request, exc: AiHubError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
+
+
+@app.exception_handler(Exception)
+async def _handle_unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("Showcase 처리 중 예기치 못한 오류: %s", exc)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "AI 처리 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요."},
+    )
 
 
 def _format_srt_ts(sec: float) -> str:
@@ -106,11 +299,15 @@ def _vram_used_mb() -> int:
     return read_gpu_snapshot().vram_used_mb
 
 
-class UnloadIn(BaseModel):
+class _StrippedModel(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+
+class UnloadIn(_StrippedModel):
     slot: str | None = None
 
 
-class TranslateIn(BaseModel):
+class TranslateIn(_StrippedModel):
     session_id: str = "default"
     text: str = Field(min_length=1, max_length=8000)
     source_lang: str = "ko"
@@ -119,7 +316,7 @@ class TranslateIn(BaseModel):
     glossary: dict[str, str] | None = None
 
 
-class TranslateCompareIn(BaseModel):
+class TranslateCompareIn(_StrippedModel):
     session_id: str = "default"
     text: str = Field(min_length=1, max_length=4000)
     source_lang: str = "ko"
@@ -128,33 +325,33 @@ class TranslateCompareIn(BaseModel):
     glossary: dict[str, str] | None = None
 
 
-class UtteranceIn(BaseModel):
+class UtteranceIn(_StrippedModel):
     id: int | None = None
-    speaker: str = "화자 1"
+    speaker: str = "발언자 1"
     text: str = Field(min_length=1, max_length=4000)
     start_sec: float = 0.0
     end_sec: float = 0.0
 
 
-class MeetingAnalyzeIn(BaseModel):
+class MeetingAnalyzeIn(_StrippedModel):
     session_id: str = "default"
     utterances: list[UtteranceIn] = Field(min_length=1, max_length=300)
     mode: str = "hybrid"
 
 
-class UtteranceTypeIn(BaseModel):
+class UtteranceTypeIn(_StrippedModel):
     session_id: str = "default"
     utterances: list[UtteranceIn] = Field(min_length=1, max_length=300)
     mode: str = "hybrid"
 
 
-class InefficiencyIn(BaseModel):
+class InefficiencyIn(_StrippedModel):
     session_id: str = "default"
     utterances: list[UtteranceIn] = Field(min_length=1, max_length=300)
     use_semantic: bool = True
 
 
-class SemanticQaIn(BaseModel):
+class SemanticQaIn(_StrippedModel):
     session_id: str = "default"
     question: str = Field(min_length=1, max_length=1000)
     corpus: list[dict[str, Any]] = Field(default_factory=list, max_length=500)
@@ -162,7 +359,7 @@ class SemanticQaIn(BaseModel):
     use_llm: bool = True
 
 
-class PreMeetingBriefIn(BaseModel):
+class PreMeetingBriefIn(_StrippedModel):
     session_id: str = "default"
     project_name: str = Field(min_length=1, max_length=120)
     unresolved_issues: list[dict[str, Any]] = Field(default_factory=list)
@@ -172,39 +369,47 @@ class PreMeetingBriefIn(BaseModel):
     use_llm: bool = False
 
 
-class ChatToTaskDraftIn(BaseModel):
+class ChatToTaskDraftIn(_StrippedModel):
     session_id: str = "default"
     message_text: str = Field(min_length=1, max_length=4000)
     existing_tasks: list[dict[str, Any]] = Field(default_factory=list)
     member_names: list[str] = Field(default_factory=list)
 
 
+@app.get("/health")
 @app.get("/api/showcase/health")
-def showcase_health() -> dict[str, Any]:
+async def showcase_health() -> dict[str, Any]:
+    status = await run_in_threadpool(_hub().gpu_status)
     return {
         "status": "ok",
         "service": "teamflow-ai-showcase",
-        "gpu": _hub().gpu_status().get("gpu"),
+        "gpu": status.get("gpu"),
+        "hub_status": status.get("hub_status", "connected"),
     }
 
 
 @app.get("/api/showcase/gpu/status")
-def showcase_gpu_status() -> dict[str, Any]:
-    return _hub().gpu_status()
+async def showcase_gpu_status() -> dict[str, Any]:
+    return await run_in_threadpool(_hub().gpu_status)
 
 
 @app.post("/api/showcase/gpu/unload")
-def showcase_gpu_unload(payload: UnloadIn) -> dict[str, Any]:
-    return _hub().gpu_unload(payload.slot)
+async def showcase_gpu_unload(payload: UnloadIn, request: Request) -> dict[str, Any]:
+    allow = os.environ.get("SHOWCASE_ALLOW_GPU_UNLOAD", "1").strip().lower()
+    if allow in {"0", "false", "no"}:
+        raise HTTPException(403, "이 환경에서는 GPU 모델 언로드가 비활성화되어 있습니다.")
+    admin_token = os.environ.get("SHOWCASE_ADMIN_TOKEN", "").strip()
+    if admin_token:
+        provided = (request.headers.get("x-showcase-token") or "").strip()
+        if not hmac.compare_digest(provided, admin_token):
+            raise HTTPException(403, "유효한 관리자 토큰이 필요합니다.")
+    return await run_in_threadpool(_hub().gpu_unload, payload.slot)
 
 
 @app.get("/api/showcase/presets")
-def showcase_presets() -> dict[str, Any]:
-    sample_audio_files = (
-        sorted(p.name for p in SAMPLES_DIR.glob("*.wav"))
-        if SAMPLES_DIR.is_dir()
-        else []
-    )
+async def showcase_presets(request: Request, response: Response) -> dict[str, Any]:
+    _resolve_session_id(request, response)
+    sample_audio_files = await run_in_threadpool(_list_sample_audio_files)
     return {
         "presets": SHOWCASE_PRESETS,
         "sample_audio_files": sample_audio_files,
@@ -213,57 +418,27 @@ def showcase_presets() -> dict[str, Any]:
     }
 
 
-@app.post("/api/showcase/stt/file")
-async def showcase_stt_file(
-    file: Annotated[UploadFile | None, File()] = None,
-    preset_audio: Annotated[str | None, Form()] = None,
-    session_id: Annotated[str, Form()] = "default",
-    engine: Annotated[str, Form()] = "faster-whisper",
-    model_name: Annotated[str, Form()] = DEFAULT_LIVE_ASR_MODEL,
-    language: Annotated[str, Form()] = "auto",
-    diarize: Annotated[bool, Form()] = True,
-    num_speakers: Annotated[int | None, Form()] = None,
-) -> dict[str, Any]:
-    """AI-01: 오디오 파일(또는 내장 샘플) 전사 + 화자분리 실행 및 결과 DB 저장."""
-    filename = "sample.wav"
-    data: bytes = b""
-    saved_path: str | None = None
+@app.get("/api/showcase/samples/{filename}")
+async def showcase_sample_audio(filename: str) -> FileResponse:
+    """샘플 오디오 WAV 스트리밍/재생 엔드포인트 (SCFE-006)."""
+    target = await run_in_threadpool(_resolve_sample_audio_path, filename)
+    if target is None or not target.is_file():
+        raise HTTPException(404, f"샘플 오디오를 찾을 수 없습니다: {filename}")
+    return FileResponse(target, media_type="audio/wav", filename=target.name)
 
-    if file is not None:
-        filename = Path(file.filename or "upload.wav").name
-        data = await file.read(MAX_UPLOAD_BYTES + 1)
-        if len(data) > MAX_UPLOAD_BYTES:
-            raise HTTPException(413, "오디오 파일 크기가 100MB 상한을 초과했습니다")
-        if not data:
-            raise HTTPException(400, "빈 오디오 파일입니다")
-        upload_target = get_upload_dir() / f"{uuid4().hex}_{filename}"
-        upload_target.write_bytes(data)
-        saved_path = str(upload_target)
-    elif preset_audio:
-        safe_name = Path(preset_audio).name
-        target = SAMPLES_DIR / safe_name
-        if not target.is_file():
-            raise HTTPException(404, f"샘플 오디오를 찾을 수 없습니다: {safe_name}")
-        filename = safe_name
-        data = target.read_bytes()
-    else:
-        raise HTTPException(400, "오디오 파일 또는 샘플 오디오를 선택해 주세요")
 
-    lang_arg = None if not language or language == "auto" else language
-    try:
-        result = await run_in_threadpool(
-            _hub().transcribe_file,
-            data,
-            filename=filename,
-            engine=engine,
-            model_name=model_name,
-            language=lang_arg,
-            diarize=diarize,
-            num_speakers=num_speakers,
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-
+def _save_stt_run(
+    *,
+    session_id: str,
+    preset_audio: str | None,
+    filename: str,
+    language: str,
+    diarize: bool,
+    num_speakers: int | None,
+    saved_path: str | None,
+    engine: str,
+    result: dict[str, Any],
+) -> str:
     run_id = uuid4().hex
     with session_scope() as s:
         sid = ensure_session(s, session_id)
@@ -293,7 +468,7 @@ async def showcase_stt_file(
                 TranscriptSegment(
                     run_id=run_id,
                     seq_index=int(seg.get("seq", 0)),
-                    speaker_label=str(seg.get("speaker", "화자 1")),
+                    speaker_label=str(seg.get("speaker", "발언자 1")),
                     start_sec=float(seg.get("start_sec", 0.0)),
                     end_sec=float(seg.get("end_sec", 0.0)),
                     source_lang=str(seg.get("language", "ko")),
@@ -310,24 +485,100 @@ async def showcase_stt_file(
                 vram_peak_mb=_vram_used_mb(),
             )
         )
+    return run_id
 
+
+@app.post("/api/showcase/stt/file")
+async def showcase_stt_file(
+    request: Request,
+    response: Response,
+    file: Annotated[UploadFile | None, File()] = None,
+    preset_audio: Annotated[str | None, Form()] = None,
+    engine: Annotated[str, Form()] = "faster-whisper",
+    model_name: Annotated[str, Form()] = DEFAULT_LIVE_ASR_MODEL,
+    language: Annotated[str, Form()] = "auto",
+    diarize: Annotated[bool, Form()] = True,
+    num_speakers: Annotated[int | None, Form()] = None,
+) -> dict[str, Any]:
+    """AI-01: 오디오 파일(또는 내장 샘플) 전사 + 화자분리 실행 및 결과 DB 저장."""
+    sid = _resolve_session_id(request, response)
+    filename = "sample.wav"
+    data: bytes = b""
+    upload_target: Path | None = None
+
+    if file is not None:
+        raw_name = Path(file.filename or "upload.wav").name
+        ext = Path(raw_name).suffix.lower()
+        if ext not in ALLOWED_AUDIO_EXTS:
+            raise HTTPException(
+                400,
+                "지원하지 않는 오디오 형식입니다 (WAV, MP3, M4A, WebM, OGG, FLAC만 허용).",
+            )
+        filename = raw_name
+        data = await file.read(MAX_UPLOAD_BYTES + 1)
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "오디오 파일 크기가 100MB 상한을 초과했습니다.")
+        if not data:
+            raise HTTPException(400, "빈 오디오 파일입니다.")
+        # QA-P1-10: 사용자 파일명은 디스크 경로에 보간하지 않고 UUID + 화이트리스트 확장자만 사용
+        upload_target = get_upload_dir() / f"{uuid4().hex}{ext}"
+        await run_in_threadpool(upload_target.write_bytes, data)
+    elif preset_audio:
+        target = await run_in_threadpool(_resolve_sample_audio_path, preset_audio)
+        if target is None or not target.is_file():
+            raise HTTPException(404, f"샘플 오디오를 찾을 수 없습니다: {preset_audio}")
+        filename = target.name
+        data = await run_in_threadpool(target.read_bytes)
+    else:
+        raise HTTPException(400, "오디오 파일 또는 샘플 오디오를 선택해 주세요.")
+
+    lang_arg = None if not language or language == "auto" else language
+    try:
+        result = await run_in_threadpool(
+            _hub().transcribe_file,
+            data,
+            filename=filename,
+            engine=engine,
+            model_name=model_name,
+            language=lang_arg,
+            diarize=diarize,
+            num_speakers=num_speakers,
+        )
+    except ValueError as exc:
+        if upload_target is not None:
+            upload_target.unlink(missing_ok=True)
+        raise HTTPException(400, str(exc)) from exc
+    except Exception:
+        if upload_target is not None:
+            upload_target.unlink(missing_ok=True)
+        raise
+
+    run_id = await run_in_threadpool(
+        _save_stt_run,
+        session_id=sid,
+        preset_audio=preset_audio,
+        filename=filename,
+        language=language,
+        diarize=diarize,
+        num_speakers=num_speakers,
+        saved_path=str(upload_target) if upload_target is not None else None,
+        engine=engine,
+        result=result,
+    )
     return {"run_id": run_id, "filename": filename, **result}
 
 
-@app.post("/api/showcase/translate")
-async def showcase_translate(payload: TranslateIn) -> dict[str, Any]:
-    """AI-03: 실시간·단문 AI 번역 + 용어집 적용."""
-    res = await run_in_threadpool(
-        _hub().translate,
-        payload.text,
-        source_lang=payload.source_lang,
-        target_lang=payload.target_lang,
-        engine=payload.engine,
-        glossary=payload.glossary,
-    )
+def _save_translate_run(
+    *,
+    session_id: str,
+    source_lang: str,
+    target_lang: str,
+    text: str,
+    res: dict[str, Any],
+) -> str:
     run_id = uuid4().hex
     with session_scope() as s:
-        sid = ensure_session(s, payload.session_id)
+        sid = ensure_session(s, session_id)
         s.add(
             AiRun(
                 id=run_id,
@@ -335,10 +586,7 @@ async def showcase_translate(payload: TranslateIn) -> dict[str, Any]:
                 module_type="translate",
                 status="done",
                 model_name=str(res.get("effective_engine") or ""),
-                params_json={
-                    "source_lang": payload.source_lang,
-                    "target_lang": payload.target_lang,
-                },
+                params_json={"source_lang": source_lang, "target_lang": target_lang},
                 latency_ms=int(res.get("latency_ms") or 0),
                 completed_at=datetime.now(UTC),
             )
@@ -348,9 +596,9 @@ async def showcase_translate(payload: TranslateIn) -> dict[str, Any]:
             TranslationRecord(
                 run_id=run_id,
                 engine=str(res.get("effective_engine") or ""),
-                source_lang=payload.source_lang,
-                target_lang=payload.target_lang,
-                source_text=payload.text,
+                source_lang=source_lang,
+                target_lang=target_lang,
+                source_text=text,
                 translated_text=str(res.get("translated_text") or ""),
                 latency_ms=int(res.get("latency_ms") or 0),
             )
@@ -364,12 +612,91 @@ async def showcase_translate(payload: TranslateIn) -> dict[str, Any]:
                 vram_peak_mb=_vram_used_mb(),
             )
         )
+    return run_id
+
+
+@app.post("/api/showcase/translate")
+async def showcase_translate(
+    payload: TranslateIn, request: Request, response: Response
+) -> dict[str, Any]:
+    """AI-03: 실시간·단문 AI 번역 + 용어집 적용."""
+    sid = _resolve_session_id(request, response)
+    res = await run_in_threadpool(
+        _hub().translate,
+        payload.text,
+        source_lang=payload.source_lang,
+        target_lang=payload.target_lang,
+        engine=payload.engine,
+        glossary=payload.glossary,
+    )
+    run_id = await run_in_threadpool(
+        _save_translate_run,
+        session_id=sid,
+        source_lang=payload.source_lang,
+        target_lang=payload.target_lang,
+        text=payload.text,
+        res=res,
+    )
     return {"run_id": run_id, **res}
 
 
+def _save_translate_compare_run(
+    *,
+    session_id: str,
+    source_lang: str,
+    target_lang: str,
+    text: str,
+    res: dict[str, Any],
+) -> str:
+    results = res.get("results") or []
+    total_ms = sum(int(item.get("latency_ms") or 0) for item in results)
+    engines_label = " vs ".join(str(item.get("effective_engine") or "") for item in results)[:120]
+    run_id = uuid4().hex
+    with session_scope() as s:
+        sid = ensure_session(s, session_id)
+        s.add(
+            AiRun(
+                id=run_id,
+                session_id=sid,
+                module_type="translate_compare",
+                status="done",
+                model_name=engines_label or "compare",
+                params_json={"source_lang": source_lang, "target_lang": target_lang},
+                latency_ms=total_ms,
+                completed_at=datetime.now(UTC),
+            )
+        )
+        s.flush()
+        for item in results:
+            s.add(
+                TranslationRecord(
+                    run_id=run_id,
+                    engine=str(item.get("effective_engine") or item.get("requested_engine") or ""),
+                    source_lang=source_lang,
+                    target_lang=target_lang,
+                    source_text=text,
+                    translated_text=str(item.get("translated_text") or ""),
+                    latency_ms=int(item.get("latency_ms") or 0),
+                )
+            )
+        s.add(
+            BenchmarkMetric(
+                run_id=run_id,
+                stage="translate_compare",
+                model_name=engines_label or "compare",
+                latency_ms=total_ms,
+                vram_peak_mb=_vram_used_mb(),
+            )
+        )
+    return run_id
+
+
 @app.post("/api/showcase/translate/compare")
-async def showcase_translate_compare(payload: TranslateCompareIn) -> dict[str, Any]:
+async def showcase_translate_compare(
+    payload: TranslateCompareIn, request: Request, response: Response
+) -> dict[str, Any]:
     """AI-03: 복수 번역 엔진 지연시간·품질 나란히 비교."""
+    sid = _resolve_session_id(request, response)
     res = await run_in_threadpool(
         _hub().translate_compare,
         payload.text,
@@ -378,19 +705,31 @@ async def showcase_translate_compare(payload: TranslateCompareIn) -> dict[str, A
         engines=payload.engines,
         glossary=payload.glossary,
     )
-    return res
+    run_id = await run_in_threadpool(
+        _save_translate_compare_run,
+        session_id=sid,
+        source_lang=payload.source_lang,
+        target_lang=payload.target_lang,
+        text=payload.text,
+        res=res,
+    )
+    return {"run_id": run_id, **res}
 
 
 @app.post("/api/showcase/analyze/meeting")
-async def showcase_analyze_meeting(payload: MeetingAnalyzeIn) -> dict[str, Any]:
+async def showcase_analyze_meeting(
+    payload: MeetingAnalyzeIn, request: Request, response: Response
+) -> dict[str, Any]:
     """AI-04: 회의 종합 분석 (요약·결정·업무 후보·미해결·하이라이트)."""
+    sid = _resolve_session_id(request, response)
     res = await run_in_threadpool(
         _hub().analyze_meeting,
         [u.model_dump() for u in payload.utterances],
         mode=payload.mode,
     )
-    run_id = _save_analysis_run(
-        session_id=payload.session_id,
+    run_id = await run_in_threadpool(
+        _save_analysis_run,
+        session_id=sid,
         module_type="meeting_analysis",
         model_name=str(res.get("engine") or ""),
         latency_ms=int(res.get("latency_ms") or 0),
@@ -400,15 +739,19 @@ async def showcase_analyze_meeting(payload: MeetingAnalyzeIn) -> dict[str, Any]:
 
 
 @app.post("/api/showcase/analyze/utterance-types")
-async def showcase_utterance_types(payload: UtteranceTypeIn) -> dict[str, Any]:
+async def showcase_utterance_types(
+    payload: UtteranceTypeIn, request: Request, response: Response
+) -> dict[str, Any]:
     """AI-05: 한국어 13종 발화유형 분류기."""
+    sid = _resolve_session_id(request, response)
     res = await run_in_threadpool(
         _hub().classify_utterances,
         [u.model_dump() for u in payload.utterances],
         mode=payload.mode,
     )
-    run_id = _save_analysis_run(
-        session_id=payload.session_id,
+    run_id = await run_in_threadpool(
+        _save_analysis_run,
+        session_id=sid,
         module_type="utterance_types",
         model_name=str(res.get("engine") or ""),
         latency_ms=int(res.get("latency_ms") or 0),
@@ -418,15 +761,19 @@ async def showcase_utterance_types(payload: UtteranceTypeIn) -> dict[str, Any]:
 
 
 @app.post("/api/showcase/analyze/inefficiency")
-async def showcase_inefficiency(payload: InefficiencyIn) -> dict[str, Any]:
+async def showcase_inefficiency(
+    payload: InefficiencyIn, request: Request, response: Response
+) -> dict[str, Any]:
     """AI-06: 회의 비효율 5대 시그널 탐지 (규칙 vs bge-m3 시맨틱 비교)."""
+    sid = _resolve_session_id(request, response)
     res = await run_in_threadpool(
         _hub().analyze_inefficiencies,
         [u.model_dump() for u in payload.utterances],
         use_semantic=payload.use_semantic,
     )
-    run_id = _save_analysis_run(
-        session_id=payload.session_id,
+    run_id = await run_in_threadpool(
+        _save_analysis_run,
+        session_id=sid,
         module_type="inefficiency",
         model_name=str(res.get("engine") or ""),
         latency_ms=int(res.get("latency_ms") or 0),
@@ -436,18 +783,22 @@ async def showcase_inefficiency(payload: InefficiencyIn) -> dict[str, Any]:
 
 
 @app.post("/api/showcase/search/ask")
-async def showcase_semantic_qa(payload: SemanticQaIn) -> dict[str, Any]:
+async def showcase_semantic_qa(
+    payload: SemanticQaIn, request: Request, response: Response
+) -> dict[str, Any]:
     """AI-07: 크로스-미팅 시맨틱 검색 & 근거 강제 Q&A."""
+    sid = _resolve_session_id(request, response)
     res = await run_in_threadpool(
         _hub().semantic_qa,
         payload.question,
         payload.corpus,
         top_k=payload.top_k,
-        min_score=0.2,
+        min_score=None,
         use_llm=payload.use_llm,
     )
-    run_id = _save_analysis_run(
-        session_id=payload.session_id,
+    run_id = await run_in_threadpool(
+        _save_analysis_run,
+        session_id=sid,
         module_type="semantic_qa",
         model_name=str(res.get("embedding_engine") or ""),
         latency_ms=int(res.get("latency_ms") or 0),
@@ -457,8 +808,11 @@ async def showcase_semantic_qa(payload: SemanticQaIn) -> dict[str, Any]:
 
 
 @app.post("/api/showcase/brief/pre-meeting")
-async def showcase_pre_meeting_brief(payload: PreMeetingBriefIn) -> dict[str, Any]:
+async def showcase_pre_meeting_brief(
+    payload: PreMeetingBriefIn, request: Request, response: Response
+) -> dict[str, Any]:
     """AI-08: 회의 전 30초 브리핑."""
+    sid = _resolve_session_id(request, response)
     res = await run_in_threadpool(
         _hub().pre_meeting_brief,
         project_name=payload.project_name,
@@ -468,103 +822,93 @@ async def showcase_pre_meeting_brief(payload: PreMeetingBriefIn) -> dict[str, An
         upcoming_tasks=payload.upcoming_tasks,
         use_llm=payload.use_llm,
     )
-    return res
+    run_id = await run_in_threadpool(
+        _save_analysis_run,
+        session_id=sid,
+        module_type="pre_meeting_brief",
+        model_name=str(res.get("engine") or "rule-synthesis"),
+        latency_ms=int(res.get("latency_ms") or 0),
+        result=res,
+    )
+    return {"run_id": run_id, **res}
 
 
 @app.post("/api/showcase/draft/chat-to-task")
-async def showcase_chat_to_task(payload: ChatToTaskDraftIn) -> dict[str, Any]:
+async def showcase_chat_to_task(
+    payload: ChatToTaskDraftIn, request: Request, response: Response
+) -> dict[str, Any]:
     """AI-08: 채팅→업무 초안 자동 채우기 + 시맨틱 중복 경고."""
+    sid = _resolve_session_id(request, response)
     res = await run_in_threadpool(
         _hub().draft_task_from_chat,
         payload.message_text,
         existing_tasks=payload.existing_tasks,
         member_names=payload.member_names,
     )
-    return res
+    run_id = await run_in_threadpool(
+        _save_analysis_run,
+        session_id=sid,
+        module_type="chat_to_task",
+        model_name=str(res.get("embedding_engine") or "bge-m3"),
+        latency_ms=int(res.get("latency_ms") or 0),
+        result=res,
+    )
+    return {"run_id": run_id, **res}
+
+
+def _list_runs_for_session(sid: str, limit: int) -> list[dict[str, Any]]:
+    with session_scope() as s:
+        stmt = (
+            select(AiRun)
+            .where(AiRun.session_id == sid)
+            .order_by(AiRun.created_at.desc())
+            .limit(limit)
+        )
+        rows = s.scalars(stmt).all()
+        return [
+            {
+                "id": r.id,
+                "session_id": r.session_id,
+                "module_type": r.module_type,
+                "status": r.status,
+                "model_name": r.model_name,
+                "audio_duration_sec": r.audio_duration_sec,
+                "latency_ms": r.latency_ms,
+                "rtf": r.rtf,
+                "created_at": _iso_utc(r.created_at),
+            }
+            for r in rows
+        ]
 
 
 @app.get("/api/showcase/runs")
-def showcase_list_runs(
-    session_id: str | None = None,
+async def showcase_list_runs(
+    request: Request,
+    response: Response,
     limit: int = Query(default=25, ge=1, le=100),
 ) -> dict[str, Any]:
-    """최근 AI 실행 이력 및 벤치마크 지연시간 조회."""
-    with session_scope() as s:
-        stmt = select(AiRun).order_by(AiRun.created_at.desc()).limit(limit)
-        if session_id:
-            stmt = stmt.where(AiRun.session_id == session_id)
-        rows = s.scalars(stmt).all()
-        return {
-            "runs": [
-                {
-                    "id": r.id,
-                    "session_id": r.session_id,
-                    "module_type": r.module_type,
-                    "status": r.status,
-                    "model_name": r.model_name,
-                    "audio_duration_sec": r.audio_duration_sec,
-                    "latency_ms": r.latency_ms,
-                    "rtf": r.rtf,
-                    "created_at": r.created_at.isoformat() if r.created_at else None,
-                }
-                for r in rows
-            ]
-        }
+    """현재 세션의 최근 AI 실행 이력 및 벤치마크 지연시간 조회 (QA-P1-06)."""
+    sid = _resolve_session_id(request, response)
+    runs = await run_in_threadpool(_list_runs_for_session, sid, limit)
+    return {"runs": runs}
 
 
-@app.get("/api/showcase/runs/{run_id}/export")
-def showcase_export_run(
-    run_id: str,
-    fmt: str = Query(default="json", pattern="^(srt|md|json)$"),
-):
-    """저장된 AI 실행 결과를 SRT / Markdown / JSON 으로 내보낸다."""
+def _load_run_bundle(run_id: str, sid: str) -> dict[str, Any] | None:
     with session_scope() as s:
         run = s.get(AiRun, run_id)
-        if run is None:
-            raise HTTPException(404, "실행 기록을 찾을 수 없습니다")
+        if run is None or run.session_id != sid:
+            return None
         segs = s.scalars(
             select(TranscriptSegment)
             .where(TranscriptSegment.run_id == run_id)
             .order_by(TranscriptSegment.seq_index.asc())
         ).all()
+        translations = s.scalars(
+            select(TranslationRecord).where(TranslationRecord.run_id == run_id)
+        ).all()
         artifacts = s.scalars(
             select(AnalysisArtifact).where(AnalysisArtifact.run_id == run_id)
         ).all()
-
-        if fmt == "srt":
-            blocks = [
-                f"{idx + 1}\n{_format_srt_ts(seg.start_sec)} --> "
-                f"{_format_srt_ts(max(seg.start_sec + 0.5, seg.end_sec))}\n"
-                f"[{seg.speaker_label}] {seg.text}"
-                for idx, seg in enumerate(segs)
-            ]
-            return PlainTextResponse(
-                "\n\n".join(blocks),
-                media_type="text/plain; charset=utf-8",
-                headers={"Content-Disposition": f'attachment; filename="{run_id}.srt"'},
-            )
-        if fmt == "md":
-            lines = [
-                f"# TeamFlow AI Showcase 결과 ({run.module_type})",
-                f"- 모델: `{run.model_name}` · 지연: `{run.latency_ms}ms`",
-                "",
-            ]
-            if segs:
-                lines.append("## 전사 내용")
-                for seg in segs:
-                    lines.append(
-                        f"- **[{seg.start_sec:.1f}s] {seg.speaker_label}**: {seg.text}"
-                    )
-            for art in artifacts:
-                lines.append(f"\n## 분석 결과 ({art.artifact_type})")
-                lines.append("```json")
-                lines.append(json.dumps(art.result_json, ensure_ascii=False, indent=2))
-                lines.append("```")
-            return PlainTextResponse(
-                "\n".join(lines),
-                media_type="text/markdown; charset=utf-8",
-                headers={"Content-Disposition": f'attachment; filename="{run_id}.md"'},
-            )
         return {
             "run": {
                 "id": run.id,
@@ -572,6 +916,7 @@ def showcase_export_run(
                 "model_name": run.model_name,
                 "latency_ms": run.latency_ms,
                 "rtf": run.rtf,
+                "created_at": _iso_utc(run.created_at),
             },
             "segments": [
                 {
@@ -584,14 +929,286 @@ def showcase_export_run(
                 }
                 for seg in segs
             ],
-            "artifacts": [art.result_json for art in artifacts],
+            "translations": [
+                {
+                    "engine": tr.engine,
+                    "source_lang": tr.source_lang,
+                    "target_lang": tr.target_lang,
+                    "source_text": tr.source_text,
+                    "translated_text": tr.translated_text,
+                    "latency_ms": tr.latency_ms,
+                }
+                for tr in translations
+            ],
+            "artifacts": [
+                {"type": art.artifact_type, "result": art.result_json} for art in artifacts
+            ],
         }
+
+
+@app.get("/api/showcase/runs/{run_id}")
+async def showcase_get_run(
+    run_id: str, request: Request, response: Response
+) -> dict[str, Any]:
+    """현재 세션의 단일 실행 상세 조회 (히스토리 드로어/모달용)."""
+    sid = _resolve_session_id(request, response)
+    bundle = await run_in_threadpool(_load_run_bundle, run_id, sid)
+    if bundle is None:
+        raise HTTPException(404, "실행 기록을 찾을 수 없습니다.")
+    return bundle
+
+
+@app.get("/api/showcase/runs/{run_id}/export")
+async def showcase_export_run(
+    run_id: str,
+    request: Request,
+    response: Response,
+    fmt: str = Query(default="json", pattern="^(srt|md|json)$"),
+):
+    """저장된 AI 실행 결과를 SRT / Markdown / JSON 으로 내보낸다."""
+    sid = _resolve_session_id(request, response)
+    bundle = await run_in_threadpool(_load_run_bundle, run_id, sid)
+    if bundle is None:
+        raise HTTPException(404, "실행 기록을 찾을 수 없습니다.")
+
+    run = bundle["run"]
+    segs = bundle["segments"]
+    translations = bundle["translations"]
+    artifacts = bundle["artifacts"]
+
+    if fmt == "srt":
+        if not segs:
+            raise HTTPException(
+                400, "이 실행 기록에는 SRT로 내보낼 음성 자막 구간이 없습니다."
+            )
+        blocks = [
+            f"{idx + 1}\n{_format_srt_ts(seg['start_sec'])} --> "
+            f"{_format_srt_ts(max(seg['start_sec'] + 0.5, seg['end_sec']))}\n"
+            f"[{seg['speaker']}] {seg['text']}"
+            for idx, seg in enumerate(segs)
+        ]
+        return PlainTextResponse(
+            "\n\n".join(blocks),
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{run_id}.srt"'},
+        )
+    if fmt == "md":
+        lines = [
+            f"# TeamFlow AI Showcase 결과 ({run['module_type']})",
+            f"- 모델: `{run['model_name']}` · 지연: `{run['latency_ms']}ms`",
+            "",
+        ]
+        if segs:
+            lines.append("## 전사 내용")
+            for seg in segs:
+                lines.append(
+                    f"- **[{seg['start_sec']:.1f}s] {seg['speaker']}**: {seg['text']}"
+                )
+        if translations:
+            lines.append("\n## 번역 결과")
+            for tr in translations:
+                lines.append(
+                    f"- **[{tr['engine']}] ({tr['source_lang']} → {tr['target_lang']}, "
+                    f"{tr['latency_ms']}ms)**"
+                )
+                lines.append(f"  - 원문: {tr['source_text']}")
+                lines.append(f"  - 번역: {tr['translated_text']}")
+        for art in artifacts:
+            lines.append(f"\n## 분석 결과 ({art['type']})")
+            lines.append(_safe_md_json_block(art["result"]))
+        return PlainTextResponse(
+            "\n".join(lines),
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{run_id}.md"'},
+        )
+    return JSONResponse(
+        content={
+            "run": run,
+            "segments": segs,
+            "translations": translations,
+            "artifacts": [a["result"] for a in artifacts],
+        },
+        headers={"Content-Disposition": f'attachment; filename="{run_id}.json"'},
+    )
+
+
+def _save_live_caption_run(
+    *,
+    session_id: str,
+    model_name: str,
+    final_segments: list[dict[str, Any]],
+) -> str | None:
+    if not final_segments:
+        return None
+    avg_ms = round(
+        sum(int(s.get("latency_ms") or 0) for s in final_segments) / len(final_segments)
+    )
+    run_id = uuid4().hex
+    with session_scope() as s:
+        sid = ensure_session(s, session_id)
+        s.add(
+            AiRun(
+                id=run_id,
+                session_id=sid,
+                module_type="live_caption",
+                status="done",
+                model_name=model_name,
+                latency_ms=avg_ms,
+                completed_at=datetime.now(UTC),
+            )
+        )
+        s.flush()
+        for idx, seg in enumerate(final_segments):
+            s.add(
+                TranscriptSegment(
+                    run_id=run_id,
+                    seq_index=idx,
+                    speaker_label="마이크",
+                    start_sec=float(seg.get("start_sec", idx * 2.0)),
+                    end_sec=float(seg.get("end_sec", idx * 2.0 + 1.8)),
+                    source_lang=str(seg.get("language", "ko")),
+                    text=str(seg.get("text", "")),
+                    confidence=float(seg.get("confidence", 0.9)),
+                )
+            )
+        s.add(
+            BenchmarkMetric(
+                run_id=run_id,
+                stage="live_caption",
+                model_name=model_name,
+                latency_ms=avg_ms,
+                vram_peak_mb=_vram_used_mb(),
+            )
+        )
+    return run_id
 
 
 @app.websocket("/api/showcase/ws/live-caption")
 async def showcase_ws_live_caption(websocket: WebSocket) -> None:
-    """AI-02: 독립 AI Showcase 실시간 마이크 자막 + 즉시 번역 WebSocket."""
+    """AI-02: 독립 AI Showcase 실시간 마이크 자막 + 즉시 번역 WebSocket.
+
+    실제 GPU 운영 모드에서는 공유 AI 허브(`:8830/v1/ws/live-caption`)로 프록시해
+    Showcase 프로세스(:8820)가 GPU 모델을 중복 적재하지 않도록 보장한다 (CAP-007).
+    """
+    if not _is_origin_allowed(
+        websocket.headers.get("origin"), websocket.headers.get("host")
+    ):
+        await websocket.close(code=1008, reason="허용되지 않은 Origin")
+        return
+
+    sid = _verify_session_cookie(websocket.cookies.get(SESSION_COOKIE_NAME)) or uuid4().hex
     await websocket.accept()
+
+    hub = _hub()
+    final_segments: list[dict[str, Any]] = []
+    active_engine = websocket.query_params.get("asr_engine") or "faster-whisper"
+    started_mono = time.monotonic()
+
+    # 1) 공유 AI 허브(:8830) WebSocket 프록시 (실모델 단일 GPU 소유권 보장)
+    if not hub.prefer_inprocess:
+        try:
+            import websockets
+
+            qs = urlencode(
+                {
+                    "source_lang": websocket.query_params.get("source_lang", "auto"),
+                    "target_lang": websocket.query_params.get("target_lang", "none"),
+                    "asr_engine": active_engine,
+                    "translation_engine": websocket.query_params.get(
+                        "translation_engine", ""
+                    ),
+                }
+            )
+            hub_ws_url = f"{hub.ws_url('/v1/ws/live-caption')}?{qs}"
+            extra_headers = hub.ws_headers() or None
+            async with websockets.connect(
+                hub_ws_url,
+                additional_headers=extra_headers,
+                open_timeout=5.0,
+                max_size=2 * 1024 * 1024,
+            ) as upstream:
+
+                async def _client_to_hub() -> None:
+                    nonlocal active_engine
+                    while True:
+                        frame = await websocket.receive()
+                        if frame.get("type") == "websocket.disconnect":
+                            break
+                        if frame.get("bytes") is not None:
+                            await upstream.send(frame["bytes"])
+                        elif frame.get("text") is not None:
+                            try:
+                                parsed = json.loads(frame["text"])
+                                if isinstance(parsed, dict) and parsed.get("asr_engine"):
+                                    active_engine = str(parsed["asr_engine"])
+                            except json.JSONDecodeError:
+                                pass
+                            await upstream.send(frame["text"])
+
+                async def _hub_to_client() -> None:
+                    async for raw in upstream:
+                        if isinstance(raw, bytes):
+                            await websocket.send_bytes(raw)
+                        else:
+                            try:
+                                parsed = json.loads(raw)
+                                if (
+                                    isinstance(parsed, dict)
+                                    and parsed.get("type") == "caption.final"
+                                    and str(parsed.get("text") or "").strip()
+                                ):
+                                    elapsed = round(time.monotonic() - started_mono, 2)
+                                    final_segments.append(
+                                        {
+                                            "text": str(parsed.get("text")),
+                                            "language": str(parsed.get("language") or "ko"),
+                                            "latency_ms": int(parsed.get("latency_ms") or 0),
+                                            "start_sec": max(0.0, elapsed - 2.0),
+                                            "end_sec": elapsed,
+                                        }
+                                    )
+                            except json.JSONDecodeError:
+                                pass
+                            await websocket.send_text(raw)
+
+                tasks = [
+                    asyncio.create_task(_client_to_hub()),
+                    asyncio.create_task(_hub_to_client()),
+                ]
+                done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for p in pending:
+                    p.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await p
+                for d in done:
+                    with contextlib.suppress(WebSocketDisconnect, Exception):
+                        d.result()
+        except WebSocketDisconnect:
+            pass
+        except Exception as exc:
+            logger.warning("Showcase 실시간 자막 허브 프록시 오류: %s", exc)
+            with contextlib.suppress(Exception):
+                await websocket.send_json(
+                    {
+                        "type": "caption.error",
+                        "message": (
+                            "AI 허브(:8830) 실시간 자막 연결에 실패했습니다. "
+                            "잠시 후 다시 시도해 주세요."
+                        ),
+                    }
+                )
+        finally:
+            if final_segments:
+                with contextlib.suppress(Exception):
+                    await run_in_threadpool(
+                        _save_live_caption_run,
+                        session_id=sid,
+                        model_name=active_engine,
+                        final_segments=final_segments,
+                    )
+        return
+
+    # 2) 테스트/가짜 모드(`TEAMFLOW_AI_FAKE=1` / pytest) 인프로세스 폴백
     session = StreamingAsrSession(session_id=f"sc-{uuid4().hex[:8]}")
     target_lang = websocket.query_params.get("target_lang", "none")
     translation_engine: str | None = websocket.query_params.get("translation_engine") or None
@@ -615,16 +1232,27 @@ async def showcase_ws_live_caption(websocket: WebSocket) -> None:
         translation_ms = 0
         src = str(ev_dict.get("language") or "ko")
         text = str(ev_dict.get("text") or "").strip()
-        if is_final and text and target_lang and target_lang != "none" and target_lang != src:
-            tr = await run_in_threadpool(
-                _hub().translate,
-                text,
-                source_lang=src,
-                target_lang=target_lang,
-                engine=translation_engine,
+        if is_final and text:
+            elapsed = round(time.monotonic() - started_mono, 2)
+            final_segments.append(
+                {
+                    "text": text,
+                    "language": src,
+                    "latency_ms": int(ev_dict.get("latency_ms") or 0),
+                    "start_sec": max(0.0, elapsed - 1.5),
+                    "end_sec": elapsed,
+                }
             )
-            translations[target_lang] = str(tr.get("translated_text") or "")
-            translation_ms = int(tr.get("latency_ms") or 0)
+            if target_lang and target_lang != "none" and target_lang != src:
+                tr = await run_in_threadpool(
+                    hub.translate,
+                    text,
+                    source_lang=src,
+                    target_lang=target_lang,
+                    engine=translation_engine,
+                )
+                translations[target_lang] = str(tr.get("translated_text") or "")
+                translation_ms = int(tr.get("latency_ms") or 0)
         await websocket.send_json(
             {
                 "type": "caption.final" if is_final else "caption.partial",
@@ -678,6 +1306,24 @@ async def showcase_ws_live_caption(websocket: WebSocket) -> None:
                     await _send_event(ev.to_dict(), is_final=(ev.status == "final"))
     except WebSocketDisconnect:
         pass
+    except Exception as exc:
+        logger.warning("Showcase 실시간 자막 오류: %s", exc)
+        with contextlib.suppress(Exception):
+            await websocket.send_json(
+                {
+                    "type": "caption.error",
+                    "message": "실시간 자막 처리 중 오류가 발생했습니다.",
+                }
+            )
+    finally:
+        if final_segments:
+            with contextlib.suppress(Exception):
+                await run_in_threadpool(
+                    _save_live_caption_run,
+                    session_id=sid,
+                    model_name=session.engine,
+                    final_segments=final_segments,
+                )
 
 
 def _save_analysis_run(

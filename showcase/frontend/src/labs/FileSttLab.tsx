@@ -1,10 +1,23 @@
-import { useRef, useState } from 'react';
-import { showcaseApi } from '../api.ts';
+import { useEffect, useRef, useState } from 'react';
+import { isAbortError, showcaseApi } from '../api.ts';
+import { InferenceLoadingCard } from '../components/InferenceLoadingCard.tsx';
+import { fmtLatency, labelEngine, LANGUAGE_OPTIONS } from '../labels.ts';
+
+const MAX_BYTES = 100 * 1024 * 1024;
+const ALLOWED_EXT = /\.(wav|mp3|m4a|webm|ogg|flac)$/i;
 
 interface Props {
   sampleAudioFiles: string[];
   onRunComplete: () => void;
-  onSendToAnalysis: (utterances: Array<{ id: number; speaker: string; text: string; start_sec: number; end_sec: number }>) => void;
+  onSendToAnalysis: (
+    utterances: Array<{
+      id: number;
+      speaker: string;
+      text: string;
+      start_sec: number;
+      end_sec: number;
+    }>,
+  ) => void;
 }
 
 export function FileSttLab({ sampleAudioFiles, onRunComplete, onSendToAnalysis }: Props) {
@@ -15,40 +28,108 @@ export function FileSttLab({ sampleAudioFiles, onRunComplete, onSendToAnalysis }
   const [diarize, setDiarize] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<Awaited<ReturnType<typeof showcaseApi.sttFile>> | null>(null);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof showcaseApi.sttFile>> | null>(
+    null,
+  );
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [audioIsBlob, setAudioIsBlob] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const blobUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!presetAudio && sampleAudioFiles[0]) {
+      setPresetAudio(sampleAudioFiles[0]);
+    }
+  }, [presetAudio, sampleAudioFiles]);
+
+  // SCFE-006: 언마운트 시 ObjectURL 메모리 누수 정리 + 진행 중 요청 취소
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+      if (blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
+        blobUrlRef.current = null;
+      }
+    },
+    [],
+  );
 
   const pickFile = (picked: File | null) => {
+    setError(null);
+    if (picked) {
+      if (!ALLOWED_EXT.test(picked.name)) {
+        setError('지원하지 않는 파일 형식입니다 (WAV · MP3 · M4A · WebM · OGG · FLAC).');
+        return;
+      }
+      if (picked.size === 0) {
+        setError('비어 있는 오디오 파일입니다.');
+        return;
+      }
+      if (picked.size > MAX_BYTES) {
+        setError('오디오 파일 크기가 100MB 상한을 초과했습니다.');
+        return;
+      }
+    }
+    if (blobUrlRef.current) {
+      URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = null;
+    }
     setFile(picked);
-    if (audioUrl) URL.revokeObjectURL(audioUrl);
-    setAudioUrl(picked ? URL.createObjectURL(picked) : null);
+    if (picked) {
+      const nextUrl = URL.createObjectURL(picked);
+      blobUrlRef.current = nextUrl;
+      setAudioUrl(nextUrl);
+      setAudioIsBlob(true);
+    } else {
+      setAudioUrl(null);
+      setAudioIsBlob(false);
+    }
   };
 
   const runStt = async (useSample?: string) => {
+    if (busy) return;
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setBusy(true);
     setError(null);
     try {
       const form = new FormData();
       if (useSample) {
         form.append('preset_audio', useSample);
+        // SCFE-006: 샘플 오디오도 구간 클릭 재생이 가능하도록 <audio> 연결
+        if (blobUrlRef.current) {
+          URL.revokeObjectURL(blobUrlRef.current);
+          blobUrlRef.current = null;
+        }
+        setFile(null);
+        setAudioUrl(showcaseApi.sampleAudioUrl(useSample));
+        setAudioIsBlob(false);
       } else if (file) {
         form.append('file', file);
       } else if (presetAudio) {
         form.append('preset_audio', presetAudio);
+        if (!audioIsBlob) {
+          setAudioUrl(showcaseApi.sampleAudioUrl(presetAudio));
+        }
       } else {
         throw new Error('오디오 파일을 선택하거나 샘플을 실행해 주세요.');
       }
       form.append('engine', engine);
       form.append('language', language);
       form.append('diarize', String(diarize));
-      const res = await showcaseApi.sttFile(form);
+      const res = await showcaseApi.sttFile(form, ctrl.signal);
       setResult(res);
       onRunComplete();
     } catch (e) {
-      setError(e instanceof Error ? e.message : '전사에 실패했습니다.');
+      if (isAbortError(e)) return;
+      setError(e instanceof Error ? e.message : '텍스트 변환에 실패했습니다.');
     } finally {
+      if (abortRef.current === ctrl) {
+        abortRef.current = null;
+      }
       setBusy(false);
     }
   };
@@ -63,40 +144,70 @@ export function FileSttLab({ sampleAudioFiles, onRunComplete, onSendToAnalysis }
     <>
       <div className="stage__head">
         <div>
-          <h1 className="stage__title">음성 파일 전사 · 화자분리</h1>
-          <p className="stage__sub">오디오 업로드 → 로컬 RTX 4090 텍스트 추출 + 화자 자동 구분</p>
+          <h1 className="stage__title">음성 파일 텍스트 변환 · 발언자 구분</h1>
+          <p className="stage__sub">오디오 업로드 → 로컬 GPU 텍스트 추출과 발언자 자동 구분</p>
         </div>
         {result && (
           <div className="row">
-            <a className="btn btn--sm" href={`/api/showcase/runs/${result.run_id}/export?fmt=srt`}>
-              SRT
-            </a>
-            <a className="btn btn--sm" href={`/api/showcase/runs/${result.run_id}/export?fmt=md`}>
-              Markdown
-            </a>
-            <button
-              type="button"
-              className="btn btn--primary btn--sm"
-              onClick={() =>
-                onSendToAnalysis(
-                  result.segments.map((s) => ({
-                    id: s.seq + 1,
-                    speaker: s.speaker,
-                    text: s.text,
-                    start_sec: s.start_sec,
-                    end_sec: s.end_sec,
-                  })),
-                )
-              }
+            {result.segments.length > 0 && (
+              <a
+                className="btn btn--sm"
+                href={`/api/showcase/runs/${result.run_id}/export?fmt=srt`}
+                download={`${result.run_id}.srt`}
+              >
+                자막 파일 (.srt)
+              </a>
+            )}
+            <a
+              className="btn btn--sm"
+              href={`/api/showcase/runs/${result.run_id}/export?fmt=md`}
+              download={`${result.run_id}.md`}
             >
-              회의 분석으로 보내기 →
-            </button>
+              문서 파일 (.md)
+            </a>
+            <a
+              className="btn btn--sm"
+              href={`/api/showcase/runs/${result.run_id}/export?fmt=json`}
+              download={`${result.run_id}.json`}
+            >
+              JSON
+            </a>
+            {result.segments.length > 0 && (
+              <button
+                type="button"
+                className="btn btn--primary btn--sm"
+                onClick={() =>
+                  onSendToAnalysis(
+                    result.segments.map((s) => ({
+                      id: s.seq + 1,
+                      speaker: s.speaker,
+                      text: s.text,
+                      start_sec: s.start_sec,
+                      end_sec: s.end_sec,
+                    })),
+                  )
+                }
+              >
+                회의 분석으로 보내기 →
+              </button>
+            )}
           </div>
         )}
       </div>
 
       <div className="card">
-        <div
+        <input
+          ref={inputRef}
+          type="file"
+          hidden
+          accept=".wav,.mp3,.m4a,.webm,.ogg,.flac"
+          onChange={(e) => {
+            pickFile(e.target.files?.[0] ?? null);
+            e.target.value = '';
+          }}
+        />
+        <button
+          type="button"
           className="dropzone"
           onClick={() => inputRef.current?.click()}
           onDragOver={(e) => e.preventDefault()}
@@ -106,46 +217,46 @@ export function FileSttLab({ sampleAudioFiles, onRunComplete, onSendToAnalysis }
             if (f) pickFile(f);
           }}
         >
-          <input
-            ref={inputRef}
-            type="file"
-            hidden
-            accept=".wav,.mp3,.m4a,.webm,.ogg,.flac"
-            onChange={(e) => pickFile(e.target.files?.[0] ?? null)}
-          />
           <strong>{file ? file.name : '오디오 파일을 끌어놓거나 클릭하여 선택'}</strong>
           <span className="muted" style={{ fontSize: 12 }}>
-            WAV · MP3 · M4A · WebM · OGG (최대 100MB)
+            WAV · MP3 · M4A · WebM · OGG · FLAC (최대 100MB)
           </span>
-        </div>
+        </button>
 
         <div className="row">
-          <select
-            className="select"
-            aria-label="전사 엔진"
-            value={engine}
-            onChange={(e) => setEngine(e.target.value as 'faster-whisper' | 'qwen3')}
-          >
-            <option value="faster-whisper">faster-whisper large-v3-turbo (초고속)</option>
-            <option value="qwen3">Qwen3-ASR-1.7B (한국어 정밀)</option>
-          </select>
+          <label className="field-inline" htmlFor="stt-engine">
+            <span className="field-inline__label">인식 엔진</span>
+            <select
+              id="stt-engine"
+              className="select"
+              value={engine}
+              onChange={(e) => setEngine(e.target.value as 'faster-whisper' | 'qwen3')}
+            >
+              <option value="faster-whisper">faster-whisper turbo (초고속)</option>
+              <option value="qwen3">Qwen3-ASR-1.7B (한국어 정밀)</option>
+            </select>
+          </label>
 
-          <select
-            className="select"
-            aria-label="음성 언어"
-            value={language}
-            onChange={(e) => setLanguage(e.target.value)}
-          >
-            <option value="auto">자동 감지</option>
-            <option value="ko">한국어</option>
-            <option value="en">English</option>
-            <option value="ja">日本語</option>
-            <option value="zh">中文</option>
-          </select>
+          <label className="field-inline" htmlFor="stt-lang">
+            <span className="field-inline__label">음성 언어</span>
+            <select
+              id="stt-lang"
+              className="select"
+              value={language}
+              onChange={(e) => setLanguage(e.target.value)}
+            >
+              <option value="auto">자동 감지</option>
+              {LANGUAGE_OPTIONS.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+          </label>
 
           <label className="row" style={{ gap: 6, fontSize: 13 }}>
             <input type="checkbox" checked={diarize} onChange={(e) => setDiarize(e.target.checked)} />
-            화자분리 (pyannote 3.1)
+            발언자 자동 구분
           </label>
 
           <button
@@ -154,7 +265,7 @@ export function FileSttLab({ sampleAudioFiles, onRunComplete, onSendToAnalysis }
             disabled={busy || (!file && !presetAudio)}
             onClick={() => void runStt()}
           >
-            {busy ? '전사 중…' : '전사 실행'}
+            {busy ? '변환 중…' : '텍스트 변환 실행'}
           </button>
 
           {sampleAudioFiles.length > 0 && (
@@ -173,39 +284,82 @@ export function FileSttLab({ sampleAudioFiles, onRunComplete, onSendToAnalysis }
         </div>
 
         {audioUrl && <audio ref={audioRef} controls src={audioUrl} style={{ width: '100%' }} />}
-        {error && <div className="err-box">{error}</div>}
+        <div role="alert" aria-live="assertive" className="alert-slot">
+          {error && <div className="err-box">{error}</div>}
+        </div>
       </div>
 
-      {result && (
+      {busy && (
+        <InferenceLoadingCard
+          label="오디오 텍스트 변환 중…"
+          onCancel={() => abortRef.current?.abort()}
+        />
+      )}
+
+      {result && !busy && (
         <div className="card">
           <div className="row" style={{ justifyContent: 'space-between' }}>
             <div className="row">
-              <span className="badge badge--accent">{result.engine}</span>
-              <span className="badge mono">{result.duration_sec}s 오디오</span>
-              <span className="badge badge--ok mono">{result.latency_ms}ms (RTF {result.rtf})</span>
-              <span className="badge">화자 {result.speakers.length}명</span>
+              <span className="badge badge--accent">{labelEngine(result.engine)}</span>
+              <span className="badge mono">{result.duration_sec}초 오디오</span>
+              <span
+                className={`badge mono ${
+                  result.rtf < 1 ? 'badge--ok' : result.rtf <= 2 ? 'badge--warn' : 'badge--danger'
+                }`}
+                title="실시간 배속(RTF): 1.0 미만이면 오디오 길이보다 빠르게 처리됨"
+              >
+                {fmtLatency(result.latency_ms)} · 배속 {result.rtf.toFixed(2)}x
+              </span>
+              <span className="badge">발언자 {result.speakers.length}명</span>
             </div>
           </div>
 
-          <div className="seg-list">
-            {result.segments.map((seg) => (
-              <div
-                key={seg.seq}
-                className="seg-row"
-                style={{ cursor: audioUrl ? 'pointer' : 'default' }}
-                onClick={() => jumpTo(seg.start_sec)}
-              >
-                <div className="seg-row__head">
-                  <span className="badge badge--accent">{seg.speaker}</span>
-                  <span className="mono muted">
-                    {seg.start_sec.toFixed(1)}s – {seg.end_sec.toFixed(1)}s · 신뢰도{' '}
-                    {Math.round(seg.confidence * 100)}%
-                  </span>
-                </div>
-                <p className="seg-row__text">{seg.text}</p>
-              </div>
-            ))}
-          </div>
+          {diarize && !result.diarization_used && (
+            <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+              {result.diarization_note ||
+                '발언자 분리 모델이 비활성화되어 단일 발언자로 표시되었습니다.'}
+            </p>
+          )}
+
+          {result.segments.length === 0 ? (
+            <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+              인식된 음성 발언 구간이 없습니다. 오디오에 말소리가 포함되어 있는지 확인해 주세요.
+            </p>
+          ) : (
+            <div className="seg-list">
+              {result.segments.map((seg) =>
+                audioUrl ? (
+                  <button
+                    key={seg.seq}
+                    type="button"
+                    className="seg-row seg-row--btn"
+                    onClick={() => jumpTo(seg.start_sec)}
+                    aria-label={`${seg.speaker} ${seg.start_sec.toFixed(1)}초 구간 재생`}
+                  >
+                    <div className="seg-row__head">
+                      <span className="badge badge--accent">{seg.speaker}</span>
+                      <span className="mono muted">
+                        {seg.start_sec.toFixed(1)}s – {seg.end_sec.toFixed(1)}s · 신뢰도{' '}
+                        {Math.round(seg.confidence * 100)}%
+                      </span>
+                    </div>
+                    <p className="seg-row__text">{seg.text}</p>
+                  </button>
+                ) : (
+                  <div key={seg.seq} className="seg-row">
+                    <div className="seg-row__head">
+                      <span className="badge badge--accent">{seg.speaker}</span>
+                      <span className="mono muted">
+                        {seg.start_sec.toFixed(1)}s – {seg.end_sec.toFixed(1)}s · 신뢰도{' '}
+                        {Math.round(seg.confidence * 100)}%
+                      </span>
+                    </div>
+                    <p className="seg-row__text">{seg.text}</p>
+                  </div>
+                ),
+              )}
+            </div>
+          )}
         </div>
       )}
     </>

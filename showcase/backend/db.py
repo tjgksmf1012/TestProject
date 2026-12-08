@@ -9,6 +9,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import Engine, create_engine, event
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from showcase.backend.models import ShowcaseBase, ShowcaseSession
@@ -26,6 +28,10 @@ def _sqlite_pragmas(dbapi_conn, _conn_record) -> None:
     try:
         cur.execute("PRAGMA foreign_keys=ON")
         cur.execute("PRAGMA busy_timeout=5000")
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.execute("PRAGMA synchronous=NORMAL")
+    except Exception:
+        pass
     finally:
         cur.close()
 
@@ -47,6 +53,8 @@ def get_upload_dir() -> Path:
 
 def configure_db(engine: Engine) -> None:
     global _engine, _session_factory
+    if engine.dialect.name == "sqlite" and not event.contains(engine, "connect", _sqlite_pragmas):
+        event.listen(engine, "connect", _sqlite_pragmas)
     _engine = engine
     ShowcaseBase.metadata.create_all(engine)
     _session_factory = sessionmaker(bind=engine, expire_on_commit=False)
@@ -81,17 +89,27 @@ def session_scope() -> Iterator[Session]:
 
 
 def ensure_session(session: Session, session_id: str, label: str = "AI 체험 세션") -> str:
+    """동시 요청에서도 UNIQUE 충돌 없이 세션을 원자적으로 보장한다."""
     sid = session_id.strip()[:64] or "default"
+    expires_at = datetime.now(UTC) + timedelta(days=7)
+    bind = session.get_bind()
+    if bind is not None and bind.dialect.name == "sqlite":
+        stmt = (
+            sqlite_insert(ShowcaseSession)
+            .values(id=sid, label=label, expires_at=expires_at)
+            .on_conflict_do_nothing(index_elements=["id"])
+        )
+        session.execute(stmt)
+        return sid
     row = session.get(ShowcaseSession, sid)
     if row is None:
-        row = ShowcaseSession(
-            id=sid,
-            label=label,
-            expires_at=datetime.now(UTC) + timedelta(days=7),
-        )
-        session.add(row)
-        session.flush()
-    return row.id
+        try:
+            with session.begin_nested():
+                session.add(ShowcaseSession(id=sid, label=label, expires_at=expires_at))
+                session.flush()
+        except IntegrityError:
+            pass
+    return sid
 
 
 def purge_expired_uploads(*, max_age_hours: int = 24) -> int:

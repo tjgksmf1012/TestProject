@@ -19,6 +19,7 @@ export interface GpuStatus {
     idle_sec: number;
   }>;
   via_hub?: boolean;
+  hub_status?: 'connected' | 'busy' | 'offline' | 'inprocess' | string;
 }
 
 export interface RunSummary {
@@ -30,15 +31,93 @@ export interface RunSummary {
   created_at: string | null;
 }
 
+export interface RunDetailBundle {
+  run: {
+    id: string;
+    module_type: string;
+    model_name: string;
+    latency_ms: number;
+    rtf: number | null;
+    created_at: string | null;
+  };
+  segments: Array<{
+    seq: number;
+    speaker: string;
+    start_sec: number;
+    end_sec: number;
+    text: string;
+    confidence: number;
+  }>;
+  translations: Array<{
+    engine: string;
+    source_lang: string;
+    target_lang: string;
+    source_text: string;
+    translated_text: string;
+    latency_ms: number;
+  }>;
+  artifacts: Array<{
+    type: string;
+    result: Record<string, unknown>;
+  }>;
+}
+
+interface ValidationErrorItem {
+  loc?: Array<string | number>;
+  msg?: string;
+}
+
+function formatErrorDetail(detail: unknown, status: number): string {
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail.trim();
+  }
+  // SCFE-001 (P0): FastAPI 422 배열 detail 이 [object Object] 로 노출되지 않도록 포맷
+  if (Array.isArray(detail) && detail.length > 0) {
+    const parts = (detail as ValidationErrorItem[])
+      .slice(0, 3)
+      .map((item) => {
+        if (!item || typeof item !== 'object') return String(item);
+        const field = Array.isArray(item.loc)
+          ? item.loc.filter((seg) => seg !== 'body').join('.')
+          : '';
+        const msg = typeof item.msg === 'string' ? item.msg : '유효하지 않은 값';
+        return field ? `${field}: ${msg}` : msg;
+      })
+      .filter(Boolean);
+    if (parts.length > 0) {
+      return `입력값을 확인해 주세요 (${parts.join(' · ')})`;
+    }
+  }
+  if (detail && typeof detail === 'object') {
+    const msg = (detail as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg.trim()) return msg.trim();
+  }
+  if (status === 413) return '업로드 파일 크기가 100MB 상한을 초과했습니다.';
+  if (status === 503 || status === 504) {
+    return '로컬 AI 허브가 응답하지 않거나 추론이 지연되고 있습니다. 잠시 후 다시 시도해 주세요.';
+  }
+  return `요청에 실패했습니다 (HTTP ${status})`;
+}
+
+export function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
+}
+
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  let res: Response;
+  try {
+    res = await fetch(url, init);
+  } catch (err) {
+    if (isAbortError(err)) throw err;
+    throw new Error('서버에 연결할 수 없습니다. 로컬 Showcase 서버 상태를 확인해 주세요.');
+  }
   if (!res.ok) {
-    let msg = `요청 실패 (${res.status})`;
+    let msg = formatErrorDetail(null, res.status);
     try {
-      const data = (await res.json()) as { detail?: string };
-      if (data.detail) msg = data.detail;
+      const data = (await res.json()) as { detail?: unknown };
+      msg = formatErrorDetail(data?.detail, res.status);
     } catch {
-      /* ignore */
+      /* ignore non-JSON body */
     }
     throw new Error(msg);
   }
@@ -46,22 +125,28 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const showcaseApi = {
-  gpuStatus: () => req<GpuStatus>('/api/showcase/gpu/status'),
-  gpuUnload: (slot: string | null = null) =>
+  sampleAudioUrl: (filename: string) =>
+    `/api/showcase/samples/${encodeURIComponent(filename)}`,
+  gpuStatus: (signal?: AbortSignal) => req<GpuStatus>('/api/showcase/gpu/status', { signal }),
+  gpuUnload: (slot: string | null = null, signal?: AbortSignal) =>
     req<GpuStatus>('/api/showcase/gpu/unload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ slot }),
+      signal,
     }),
-  presets: () =>
+  presets: (signal?: AbortSignal) =>
     req<{
       presets: Record<string, any>;
       sample_audio_files: string[];
       supported_languages: Record<string, { name: string; en_name: string }>;
       default_live_asr_model: string;
-    }>('/api/showcase/presets'),
-  runs: () => req<{ runs: RunSummary[] }>('/api/showcase/runs?limit=20'),
-  sttFile: (form: FormData) =>
+    }>('/api/showcase/presets', { signal }),
+  runs: (signal?: AbortSignal) =>
+    req<{ runs: RunSummary[] }>('/api/showcase/runs?limit=25', { signal }),
+  runDetail: (runId: string, signal?: AbortSignal) =>
+    req<RunDetailBundle>(`/api/showcase/runs/${encodeURIComponent(runId)}`, { signal }),
+  sttFile: (form: FormData, signal?: AbortSignal) =>
     req<{
       run_id: string;
       filename: string;
@@ -71,6 +156,7 @@ export const showcaseApi = {
       latency_ms: number;
       rtf: number;
       diarization_used: boolean;
+      diarization_note?: string | null;
       speakers: string[];
       segments: Array<{
         seq: number;
@@ -80,8 +166,8 @@ export const showcaseApi = {
         text: string;
         confidence: number;
       }>;
-    }>('/api/showcase/stt/file', { method: 'POST', body: form }),
-  translate: (payload: Record<string, unknown>) =>
+    }>('/api/showcase/stt/file', { method: 'POST', body: form, signal }),
+  translate: (payload: Record<string, unknown>, signal?: AbortSignal) =>
     req<{
       run_id: string;
       translated_text: string;
@@ -93,9 +179,11 @@ export const showcaseApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal,
     }),
-  translateCompare: (payload: Record<string, unknown>) =>
+  translateCompare: (payload: Record<string, unknown>, signal?: AbortSignal) =>
     req<{
+      run_id?: string;
       results: Array<{
         requested_engine: string;
         effective_engine: string;
@@ -107,8 +195,9 @@ export const showcaseApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal,
     }),
-  analyzeMeeting: (payload: Record<string, unknown>) =>
+  analyzeMeeting: (payload: Record<string, unknown>, signal?: AbortSignal) =>
     req<{
       run_id: string;
       engine: string;
@@ -133,8 +222,9 @@ export const showcaseApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal,
     }),
-  classifyUtterances: (payload: Record<string, unknown>) =>
+  classifyUtterances: (payload: Record<string, unknown>, signal?: AbortSignal) =>
     req<{
       run_id: string;
       engine: string;
@@ -153,8 +243,9 @@ export const showcaseApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal,
     }),
-  analyzeInefficiency: (payload: Record<string, unknown>) =>
+  analyzeInefficiency: (payload: Record<string, unknown>, signal?: AbortSignal) =>
     req<{
       run_id: string;
       engine: string;
@@ -166,14 +257,16 @@ export const showcaseApi = {
         severity: string;
         score: number;
         method: string;
+        utterance_ids?: number[];
         detail: string;
       }>;
     }>('/api/showcase/analyze/inefficiency', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal,
     }),
-  semanticQa: (payload: Record<string, unknown>) =>
+  semanticQa: (payload: Record<string, unknown>, signal?: AbortSignal) =>
     req<{
       run_id: string;
       grounded: boolean;
@@ -192,9 +285,11 @@ export const showcaseApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal,
     }),
-  preMeetingBrief: (payload: Record<string, unknown>) =>
+  preMeetingBrief: (payload: Record<string, unknown>, signal?: AbortSignal) =>
     req<{
+      run_id?: string;
       headline: string;
       engine: string;
       latency_ms: number;
@@ -203,9 +298,11 @@ export const showcaseApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal,
     }),
-  chatToTaskDraft: (payload: Record<string, unknown>) =>
+  chatToTaskDraft: (payload: Record<string, unknown>, signal?: AbortSignal) =>
     req<{
+      run_id?: string;
       suggested_title: string;
       suggested_due_date: string | null;
       suggested_assignee_hint: string | null;
@@ -216,5 +313,6 @@ export const showcaseApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal,
     }),
 };
