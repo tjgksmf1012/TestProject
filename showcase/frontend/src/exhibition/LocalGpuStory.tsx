@@ -1,0 +1,221 @@
+import type { GpuStatus, RunSummary } from '../api.ts';
+import { fmtLatency, labelModule } from '../labels.ts';
+
+interface LocalGpuStoryProps {
+  gpu: GpuStatus | null;
+  runs: RunSummary[];
+  teamflowAppUrl?: string;
+  onSelectRun: (runId: string) => void;
+  onOpenExpert: () => void;
+  onBackHome: () => void;
+}
+
+const BRAIN_ROLES = [
+  {
+    id: 'asr',
+    role: '듣기 · 음성 인식',
+    metaphor: '회의 목소리를 1초 만에 한국어·외국어 글자로 받아씁니다',
+    modelHint: 'faster-whisper / Qwen3-ASR',
+    matchKeys: ['whisper', 'asr', 'qwen3-asr'],
+  },
+  {
+    id: 'diar',
+    role: '발언자 구분',
+    metaphor: '목소리 특징을 구분해 “누가 말했는지” 자동으로 나눕니다',
+    modelHint: 'pyannote 3.1',
+    matchKeys: ['pyannote', 'diar'],
+  },
+  {
+    id: 'llm',
+    role: '이해 · 정리 · 번역',
+    metaphor: '요약, 할 일 추출, 근거 답변, 용어집 번역을 맡습니다',
+    modelHint: 'Qwen2.5-3B-Instruct',
+    matchKeys: ['qwen2.5', 'llm', 'translate', 'nllb'],
+  },
+  {
+    id: 'embed',
+    role: '기억 · 근거 검색',
+    metaphor: '과거 회의에서 관련 발언을 찾고 삼천포·중복 업무를 감지합니다',
+    modelHint: 'BAAI/bge-m3',
+    matchKeys: ['bge', 'embed'],
+  },
+] as const;
+
+export function LocalGpuStory({
+  gpu,
+  runs,
+  teamflowAppUrl,
+  onSelectRun,
+  onOpenExpert,
+  onBackHome,
+}: LocalGpuStoryProps) {
+  const loaded = gpu?.loaded_models ?? [];
+  const loadedBlob = loaded.map((m) => `${m.slot} ${m.model_name}`.toLowerCase()).join(' ');
+  const vramPct =
+    gpu && gpu.gpu.vram_total_mb > 0
+      ? Math.max(0, Math.min(100, Math.round((gpu.gpu.vram_used_mb / gpu.gpu.vram_total_mb) * 100)))
+      : 0;
+  const vramUsedGb = gpu ? (gpu.gpu.vram_used_mb / 1024).toFixed(1) : '-';
+  const vramTotalGb = gpu ? (gpu.gpu.vram_total_mb / 1024).toFixed(0) : '-';
+  const deviceShort = gpu?.gpu.available
+    ? (gpu.gpu.device_name || '로컬 GPU').replace(/^NVIDIA\s+GeForce\s+/i, '')
+    : 'CPU 모드';
+
+  return (
+    <div className="ex-tour">
+      <div className="ex-tour__head">
+        <div>
+          <span className="badge badge--accent">코스 04 · 100% 로컬 AI 투명 공개</span>
+          <h1 className="ex-tour__title">진짜 이 PC 그래픽카드로 돌아갈까?</h1>
+          <p className="ex-tour__sub">
+            OpenAI·Google 같은 외부 유료 서버에 회의 음성을 보내지 않습니다.{' '}
+            <strong>지금 눈앞 컴퓨터의 그래픽카드 안에서 AI가 직접 계산하는 실시간 상태</strong>를
+            확인해 보세요.
+          </p>
+        </div>
+        <button type="button" className="btn" onClick={onBackHome}>
+          ← 4가지 코스 보기
+        </button>
+      </div>
+
+      {/* 4대 핵심 지표 카드 (비전문가용 직관 언어) */}
+      <div className="ex-kpi-grid">
+        <div className="ex-kpi-card">
+          <span className="ex-kpi-card__label">외부 유료 API 비용</span>
+          <strong className="ex-kpi-card__val ex-kpi-card__val--ok">0원</strong>
+          <span className="muted" style={{ fontSize: 12 }}>
+            API 키·월 과금 없이 무료 무제한
+          </span>
+        </div>
+        <div className="ex-kpi-card">
+          <span className="ex-kpi-card__label">외부 서버 음성 전송</span>
+          <strong className="ex-kpi-card__val ex-kpi-card__val--ok">0건</strong>
+          <span className="muted" style={{ fontSize: 12 }}>
+            회의록·목소리가 PC 밖으로 나가지 않음
+          </span>
+        </div>
+        <div className="ex-kpi-card">
+          <span className="ex-kpi-card__label">작동 중인 그래픽카드</span>
+          <strong className="ex-kpi-card__val">{deviceShort}</strong>
+          <span className="muted" style={{ fontSize: 12 }}>
+            {gpu?.gpu.temperature_c != null
+              ? `현재 온도 ${gpu.gpu.temperature_c}°C · 사용률 ${gpu.gpu.utilization_pct ?? 0}%`
+              : '실시간 장치 상태 연결됨'}
+          </span>
+        </div>
+        <div className="ex-kpi-card">
+          <span className="ex-kpi-card__label">GPU 메모리 사용량</span>
+          <strong className="ex-kpi-card__val mono">
+            {gpu ? `${vramUsedGb} / ${vramTotalGb} GB` : '확인 중…'}
+          </strong>
+          <div
+            className="gpu-bar"
+            role="progressbar"
+            aria-label="GPU 메모리 사용률"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={vramPct}
+          >
+            <div className="gpu-bar__fill" style={{ width: `${vramPct}%` }} />
+          </div>
+        </div>
+      </div>
+
+      {/* 4대 AI 두뇌 역할 카드 */}
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <div>
+            <strong>이 PC 안에서 함께 일하는 4가지 AI 역할</strong>
+            <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>
+              초록색 표시가 켜진 AI는 지금 그래픽카드 메모리에 바로 대기 중이라 1~3초 안에 응답합니다.
+            </p>
+          </div>
+          <span className="badge badge--ok">메모리 대기 {loaded.length}개</span>
+        </div>
+
+        <div className="grid-2">
+          {BRAIN_ROLES.map((brain) => {
+            const isHot = brain.matchKeys.some((k) => loadedBlob.includes(k));
+            return (
+              <div key={brain.id} className="ex-brain-card">
+                <div className="row" style={{ justifyContent: 'space-between' }}>
+                  <strong>{brain.role}</strong>
+                  <span className={`badge ${isHot ? 'badge--ok' : ''}`}>
+                    {isHot ? 'GPU 대기 중 (즉시 응답)' : '요청 시 자동 기동'}
+                  </span>
+                </div>
+                <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5 }}>{brain.metaphor}</p>
+                <span className="mono muted" style={{ fontSize: 11 }}>
+                  사용 엔진: {brain.modelHint}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 방금 내가 실행한 속도 기록 */}
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <div>
+            <strong>방금 체험한 실제 처리 속도 ({runs.length}건)</strong>
+            <p className="muted" style={{ margin: '4px 0 0', fontSize: 12 }}>
+              가짜 미리보기가 아니라 방금 이 PC에서 직접 계산된 결과입니다. 항목을 누르면 원문 결과를 볼 수 있습니다.
+            </p>
+          </div>
+        </div>
+
+        {runs.length === 0 ? (
+          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+            아직 실행 기록이 없습니다. 01~03번 코스에서 버튼 하나만 눌러 보시면 여기에 실제 처리 속도가 쌓입니다.
+          </p>
+        ) : (
+          <div className="seg-list">
+            {runs.slice(0, 8).map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                className="seg-row seg-row--btn"
+                onClick={() => onSelectRun(r.id)}
+              >
+                <div className="seg-row__head">
+                  <span className="badge badge--accent">{labelModule(r.module_type)}</span>
+                  <span className="badge badge--ok mono">
+                    {fmtLatency(r.latency_ms)}
+                    {r.rtf != null ? ` · 실시간 대비 ${(1 / Math.max(0.01, r.rtf)).toFixed(1)}배 빠름` : ''}
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 전문가 실험실 및 실사용 앱 연계 안내 */}
+      <div className="ex-home__footer-card">
+        <div>
+          <strong>더 깊게 시험해 보고 싶으신가요?</strong>
+          <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>
+            9개 개별 AI 모듈(AI-01~AI-09)에서 내 음성 파일 업로드, 모델 직접 교체, SRT/Markdown/JSON 다운로드를 모두 해 볼 수 있습니다.
+          </p>
+        </div>
+        <div className="row">
+          <button type="button" className="btn btn--primary" onClick={onOpenExpert}>
+            전문가 · 심사위원 실험실 열기 →
+          </button>
+          {teamflowAppUrl && (
+            <a
+              className="btn"
+              href={teamflowAppUrl}
+              target="_blank"
+              rel="noreferrer"
+              title="이 AI 엔진들이 실제로 탑재된 TeamFlow 팀 협업 웹앱 열기"
+            >
+              실제 TeamFlow 앱 보기 ↗
+            </a>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

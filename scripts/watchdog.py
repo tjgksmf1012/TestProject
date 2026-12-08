@@ -376,6 +376,11 @@ def main() -> None:
         "--with-showcase", action="store_true", help="독립 AI Showcase Studio(:8820) 동시 기동"
     )
     parser.add_argument(
+        "--exhibition",
+        action="store_true",
+        help="무인 전시장 키오스크 모드(AI Showcase 기동 + 핵심 모델 예열 + 모델 해제 보호)",
+    )
+    parser.add_argument(
         "--no-ai-hub", action="store_true", help="공유 로컬 GPU AI 허브(:8830) 비활성화"
     )
     parser.add_argument(
@@ -384,6 +389,8 @@ def main() -> None:
         help="로컬 개발 전용: AUDIO_ENCRYPTION_SECRET 미설정 상태 허용",
     )
     args = parser.parse_args()
+    if args.exhibition:
+        args.with_showcase = True
 
     data_dir = ROOT / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -438,6 +445,12 @@ def main() -> None:
     env["LOCAL_PROCESSING"] = "true"
     env["TRUST_CF_PROXY"] = "1"
     env.setdefault("AI_HUB_URL", "http://127.0.0.1:8830")
+    if args.with_showcase:
+        env.setdefault("AI_HUB_PREWARM", "1")
+        env.setdefault("AI_HUB_EXHIBITION_TTL_SEC", "3600")
+    if args.exhibition:
+        env.setdefault("SHOWCASE_KIOSK_DEFAULT", "1")
+        env.setdefault("SHOWCASE_ALLOW_GPU_UNLOAD", "0")
     default_audio_root = data_dir / "audio_storage"
     default_audio_root.mkdir(parents=True, exist_ok=True)
     env.setdefault("AUDIO_STORAGE_ROOT", str(default_audio_root))

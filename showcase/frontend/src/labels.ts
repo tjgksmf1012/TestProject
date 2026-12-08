@@ -108,6 +108,7 @@ export function fmtNum(n: number | null | undefined): string {
 
 export function fmtLatency(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms)) return '-';
+  if (ms < 1) return '< 1ms';
   if (ms >= 10_000) return `${(ms / 1000).toFixed(1)}초`;
   return `${Math.round(ms).toLocaleString('ko-KR')}ms`;
 }

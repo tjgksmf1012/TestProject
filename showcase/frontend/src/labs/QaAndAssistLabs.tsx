@@ -376,11 +376,13 @@ export function GpuMonitorLab({
   runs,
   onUnload,
   onSelectRun,
+  canUnload = true,
 }: {
   gpu: GpuStatus | null;
   runs: RunSummary[];
   onUnload: (slot: string | null) => Promise<void>;
   onSelectRun: (runId: string) => void;
+  canUnload?: boolean;
 }) {
   const [unloadingSlot, setUnloadingSlot] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -430,14 +432,20 @@ export function GpuMonitorLab({
           <h1 className="stage__title">{deviceTitle} · 성능 모니터</h1>
           <p className="stage__sub">공유 로컬 AI 허브의 실시간 GPU 메모리 상태와 실행 속도 기록</p>
         </div>
-        <button
-          type="button"
-          className="btn"
-          disabled={unloadingSlot !== null || loadedModels.length === 0}
-          onClick={() => void triggerUnload(null, '전체')}
-        >
-          {unloadingSlot === '__all__' ? '해제 중…' : '적재 모델 전체 해제'}
-        </button>
+        {canUnload ? (
+          <button
+            type="button"
+            className="btn"
+            disabled={unloadingSlot !== null || loadedModels.length === 0}
+            onClick={() => void triggerUnload(null, '전체')}
+          >
+            {unloadingSlot === '__all__' ? '해제 중…' : '적재 모델 전체 해제'}
+          </button>
+        ) : (
+          <span className="badge badge--accent" title="전시 보호 모드에서는 GPU 모델 해제가 잠겨 있습니다">
+            전시 보호 모드 · 모델 상주 유지
+          </span>
+        )}
       </div>
 
       <div role="alert" aria-live="assertive" className="alert-slot">
@@ -502,14 +510,16 @@ export function GpuMonitorLab({
                 <div key={m.slot} className="seg-row">
                   <div className="seg-row__head">
                     <strong>{m.model_name}</strong>
-                    <button
-                      type="button"
-                      className="btn btn--sm"
-                      disabled={unloadingSlot !== null}
-                      onClick={() => void triggerUnload(m.slot, m.model_name)}
-                    >
-                      {unloadingSlot === m.slot ? '해제 중…' : '해제'}
-                    </button>
+                    {canUnload && (
+                      <button
+                        type="button"
+                        className="btn btn--sm"
+                        disabled={unloadingSlot !== null}
+                        onClick={() => void triggerUnload(m.slot, m.model_name)}
+                      >
+                        {unloadingSlot === m.slot ? '해제 중…' : '해제'}
+                      </button>
+                    )}
                   </div>
                   <span className="mono muted" style={{ fontSize: 12 }}>
                     {labelTier(m.tier)} · 약 {fmtNum(m.estimated_vram_mb)}MB · 유휴 {Math.round(m.idle_sec)}초

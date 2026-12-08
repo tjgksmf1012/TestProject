@@ -4,11 +4,29 @@ import {
   type GpuStatus,
   type RunDetailBundle,
   type RunSummary,
+  type ShowcaseConfig,
 } from './api.ts';
+import { AttractScreen } from './exhibition/AttractScreen.tsx';
+import { ExhibitionHome, type ExhibitionCourseId } from './exhibition/ExhibitionHome.tsx';
+import { IdleResetOverlay } from './exhibition/IdleResetOverlay.tsx';
 import type { ScriptUtterance } from './labs/MeetingLabs.tsx';
 import { fmtLatency, fmtNum, labelEngine, labelModule } from './labels.ts';
 
-// PERF-004: React.lazy 코드 분할 + UX-005: 방문한 탭은 hidden 으로 마운트 상태 보존
+// Exhibition Tours (lazy split for crisp first paint)
+const MeetingStoryTour = lazy(() =>
+  import('./exhibition/MeetingStoryTour.tsx').then((m) => ({ default: m.MeetingStoryTour })),
+);
+const LiveVoiceTour = lazy(() =>
+  import('./exhibition/LiveVoiceTour.tsx').then((m) => ({ default: m.LiveVoiceTour })),
+);
+const AiAssistantTour = lazy(() =>
+  import('./exhibition/AiAssistantTour.tsx').then((m) => ({ default: m.AiAssistantTour })),
+);
+const LocalGpuStory = lazy(() =>
+  import('./exhibition/LocalGpuStory.tsx').then((m) => ({ default: m.LocalGpuStory })),
+);
+
+// Expert 9-Lab Workbench (React.lazy + hidden mount preservation)
 const FileSttLab = lazy(() =>
   import('./labs/FileSttLab.tsx').then((m) => ({ default: m.FileSttLab })),
 );
@@ -42,7 +60,9 @@ type LabId =
   | 'assist'
   | 'gpu';
 
-// VIS-014: AI-01 → AI-09 순번 정렬 + COPY-037/048 용어 통일
+type ExhibitionView = 'attract' | 'home' | ExhibitionCourseId;
+type AppMode = 'exhibition' | 'expert';
+
 const NAV_ITEMS: ReadonlyArray<{ id: LabId; label: string; code: string; hash: string }> = [
   { id: 'file-stt', label: '파일 변환·발언자 구분', code: 'AI-01', hash: '#ai-01' },
   { id: 'live-caption', label: '실시간 자막·번역', code: 'AI-02', hash: '#ai-02' },
@@ -55,10 +75,59 @@ const NAV_ITEMS: ReadonlyArray<{ id: LabId; label: string; code: string; hash: s
   { id: 'gpu', label: 'GPU · 성능 모니터', code: 'AI-09', hash: '#ai-09' },
 ];
 
-function labFromHash(hash: string): LabId {
+const EXHIBITION_COURSES: ReadonlyArray<{
+  id: ExhibitionCourseId;
+  num: string;
+  shortLabel: string;
+  hash: string;
+}> = [
+  { id: 'meeting', num: '01', shortLabel: '회의 정리', hash: '#tour-meeting' },
+  { id: 'voice', num: '02', shortLabel: '자막·번역', hash: '#tour-voice' },
+  { id: 'assistant', num: '03', shortLabel: '근거 Q&A', hash: '#tour-assistant' },
+  { id: 'gpu', num: '04', shortLabel: '로컬 GPU', hash: '#tour-gpu' },
+];
+
+const DEFAULT_CONFIG: ShowcaseConfig = {
+  kiosk_default: true,
+  idle_timeout_sec: 75,
+  idle_countdown_sec: 15,
+  allow_gpu_unload: false,
+  teamflow_app_url: 'http://127.0.0.1:8811/app',
+};
+
+interface ParsedRoute {
+  mode: AppMode;
+  exView: ExhibitionView;
+  lab: LabId;
+  explicit: boolean;
+}
+
+function parseRouteFromHash(hash: string): ParsedRoute {
   const clean = hash.trim().toLowerCase();
-  const matched = NAV_ITEMS.find((item) => item.hash === clean);
-  return matched ? matched.id : 'file-stt';
+  const matchedLab = NAV_ITEMS.find((item) => item.hash === clean);
+  if (matchedLab) {
+    return { mode: 'expert', exView: 'home', lab: matchedLab.id, explicit: true };
+  }
+  if (clean === '#expert') {
+    return { mode: 'expert', exView: 'home', lab: 'file-stt', explicit: true };
+  }
+  if (clean === '#attract') {
+    return { mode: 'exhibition', exView: 'attract', lab: 'file-stt', explicit: true };
+  }
+  if (clean === '#home') {
+    return { mode: 'exhibition', exView: 'home', lab: 'file-stt', explicit: true };
+  }
+  const matchedCourse = EXHIBITION_COURSES.find((c) => c.hash === clean);
+  if (matchedCourse) {
+    return { mode: 'exhibition', exView: matchedCourse.id, lab: 'file-stt', explicit: true };
+  }
+  return { mode: 'exhibition', exView: 'attract', lab: 'file-stt', explicit: false };
+}
+
+function hashForExhibition(view: ExhibitionView): string {
+  if (view === 'attract') return '#attract';
+  if (view === 'home') return '#home';
+  return EXHIBITION_COURSES.find((c) => c.id === view)?.hash ?? '#home';
 }
 
 function readInitialTheme(): 'dark' | 'light' {
@@ -71,11 +140,22 @@ function readInitialTheme(): 'dark' | 'light' {
   return 'dark';
 }
 
+function isAdminQuery(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get('admin') === '1';
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
-  const [active, setActive] = useState<LabId>(() => labFromHash(window.location.hash));
-  const [visited, setVisited] = useState<Set<LabId>>(
-    () => new Set([labFromHash(window.location.hash)]),
-  );
+  const initialRoute = parseRouteFromHash(window.location.hash);
+  const [mode, setMode] = useState<AppMode>(initialRoute.mode);
+  const [exView, setExView] = useState<ExhibitionView>(initialRoute.exView);
+  const [active, setActive] = useState<LabId>(initialRoute.lab);
+  const [visited, setVisited] = useState<Set<LabId>>(() => new Set([initialRoute.lab]));
+  const [sessionEpoch, setSessionEpoch] = useState(0);
+  const [config, setConfig] = useState<ShowcaseConfig>(DEFAULT_CONFIG);
   const [theme, setTheme] = useState<'dark' | 'light'>(readInitialTheme);
   const [gpu, setGpu] = useState<GpuStatus | null>(null);
   const [runs, setRuns] = useState<RunSummary[]>([]);
@@ -86,12 +166,14 @@ export default function App() {
   const [transferredUtts, setTransferredUtts] = useState<ScriptUtterance[] | null>(null);
   const [transferredNonce, setTransferredNonce] = useState(0);
 
-  // UX-006: 실행 기록 상세 모달 상태
+  // Run Detail Modal state (shared across Exhibition Course 4 & Expert Workbench)
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [selectedRunDetail, setSelectedRunDetail] = useState<RunDetailBundle | null>(null);
   const [runDetailLoading, setRunDetailLoading] = useState(false);
   const [runDetailError, setRunDetailError] = useState<string | null>(null);
   const modalCloseRef = useRef<HTMLButtonElement | null>(null);
+  const initialExplicitRef = useRef(initialRoute.explicit);
+  const isAdmin = isAdminQuery();
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -102,7 +184,18 @@ export default function App() {
     }
   }, [theme]);
 
+  const navigateExhibition = useCallback((view: ExhibitionView) => {
+    setMode('exhibition');
+    setExView(view);
+    const nextHash = hashForExhibition(view);
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, '', nextHash);
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
   const selectLab = useCallback((id: LabId) => {
+    setMode('expert');
     setActive(id);
     setVisited((prev) => (prev.has(id) ? prev : new Set([...prev, id])));
     const item = NAV_ITEMS.find((x) => x.id === id);
@@ -113,9 +206,14 @@ export default function App() {
 
   useEffect(() => {
     const onHashChange = () => {
-      const next = labFromHash(window.location.hash);
-      setActive(next);
-      setVisited((prev) => (prev.has(next) ? prev : new Set([...prev, next])));
+      const next = parseRouteFromHash(window.location.hash);
+      setMode(next.mode);
+      if (next.mode === 'exhibition') {
+        setExView(next.exView);
+      } else {
+        setActive(next.lab);
+        setVisited((prev) => (prev.has(next.lab) ? prev : new Set([...prev, next.lab])));
+      }
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
@@ -144,7 +242,21 @@ export default function App() {
     await Promise.all([refreshGpu(), refreshRuns()]);
   }, [refreshGpu, refreshRuns]);
 
+  const handleRunComplete = useCallback(() => {
+    void refreshAll();
+  }, [refreshAll]);
+
   useEffect(() => {
+    void showcaseApi
+      .config()
+      .then((cfg) => {
+        setConfig(cfg);
+        if (!initialExplicitRef.current && !cfg.kiosk_default) {
+          setMode('expert');
+        }
+      })
+      .catch(() => undefined);
+
     void showcaseApi
       .presets()
       .then((res) => {
@@ -152,9 +264,9 @@ export default function App() {
         setSampleAudioFiles(res.sample_audio_files ?? []);
       })
       .catch(() => setOffline(true));
+
     void refreshAll();
 
-    // PERF-003: 탭 숨김 시 폴링 일시정지 + 4초 주기에서는 /gpu/status 만 조회 (/runs 제거)
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void refreshGpu();
@@ -171,6 +283,24 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVis);
     };
   }, [refreshAll, refreshGpu]);
+
+  const handleIdleReset = useCallback(() => {
+    void showcaseApi.resetSession().catch(() => undefined);
+    setRuns([]);
+    setSelectedRunId(null);
+    setSelectedRunDetail(null);
+    setTransferredUtts(null);
+    setTransferredNonce(0);
+    setVisited(new Set(['file-stt']));
+    setActive('file-stt');
+    setSessionEpoch((e) => e + 1);
+    setMode('exhibition');
+    setExView('attract');
+    if (window.location.hash !== '#attract') {
+      window.history.replaceState(null, '', '#attract');
+    }
+    window.scrollTo({ top: 0 });
+  }, []);
 
   const openRunDetail = useCallback(async (runId: string) => {
     setSelectedRunId(runId);
@@ -202,6 +332,8 @@ export default function App() {
     await refreshGpu();
   };
 
+  const toggleTheme = () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+
   const vramPct =
     gpu && gpu.gpu.vram_total_mb > 0
       ? Math.max(0, Math.min(100, Math.round((gpu.gpu.vram_used_mb / gpu.gpu.vram_total_mb) * 100)))
@@ -221,9 +353,300 @@ export default function App() {
   const presetSprintUtts: ScriptUtterance[] = presets.sprint_meeting?.utterances ?? [];
   const sprintUtts: ScriptUtterance[] = transferredUtts ?? presetSprintUtts;
   const ineffUtts: ScriptUtterance[] = presets.inefficient_meeting?.utterances ?? [];
+  const canUnloadGpu = config.allow_gpu_unload;
+  const idleActive = !isAdmin && config.idle_timeout_sec > 0 && !(mode === 'exhibition' && exView === 'attract');
+
+  const runDetailModal = selectedRunId ? (
+    <div
+      className="modal-backdrop"
+      role="presentation"
+      onClick={() => setSelectedRunId(null)}
+    >
+      <div
+        className="modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="run-detail-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <h2 id="run-detail-title" style={{ margin: 0, fontSize: 17 }}>
+            실행 상세 결과
+          </h2>
+          <button
+            ref={modalCloseRef}
+            type="button"
+            className="btn btn--sm"
+            onClick={() => setSelectedRunId(null)}
+          >
+            닫기
+          </button>
+        </div>
+
+        {runDetailLoading && (
+          <p className="muted" role="status">
+            불러오는 중입니다…
+          </p>
+        )}
+        {runDetailError && <div className="err-box">{runDetailError}</div>}
+
+        {selectedRunDetail && (
+          <>
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <div className="row">
+                <span className="badge badge--accent">
+                  {labelModule(selectedRunDetail.run.module_type)}
+                </span>
+                <span className="badge">{labelEngine(selectedRunDetail.run.model_name)}</span>
+                <span className="badge badge--ok mono">
+                  {fmtLatency(selectedRunDetail.run.latency_ms)}
+                </span>
+              </div>
+              <div className="row">
+                {selectedRunDetail.segments.length > 0 && (
+                  <a
+                    className="btn btn--sm"
+                    href={`/api/showcase/runs/${selectedRunDetail.run.id}/export?fmt=srt`}
+                    download={`${selectedRunDetail.run.id}.srt`}
+                  >
+                    SRT
+                  </a>
+                )}
+                <a
+                  className="btn btn--sm"
+                  href={`/api/showcase/runs/${selectedRunDetail.run.id}/export?fmt=md`}
+                  download={`${selectedRunDetail.run.id}.md`}
+                >
+                  Markdown
+                </a>
+                <a
+                  className="btn btn--sm"
+                  href={`/api/showcase/runs/${selectedRunDetail.run.id}/export?fmt=json`}
+                  download={`${selectedRunDetail.run.id}.json`}
+                >
+                  JSON
+                </a>
+              </div>
+            </div>
+
+            {selectedRunDetail.segments.length > 0 && (
+              <div className="seg-list" style={{ maxHeight: 260 }}>
+                {selectedRunDetail.segments.map((s) => (
+                  <div key={s.seq} className="seg-row">
+                    <div className="seg-row__head">
+                      <strong>{s.speaker}</strong>
+                      <span className="mono muted">
+                        {s.start_sec.toFixed(1)}s – {s.end_sec.toFixed(1)}s
+                      </span>
+                    </div>
+                    <p className="seg-row__text">{s.text}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {selectedRunDetail.translations.length > 0 && (
+              <div className="seg-list" style={{ maxHeight: 240 }}>
+                {selectedRunDetail.translations.map((tr, idx) => (
+                  <div key={idx} className="seg-row">
+                    <div className="seg-row__head">
+                      <span className="badge badge--accent">{labelEngine(tr.engine)}</span>
+                      <span className="mono muted">
+                        {tr.source_lang} → {tr.target_lang} · {fmtLatency(tr.latency_ms)}
+                      </span>
+                    </div>
+                    <p className="seg-row__text muted" style={{ fontSize: 12 }}>
+                      {tr.source_text}
+                    </p>
+                    <p className="seg-row__text">{tr.translated_text}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {selectedRunDetail.artifacts.length > 0 && (
+              <pre className="json-pre">
+                {JSON.stringify(selectedRunDetail.artifacts[0]!.result, null, 2)}
+              </pre>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  ) : null;
+
+  if (mode === 'exhibition') {
+    if (exView === 'attract') {
+      return (
+        <>
+          <a className="skip-link" href="#main-content">
+            본문으로 바로가기
+          </a>
+          <AttractScreen
+            gpu={gpu}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onStartExhibition={() => navigateExhibition('home')}
+            onStartCourse={(courseId) => navigateExhibition(courseId)}
+            onOpenExpert={() => selectLab('file-stt')}
+          />
+          {runDetailModal}
+        </>
+      );
+    }
+
+    const isInTour = exView !== 'home';
+
+    return (
+      <div className="ex-shell">
+        <a className="skip-link" href="#ex-main">
+          본문으로 바로가기
+        </a>
+
+        <header className="ex-topbar">
+          <div className="row" style={{ gap: 10 }}>
+            <button
+              type="button"
+              className="ex-brand-btn"
+              onClick={() => navigateExhibition('attract')}
+              title="전시 대기 첫 화면으로"
+            >
+              <span className="brand__dot" aria-hidden="true" />
+              <span>TeamFlow AI 체험관</span>
+            </button>
+            <button
+              type="button"
+              className={`btn btn--sm${exView === 'home' ? ' btn--primary' : ''}`}
+              onClick={() => navigateExhibition('home')}
+            >
+              4가지 코스 홈
+            </button>
+          </div>
+
+          {isInTour && (
+            <nav className="ex-step-pills" aria-label="전시 체험 코스 바로가기">
+              {EXHIBITION_COURSES.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  className={`ex-step-pill${exView === c.id ? ' is-active' : ''}`}
+                  aria-current={exView === c.id ? 'page' : undefined}
+                  onClick={() => navigateExhibition(c.id)}
+                >
+                  <span className="mono">{c.num}</span>
+                  <span>{c.shortLabel}</span>
+                </button>
+              ))}
+            </nav>
+          )}
+
+          <div className="row" style={{ gap: 8 }}>
+            <button
+              type="button"
+              className="ex-trust-pill ex-trust-pill--btn"
+              onClick={() => navigateExhibition('gpu')}
+              title="로컬 그래픽카드 상태 자세히 보기"
+            >
+              <span className="ex-live-dot" aria-hidden="true" />
+              <span>{gpuShortName}</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn--sm"
+              onClick={() => selectLab('file-stt')}
+              title="심사위원·개발자용 9개 개별 AI 모듈 실험실 열기"
+            >
+              전문가 실험실
+            </button>
+            <button
+              type="button"
+              className="btn btn--sm theme-btn"
+              onClick={toggleTheme}
+              aria-label={theme === 'dark' ? '밝은 테마로 전환' : '어두운 테마로 전환'}
+              title={theme === 'dark' ? '밝은 테마로 전환' : '어두운 테마로 전환'}
+            >
+              <span aria-hidden="true">{theme === 'dark' ? '☀' : '☾'}</span>
+            </button>
+          </div>
+        </header>
+
+        <main id="ex-main" className="ex-main" tabIndex={-1} key={`ex-${sessionEpoch}`}>
+          {offline && (
+            <div className="offline-banner" role="alert">
+              <span>로컬 AI 체험 서버 연결이 잠시 끊겼습니다.</span>
+              <button type="button" className="btn btn--sm" onClick={() => void refreshAll()}>
+                다시 연결
+              </button>
+            </div>
+          )}
+
+          {exView === 'home' ? (
+            <ExhibitionHome
+              onSelectCourse={(id) => navigateExhibition(id)}
+              onOpenExpert={() => selectLab('file-stt')}
+            />
+          ) : (
+            <Suspense
+              fallback={
+                <div className="card" role="status">
+                  체험 화면을 준비하고 있습니다…
+                </div>
+              }
+            >
+              {exView === 'meeting' && (
+                <MeetingStoryTour
+                  sampleAudioFiles={sampleAudioFiles}
+                  sprintUtterances={presetSprintUtts}
+                  ineffUtterances={ineffUtts}
+                  onRunComplete={handleRunComplete}
+                  onNextCourse={() => navigateExhibition('voice')}
+                  onBackHome={() => navigateExhibition('home')}
+                />
+              )}
+              {exView === 'voice' && (
+                <LiveVoiceTour
+                  onRunComplete={handleRunComplete}
+                  onNextCourse={() => navigateExhibition('assistant')}
+                  onBackHome={() => navigateExhibition('home')}
+                />
+              )}
+              {exView === 'assistant' && (
+                <AiAssistantTour
+                  corpus={presets.multi_meeting_corpus?.corpus ?? []}
+                  sampleQuestions={presets.multi_meeting_corpus?.sample_questions ?? []}
+                  smartAssistPreset={presets.smart_assist_sample}
+                  onRunComplete={handleRunComplete}
+                  onNextCourse={() => navigateExhibition('gpu')}
+                  onBackHome={() => navigateExhibition('home')}
+                />
+              )}
+              {exView === 'gpu' && (
+                <LocalGpuStory
+                  gpu={gpu}
+                  runs={runs}
+                  teamflowAppUrl={config.teamflow_app_url}
+                  onSelectRun={(id) => void openRunDetail(id)}
+                  onOpenExpert={() => selectLab('file-stt')}
+                  onBackHome={() => navigateExhibition('home')}
+                />
+              )}
+            </Suspense>
+          )}
+        </main>
+
+        <IdleResetOverlay
+          active={idleActive}
+          idleTimeoutSec={config.idle_timeout_sec}
+          countdownSec={config.idle_countdown_sec}
+          onReset={handleIdleReset}
+        />
+        {runDetailModal}
+      </div>
+    );
+  }
 
   return (
-    <div className="studio">
+    <div className="studio" key={`exp-${sessionEpoch}`}>
       <a className="skip-link" href="#showcase-main">
         본문으로 바로가기
       </a>
@@ -235,14 +658,14 @@ export default function App() {
               <span className="brand__dot" aria-hidden="true" />
               <div>
                 <div className="brand__title">TeamFlow AI Studio</div>
-                <div className="brand__sub">로컬 GPU 실모델 체험관</div>
+                <div className="brand__sub">전문가 · 심사위원 실험실</div>
               </div>
             </div>
             <div className="row" style={{ gap: 6 }}>
               <button
                 type="button"
                 className="btn btn--sm theme-btn"
-                onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+                onClick={toggleTheme}
                 aria-label={theme === 'dark' ? '밝은 테마로 전환' : '어두운 테마로 전환'}
                 title={theme === 'dark' ? '밝은 테마로 전환' : '어두운 테마로 전환'}
               >
@@ -258,6 +681,14 @@ export default function App() {
               </button>
             </div>
           </div>
+
+          <button
+            type="button"
+            className="btn btn--primary ex-return-btn"
+            onClick={() => navigateExhibition('home')}
+          >
+            ← 쉬운 전시 체험관으로 돌아가기
+          </button>
 
           <nav className="rail__nav" aria-label="AI 체험 모듈 목록">
             {NAV_ITEMS.map((item) => (
@@ -319,7 +750,7 @@ export default function App() {
             <div className="lab-panel" hidden={active !== 'file-stt'}>
               <FileSttLab
                 sampleAudioFiles={sampleAudioFiles}
-                onRunComplete={() => void refreshAll()}
+                onRunComplete={handleRunComplete}
                 onSendToAnalysis={(utts) => {
                   setTransferredUtts(utts);
                   setTransferredNonce((n) => n + 1);
@@ -331,7 +762,7 @@ export default function App() {
 
           {visited.has('live-caption') && (
             <div className="lab-panel" hidden={active !== 'live-caption'}>
-              <LiveCaptionLab onRunComplete={() => void refreshAll()} />
+              <LiveCaptionLab onRunComplete={handleRunComplete} />
             </div>
           )}
 
@@ -339,7 +770,7 @@ export default function App() {
             <div className="lab-panel" hidden={active !== 'translate'}>
               <TranslateLab
                 samples={presets.translation_samples?.samples ?? []}
-                onRunComplete={() => void refreshAll()}
+                onRunComplete={handleRunComplete}
               />
             </div>
           )}
@@ -352,7 +783,7 @@ export default function App() {
                 presetSprintUtterances={presetSprintUtts}
                 inefficientPreset={ineffUtts}
                 transferredNonce={transferredNonce}
-                onRunComplete={() => void refreshAll()}
+                onRunComplete={handleRunComplete}
               />
             </div>
           )}
@@ -365,7 +796,7 @@ export default function App() {
                 presetSprintUtterances={presetSprintUtts}
                 inefficientPreset={ineffUtts}
                 transferredNonce={0}
-                onRunComplete={() => void refreshAll()}
+                onRunComplete={handleRunComplete}
               />
             </div>
           )}
@@ -378,7 +809,7 @@ export default function App() {
                 presetSprintUtterances={presetSprintUtts}
                 inefficientPreset={ineffUtts}
                 transferredNonce={0}
-                onRunComplete={() => void refreshAll()}
+                onRunComplete={handleRunComplete}
               />
             </div>
           )}
@@ -388,7 +819,7 @@ export default function App() {
               <SemanticQaLab
                 corpus={presets.multi_meeting_corpus?.corpus ?? []}
                 sampleQuestions={presets.multi_meeting_corpus?.sample_questions ?? []}
-                onRunComplete={() => void refreshAll()}
+                onRunComplete={handleRunComplete}
               />
             </div>
           )}
@@ -397,7 +828,7 @@ export default function App() {
             <div className="lab-panel" hidden={active !== 'assist'}>
               <SmartAssistLab
                 preset={presets.smart_assist_sample}
-                onRunComplete={() => void refreshAll()}
+                onRunComplete={handleRunComplete}
               />
             </div>
           )}
@@ -407,6 +838,7 @@ export default function App() {
               <GpuMonitorLab
                 gpu={gpu}
                 runs={runs}
+                canUnload={canUnloadGpu}
                 onUnload={handleUnload}
                 onSelectRun={(id) => void openRunDetail(id)}
               />
@@ -491,124 +923,13 @@ export default function App() {
         </div>
       </aside>
 
-      {selectedRunId && (
-        <div
-          className="modal-backdrop"
-          role="presentation"
-          onClick={() => setSelectedRunId(null)}
-        >
-          <div
-            className="modal-card"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="run-detail-title"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="row" style={{ justifyContent: 'space-between' }}>
-              <h2 id="run-detail-title" style={{ margin: 0, fontSize: 17 }}>
-                실행 상세 결과
-              </h2>
-              <button
-                ref={modalCloseRef}
-                type="button"
-                className="btn btn--sm"
-                onClick={() => setSelectedRunId(null)}
-              >
-                닫기
-              </button>
-            </div>
-
-            {runDetailLoading && (
-              <p className="muted" role="status">
-                불러오는 중입니다…
-              </p>
-            )}
-            {runDetailError && <div className="err-box">{runDetailError}</div>}
-
-            {selectedRunDetail && (
-              <>
-                <div className="row" style={{ justifyContent: 'space-between' }}>
-                  <div className="row">
-                    <span className="badge badge--accent">
-                      {labelModule(selectedRunDetail.run.module_type)}
-                    </span>
-                    <span className="badge">{labelEngine(selectedRunDetail.run.model_name)}</span>
-                    <span className="badge badge--ok mono">
-                      {fmtLatency(selectedRunDetail.run.latency_ms)}
-                    </span>
-                  </div>
-                  <div className="row">
-                    {selectedRunDetail.segments.length > 0 && (
-                      <a
-                        className="btn btn--sm"
-                        href={`/api/showcase/runs/${selectedRunDetail.run.id}/export?fmt=srt`}
-                        download={`${selectedRunDetail.run.id}.srt`}
-                      >
-                        SRT
-                      </a>
-                    )}
-                    <a
-                      className="btn btn--sm"
-                      href={`/api/showcase/runs/${selectedRunDetail.run.id}/export?fmt=md`}
-                      download={`${selectedRunDetail.run.id}.md`}
-                    >
-                      Markdown
-                    </a>
-                    <a
-                      className="btn btn--sm"
-                      href={`/api/showcase/runs/${selectedRunDetail.run.id}/export?fmt=json`}
-                      download={`${selectedRunDetail.run.id}.json`}
-                    >
-                      JSON
-                    </a>
-                  </div>
-                </div>
-
-                {selectedRunDetail.segments.length > 0 && (
-                  <div className="seg-list" style={{ maxHeight: 260 }}>
-                    {selectedRunDetail.segments.map((s) => (
-                      <div key={s.seq} className="seg-row">
-                        <div className="seg-row__head">
-                          <strong>{s.speaker}</strong>
-                          <span className="mono muted">
-                            {s.start_sec.toFixed(1)}s – {s.end_sec.toFixed(1)}s
-                          </span>
-                        </div>
-                        <p className="seg-row__text">{s.text}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {selectedRunDetail.translations.length > 0 && (
-                  <div className="seg-list" style={{ maxHeight: 240 }}>
-                    {selectedRunDetail.translations.map((tr, idx) => (
-                      <div key={idx} className="seg-row">
-                        <div className="seg-row__head">
-                          <span className="badge badge--accent">{labelEngine(tr.engine)}</span>
-                          <span className="mono muted">
-                            {tr.source_lang} → {tr.target_lang} · {fmtLatency(tr.latency_ms)}
-                          </span>
-                        </div>
-                        <p className="seg-row__text muted" style={{ fontSize: 12 }}>
-                          {tr.source_text}
-                        </p>
-                        <p className="seg-row__text">{tr.translated_text}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {selectedRunDetail.artifacts.length > 0 && (
-                  <pre className="json-pre">
-                    {JSON.stringify(selectedRunDetail.artifacts[0]!.result, null, 2)}
-                  </pre>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-      )}
+      <IdleResetOverlay
+        active={idleActive}
+        idleTimeoutSec={config.idle_timeout_sec}
+        countdownSec={config.idle_countdown_sec}
+        onReset={handleIdleReset}
+      />
+      {runDetailModal}
     </div>
   );
 }

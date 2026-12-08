@@ -198,6 +198,8 @@ def _ensure_fallback_sample_wav() -> Path:
 def _list_sample_audio_files() -> list[str]:
     files = sorted(p.name for p in SAMPLES_DIR.glob("*.wav")) if SAMPLES_DIR.is_dir() else []
     if files:
+        # 2인 회의 샘플이 존재하면 무인 전시 대표 오디오로 맨 앞에 배치한다.
+        files.sort(key=lambda name: (0 if "2spk" in name or "meeting" in name else 1, name))
         return files
     fallback = _ensure_fallback_sample_wav()
     return [fallback.name]
@@ -386,6 +388,47 @@ async def showcase_health() -> dict[str, Any]:
         "gpu": status.get("gpu"),
         "hub_status": status.get("hub_status", "connected"),
     }
+
+
+@app.get("/api/showcase/config")
+async def showcase_config(request: Request, response: Response) -> dict[str, Any]:
+    """무인 전시 키오스크 동작 설정(유휴 리셋 시간, 기본 전시 모드, 언로드 허용 여부)."""
+    _resolve_session_id(request, response)
+    kiosk_raw = os.environ.get("SHOWCASE_KIOSK_DEFAULT", "1").strip().lower()
+    unload_raw = os.environ.get("SHOWCASE_ALLOW_GPU_UNLOAD", "1").strip().lower()
+    try:
+        idle_timeout = max(0, int(os.environ.get("SHOWCASE_IDLE_TIMEOUT_SEC", "75")))
+    except ValueError:
+        idle_timeout = 75
+    try:
+        idle_countdown = max(5, int(os.environ.get("SHOWCASE_IDLE_COUNTDOWN_SEC", "15")))
+    except ValueError:
+        idle_countdown = 15
+    return {
+        "kiosk_default": kiosk_raw not in {"0", "false", "no"},
+        "idle_timeout_sec": idle_timeout,
+        "idle_countdown_sec": idle_countdown,
+        "allow_gpu_unload": unload_raw not in {"0", "false", "no"},
+        "teamflow_app_url": os.environ.get(
+            "TEAMFLOW_PUBLIC_URL", "https://teamflow-ai.stream/app/"
+        ),
+    }
+
+
+@app.post("/api/showcase/session/reset")
+async def showcase_session_reset(request: Request, response: Response) -> dict[str, Any]:
+    """다음 무인 전시 관람객을 위해 새 서명 세션 쿠키를 발급해 이전 이력을 격리한다."""
+    sid = uuid4().hex
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=_sign_session_id(sid),
+        httponly=True,
+        samesite="lax",
+        secure=(request.url.scheme == "https"),
+        path="/",
+        max_age=7 * 24 * 3600,
+    )
+    return {"ok": True, "session_reset": True}
 
 
 @app.get("/api/showcase/gpu/status")

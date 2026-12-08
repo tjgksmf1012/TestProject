@@ -290,3 +290,47 @@ def test_showcase_csrf_origin_block_and_gpu_unload_guard(
     monkeypatch.setenv("SHOWCASE_ALLOW_GPU_UNLOAD", "0")
     un = client.post("/api/showcase/gpu/unload")
     assert un.status_code == 403
+
+
+def test_showcase_config_and_exhibition_session_reset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """무인 전시 키오스크 설정 API 및 다음 관람객 세션 쿠키 초기화 격리 회귀."""
+    client = TestClient(showcase_app)
+
+    cfg = client.get("/api/showcase/config")
+    assert cfg.status_code == 200
+    body = cfg.json()
+    assert body["kiosk_default"] is True
+    assert body["idle_timeout_sec"] == 75
+    assert body["idle_countdown_sec"] == 15
+    assert body["allow_gpu_unload"] is True
+
+    monkeypatch.setenv("SHOWCASE_KIOSK_DEFAULT", "0")
+    monkeypatch.setenv("SHOWCASE_IDLE_TIMEOUT_SEC", "45")
+    monkeypatch.setenv("SHOWCASE_ALLOW_GPU_UNLOAD", "0")
+    cfg2 = client.get("/api/showcase/config").json()
+    assert cfg2["kiosk_default"] is False
+    assert cfg2["idle_timeout_sec"] == 45
+    assert cfg2["allow_gpu_unload"] is False
+
+    # 첫 관람객의 실행 기록은 session/reset 후 다음 관람객에게 숨겨진다
+    tr = client.post(
+        "/api/showcase/translate",
+        json={
+            "text": "전시 세션 격리 테스트",
+            "source_lang": "ko",
+            "target_lang": "en",
+            "engine": "fake",
+        },
+    )
+    assert tr.status_code == 200
+    assert len(client.get("/api/showcase/runs").json()["runs"]) == 1
+
+    old_cookie = client.cookies.get("showcase_session")
+    reset = client.post("/api/showcase/session/reset")
+    assert reset.status_code == 200
+    assert reset.json() == {"ok": True, "session_reset": True}
+    new_cookie = client.cookies.get("showcase_session")
+    assert new_cookie and new_cookie != old_cookie
+    assert client.get("/api/showcase/runs").json()["runs"] == []

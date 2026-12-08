@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import secrets
+import threading
 import time
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
@@ -103,6 +104,91 @@ def _strip_non_blank(val: str) -> str:
     return cleaned
 
 
+_PREWARM_LOCK = threading.Lock()
+_PREWARM_STATE: dict[str, Any] = {
+    "state": "disabled",  # disabled | warming | ready | error
+    "ready": [],
+    "total": 3,
+    "error": None,
+}
+
+
+def _snapshot_prewarm() -> dict[str, Any]:
+    with _PREWARM_LOCK:
+        return {
+            "state": _PREWARM_STATE["state"],
+            "ready": list(_PREWARM_STATE["ready"]),
+            "total": int(_PREWARM_STATE["total"]),
+            "error": _PREWARM_STATE["error"],
+        }
+
+
+def _run_exhibition_prewarm() -> None:
+    """전시 모드(AI_HUB_PREWARM=1) 기동 시 핵심 3모델을 백그라운드 예열해 콜드 지연을 제거."""
+    with _PREWARM_LOCK:
+        _PREWARM_STATE.update({"state": "warming", "ready": [], "total": 3, "error": None})
+
+    from teamflow_ai.streaming_asr import _acquire_whisper_model
+
+    errors: list[str] = []
+
+    # 1) 의미 임베딩 (bge-m3, ~1.2GB)
+    try:
+        eng = EmbeddingEngine()
+        eng.embed(["전시 예열"])
+        with _PREWARM_LOCK:
+            _PREWARM_STATE["ready"].append("bge-m3")
+    except Exception as exc:
+        logger.warning("전시 예열(bge-m3) 실패: %s", exc)
+        errors.append("bge-m3")
+
+    # 2) 실시간/파일 음성인식 (faster-whisper large-v3-turbo, ~2.9GB)
+    try:
+        with _acquire_whisper_model(DEFAULT_LIVE_ASR_MODEL):
+            pass
+        with _PREWARM_LOCK:
+            _PREWARM_STATE["ready"].append(f"faster-whisper/{DEFAULT_LIVE_ASR_MODEL}")
+    except Exception as exc:
+        logger.warning("전시 예열(faster-whisper) 실패: %s", exc)
+        errors.append("faster-whisper")
+
+    # 3) 한국어 회의 분석·번역 LLM (Qwen2.5-3B-Instruct, ~6.2GB)
+    try:
+        translate_text(
+            "예열 테스트",
+            source_lang="ko",
+            target_lang="en",
+            engine="qwen",
+        )
+        with _PREWARM_LOCK:
+            _PREWARM_STATE["ready"].append("Qwen/Qwen2.5-3B-Instruct")
+    except Exception as exc:
+        logger.warning("전시 예열(Qwen2.5-3B) 실패: %s", exc)
+        errors.append("qwen")
+
+    with _PREWARM_LOCK:
+        if errors:
+            _PREWARM_STATE["state"] = "error"
+            _PREWARM_STATE["error"] = "일부 모델 예열에 실패해 첫 실행 시 자동 로드됩니다."
+        else:
+            _PREWARM_STATE["state"] = "ready"
+            _PREWARM_STATE["error"] = None
+            logger.info("전시 모드 RTX 4090 핵심 3모델 예열 완료")
+
+
+def _maybe_start_prewarm() -> None:
+    flag = (os.environ.get("AI_HUB_PREWARM") or "").strip().lower()
+    fake = (os.environ.get("TEAMFLOW_AI_FAKE") or "").strip().lower()
+    if flag not in {"1", "true", "yes"} or fake in {"1", "true", "yes"}:
+        return
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return
+    if not (os.environ.get("AI_HUB_EXHIBITION_TTL_SEC") or "").strip():
+        os.environ["AI_HUB_EXHIBITION_TTL_SEC"] = "43200"
+    t = threading.Thread(target=_run_exhibition_prewarm, name="ai-hub-prewarm", daemon=True)
+    t.start()
+
+
 async def _idle_eviction_loop() -> None:
     while True:
         await asyncio.sleep(60)
@@ -118,6 +204,7 @@ async def _idle_eviction_loop() -> None:
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    _maybe_start_prewarm()
     task = asyncio.create_task(_idle_eviction_loop())
     try:
         yield
@@ -306,6 +393,7 @@ def health() -> dict[str, Any]:
         "service": "teamflow-ai-hub",
         "gpu": snap["gpu"],
         "loaded_count": len(snap["loaded_models"]),
+        "prewarm": _snapshot_prewarm(),
     }
 
 
@@ -313,6 +401,7 @@ def health() -> dict[str, Any]:
 def gpu_status() -> dict[str, Any]:
     return {
         **registry.status(),
+        "prewarm": _snapshot_prewarm(),
         "supported_languages": SUPPORTED_LANGUAGES,
         "default_live_asr_model": DEFAULT_LIVE_ASR_MODEL,
     }

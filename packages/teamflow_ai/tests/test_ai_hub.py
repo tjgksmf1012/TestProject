@@ -503,3 +503,57 @@ def test_diarization_fallback_never_leaks_raw_exception(
     assert note
     assert "libtorchcodec" not in note
     assert "C:\\" not in note
+
+
+def test_hub_prewarm_status_and_exhibition_ttl_floor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """전시장 예열 상태 노출(/health, /v1/gpu/status) 및 전시 TTL 하한 보호 회귀."""
+    from teamflow_ai.model_registry import ModelRegistry
+
+    client = TestClient(hub_app)
+    health = client.get("/health").json()
+    assert "prewarm" in health
+    assert {"state", "ready", "total", "error"}.issubset(health["prewarm"].keys())
+
+    status = client.get("/v1/gpu/status").json()
+    assert "prewarm" in status
+    assert isinstance(status["prewarm"]["ready"], list)
+
+    # 전시 TTL 하한(AI_HUB_EXHIBITION_TTL_SEC=3600) 적용 시 60초 설정 모델이 120초 경과해도 유지된다
+    monkeypatch.setenv("AI_HUB_EXHIBITION_TTL_SEC", "3600")
+    reg = ModelRegistry(vram_soft_limit_mb=20000)
+    with reg.acquire(
+        "exhibition_test",
+        model_name="dummy",
+        tier="semantic",
+        estimated_vram_mb=100,
+        idle_ttl_sec=60,
+        loader=lambda: object(),
+    ):
+        pass
+    # last_used_at 을 120초 전으로 되감아도 3600초 하한 때문에 유지돼야 함
+    reg._slots["exhibition_test"].last_used_at -= 120.0
+    assert reg.evict_expired() == []
+    assert "exhibition_test" in reg._slots
+
+    # 하한을 0으로 내리면 120초 > 60초 이므로 정상 회수된다
+    monkeypatch.setenv("AI_HUB_EXHIBITION_TTL_SEC", "0")
+    assert reg.evict_expired() == ["exhibition_test"]
+    assert "exhibition_test" not in reg._slots
+
+    # _run_exhibition_prewarm() 실제 함수 시그니처·상태 전이 회귀 검증
+    from contextlib import contextmanager
+
+    from teamflow_ai import hub_server, streaming_asr
+
+    @contextmanager
+    def _dummy_whisper(_model_name: str):
+        yield object()
+
+    monkeypatch.setattr(streaming_asr, "_acquire_whisper_model", _dummy_whisper)
+    hub_server._run_exhibition_prewarm()
+    snap = hub_server._snapshot_prewarm()
+    assert snap["state"] == "ready"
+    assert len(snap["ready"]) == 3
+    assert snap["error"] is None

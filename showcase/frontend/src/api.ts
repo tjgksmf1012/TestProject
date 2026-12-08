@@ -1,3 +1,18 @@
+export interface PrewarmStatus {
+  state: 'disabled' | 'warming' | 'ready' | 'error' | string;
+  ready: string[];
+  total: number;
+  error: string | null;
+}
+
+export interface ShowcaseConfig {
+  kiosk_default: boolean;
+  idle_timeout_sec: number;
+  idle_countdown_sec: number;
+  allow_gpu_unload: boolean;
+  teamflow_app_url: string;
+}
+
 export interface GpuStatus {
   gpu: {
     available: boolean;
@@ -18,6 +33,7 @@ export interface GpuStatus {
     estimated_vram_mb: number;
     idle_sec: number;
   }>;
+  prewarm?: PrewarmStatus;
   via_hub?: boolean;
   hub_status?: 'connected' | 'busy' | 'offline' | 'inprocess' | string;
 }
@@ -125,6 +141,12 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const showcaseApi = {
+  config: (signal?: AbortSignal) => req<ShowcaseConfig>('/api/showcase/config', { signal }),
+  resetSession: (signal?: AbortSignal) =>
+    req<{ ok: boolean; session_reset: boolean }>('/api/showcase/session/reset', {
+      method: 'POST',
+      signal,
+    }),
   sampleAudioUrl: (filename: string) =>
     `/api/showcase/samples/${encodeURIComponent(filename)}`,
   gpuStatus: (signal?: AbortSignal) => req<GpuStatus>('/api/showcase/gpu/status', { signal }),

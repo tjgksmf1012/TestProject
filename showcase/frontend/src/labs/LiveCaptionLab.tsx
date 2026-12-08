@@ -70,6 +70,8 @@ export function LiveCaptionLab({ onRunComplete }: { onRunComplete?: () => void }
   const closeTimerRef = useRef<number | null>(null);
   const waveBufRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const hadFinalRef = useRef(false);
+  const onRunCompleteRef = useRef(onRunComplete);
+  onRunCompleteRef.current = onRunComplete;
 
   const drawIdleWave = useCallback(() => {
     const canvas = canvasRef.current;
@@ -128,14 +130,14 @@ export function LiveCaptionLab({ onRunComplete }: { onRunComplete?: () => void }
                 /* ignore */
               }
               if (hadFinalRef.current) {
-                onRunComplete?.();
+                onRunCompleteRef.current?.();
                 hadFinalRef.current = false;
               }
             }, 350);
           } else {
             ws.close(1000, 'user_stop');
             if (hadFinalRef.current) {
-              onRunComplete?.();
+              onRunCompleteRef.current?.();
               hadFinalRef.current = false;
             }
           }
@@ -145,7 +147,7 @@ export function LiveCaptionLab({ onRunComplete }: { onRunComplete?: () => void }
       }
       setRunning(false);
     },
-    [onRunComplete, teardownMedia],
+    [teardownMedia],
   );
 
   useEffect(() => {

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import gc
 import logging
+import os
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -307,12 +308,20 @@ class ModelRegistry:
 
     def _pop_expired_locked(self) -> list[LoadedSlot]:
         now = time.time()
+        ttl_floor = 0.0
+        raw_floor = (os.environ.get("AI_HUB_EXHIBITION_TTL_SEC") or "").strip()
+        if raw_floor:
+            try:
+                ttl_floor = max(0.0, float(raw_floor))
+            except ValueError:
+                ttl_floor = 0.0
         expired: list[LoadedSlot] = []
         for key, slot in list(self._slots.items()):
+            effective_ttl = max(slot.idle_ttl_sec, ttl_floor) if slot.idle_ttl_sec > 0 else 0.0
             if (
                 slot.in_use == 0
-                and slot.idle_ttl_sec > 0
-                and (now - slot.last_used_at) >= slot.idle_ttl_sec
+                and effective_ttl > 0
+                and (now - slot.last_used_at) >= effective_ttl
             ):
                 popped = self._slots.pop(key, None)
                 if popped is not None:

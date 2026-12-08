@@ -1,0 +1,126 @@
+export type ExhibitionCourseId = 'meeting' | 'voice' | 'assistant' | 'gpu';
+
+interface ExhibitionHomeProps {
+  onSelectCourse: (id: ExhibitionCourseId) => void;
+  onOpenExpert: () => void;
+}
+
+const COURSES: ReadonlyArray<{
+  id: ExhibitionCourseId;
+  num: string;
+  tag: string;
+  featured?: boolean;
+  duration: string;
+  title: string;
+  desc: string;
+  highlights: string[];
+  cta: string;
+}> = [
+  {
+    id: 'meeting',
+    num: '01',
+    tag: '추천 · 핵심 체험',
+    featured: true,
+    duration: '약 20초',
+    title: '회의 녹음을 10초 만에 할 일로 정리하기',
+    desc: '실제 팀 회의를 AI가 듣고, 누가 무슨 말을 했는지·결정사항·칸반 업무·놓친 질문까지 한 번에 뽑아줍니다.',
+    highlights: ['2인 음성 자동 구분', '13종 발언 의도 분류', '할 일 + 근거 #ID 연결', '삼천포·반복 탐지'],
+    cta: '회의 정리 체험하기',
+  },
+  {
+    id: 'voice',
+    num: '02',
+    tag: '음성 · 다국어',
+    duration: '즉시 체험',
+    title: '말하면 바로 뜨는 실시간 자막 · 외국어 번역',
+    desc: '마이크에 한국어로 말하면 영어·일본어·중국어 자막이 즉시 뜹니다. 마이크 없이 버튼만 눌러 번역 비교도 가능합니다.',
+    highlights: ['실시간 마이크 자막', '4개 언어 즉시 번역', 'IT 팀 용어집 비교'],
+    cta: '자막 · 번역 체험하기',
+  },
+  {
+    id: 'assistant',
+    num: '03',
+    tag: '환각 방지 · 업무 비서',
+    duration: '약 10초',
+    title: '지난 회의 AI에게 물어보기 (거짓말 테스트)',
+    desc: '회의록을 직접 찾지 않고 질문하면 원문 근거와 함께 답합니다. 회의에 없는 엉뚱한 질문에는 솔직히 모른다고 답하는지 시험해 보세요.',
+    highlights: ['원문 근거 인용 답변', '없는 내용 거절 테스트', '채팅→업무 중복 경고'],
+    cta: 'AI 비서 시험해 보기',
+  },
+  {
+    id: 'gpu',
+    num: '04',
+    tag: '100% 로컬 AI',
+    duration: '눈으로 확인',
+    title: '진짜 이 PC 그래픽카드로 돌아갈까?',
+    desc: '외부 유료 API를 부르지 않고, 지금 눈앞 컴퓨터의 RTX 4090 그래픽카드 안에서 AI 5개가 직접 계산하는 모습을 확인하세요.',
+    highlights: ['외부 API 비용 0원', '음성 외부 전송 0건', '실시간 GPU 상태 확인'],
+    cta: 'RTX 4090 내부 보기',
+  },
+];
+
+export function ExhibitionHome({ onSelectCourse, onOpenExpert }: ExhibitionHomeProps) {
+  return (
+    <div className="ex-home">
+      <div className="ex-home__head">
+        <p className="ex-eyebrow">설명 없이 버튼만 눌러 체험하는 4가지 코스</p>
+        <h1 className="ex-home__title">무엇을 먼저 체험해 볼까요?</h1>
+        <p className="ex-home__sub">
+          처음이시라면 <strong>01번 회의 정리 체험</strong>을 추천합니다. 키보드로 입력하지 않아도 클릭 한 번으로 바로 결과를 볼 수 있습니다.
+        </p>
+      </div>
+
+      <div className="ex-mission-grid">
+        {COURSES.map((course) => (
+          <button
+            key={course.id}
+            type="button"
+            className={`ex-mission-card${course.featured ? ' ex-mission-card--featured' : ''}`}
+            onClick={() => onSelectCourse(course.id)}
+          >
+            <div className="ex-mission-card__top">
+              <div className="row">
+                <span className="ex-mission-num">{course.num}</span>
+                <span className={`badge ${course.featured ? 'badge--accent' : ''}`}>
+                  {course.tag}
+                </span>
+              </div>
+              <span className="muted" style={{ fontSize: 12 }}>
+                {course.duration}
+              </span>
+            </div>
+
+            <h2 className="ex-mission-card__title">{course.title}</h2>
+            <p className="ex-mission-card__desc">{course.desc}</p>
+
+            <div className="ex-mission-card__tags">
+              {course.highlights.map((h) => (
+                <span key={h} className="ex-mini-tag">
+                  {h}
+                </span>
+              ))}
+            </div>
+
+            <div className="ex-mission-card__foot">
+              <span className="ex-mission-cta">
+                {course.cta} <span aria-hidden="true">→</span>
+              </span>
+            </div>
+          </button>
+        ))}
+      </div>
+
+      <div className="ex-home__footer-card">
+        <div>
+          <strong>교수님 · 심사위원 · 개발자이신가요?</strong>
+          <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>
+            9개 AI 개별 모듈(AI-01~AI-09)에서 모델 직접 교체, 내 음성 파일 업로드, SRT/Markdown/JSON 내보내기를 자세히 테스트할 수 있습니다.
+          </p>
+        </div>
+        <button type="button" className="btn" onClick={onOpenExpert}>
+          9개 상세 실험실 열기 →
+        </button>
+      </div>
+    </div>
+  );
+}
