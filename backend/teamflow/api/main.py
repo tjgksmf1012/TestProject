@@ -474,6 +474,19 @@ AppSettings = Annotated[Settings, Depends(get_settings)]
 # ══════════════════════════════════════════════════════════════
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> Response:
+    """브라우저 기본 /favicon.ico 요청 시 404 콘솔 오류 방지."""
+    icon_svg = FRONTEND_EXPECTED_AT / "icon.svg"
+    if icon_svg.is_file():
+        return Response(
+            content=icon_svg.read_bytes(),
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+    return Response(status_code=204)
+
+
 @app.get("/health")
 def health(session: DbSession, settings: AppSettings) -> dict[str, Any]:
     # safe_dump 를 쓴다 — 시크릿이 헬스체크로 새는 사고가 흔하다.
