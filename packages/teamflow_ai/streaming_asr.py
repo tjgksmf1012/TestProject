@@ -89,6 +89,9 @@ _HALLUCINATION_PREFIXES = (
     "영상 제공",
 )
 _PUNCT_EDGE_RE = re.compile(r"^[\s.,!?~…·\-–—\"'()\[\]]+|[\s.,!?~…·\-–—\"'()\[\]]+$")
+_SHORT_REPEAT_RE = re.compile(
+    r"(?:^|(?<=[\s.,!?]))([가-힣]{1,3}(?:[,.]\s*[가-힣]{1,3})?)(?:[\s.,!?]+\1){2,}(?=$|[\s.,!?])"
+)
 
 
 def validate_asr_engine(engine: str) -> str:
@@ -115,6 +118,7 @@ def _clean_hallucination(text: str) -> str:
     cleaned = " ".join(text.strip().split())
     if not cleaned:
         return ""
+    cleaned = _SHORT_REPEAT_RE.sub(r"\1", cleaned).strip()
     norm = _PUNCT_EDGE_RE.sub("", cleaned).lower()
     if not norm:
         return ""

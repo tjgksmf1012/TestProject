@@ -185,24 +185,41 @@ def _is_fake_mode(engine: str | None = None) -> bool:
 
 
 def _generate_qwen_json(
-    system_prompt: str, user_prompt: str, *, max_new_tokens: int = 768
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    max_new_tokens: int = 768,
+    max_input_tokens: int = 4096,
 ) -> dict[str, Any] | None:
-    """로컬 캐시된 Qwen2.5 로 JSON 응답을 생성한다 (공유 슬롯 대여 + 실패 시 None)."""
+    """로컬 캐시된 Qwen2.5 로 JSON 응답을 생성한다 (공유 슬롯 대여 + 실패 시 None).
+
+    긴 입력을 tokenizer(truncation=True) 로 자르면 채팅 템플릿 끝의
+    `<|im_start|>assistant` 토큰까지 잘려 JSON 생성이 통째로 실패하므로,
+    템플릿 적용 전에 user_prompt 토큰 길이를 안전하게 맞춘다.
+    """
     if _is_fake_mode():
         return None
     try:
         import torch
 
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ]
         with acquire_qwen_lm(_DEFAULT_LLM_MODEL) as pair:
             tokenizer, model = pair
+            safe_user = user_prompt
+            # 시스템 프롬프트 + 채팅 템플릿 오버헤드를 제외한 user 토큰 상한 계산
+            sys_tokens = len(tokenizer.encode(system_prompt, add_special_tokens=False))
+            user_budget = max(512, max_input_tokens - sys_tokens - 128)
+            user_ids = tokenizer.encode(safe_user, add_special_tokens=False)
+            if len(user_ids) > user_budget:
+                safe_user = tokenizer.decode(user_ids[:user_budget], skip_special_tokens=True)
+
+            messages = [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": safe_user},
+            ]
             prompt = tokenizer.apply_chat_template(
                 messages, tokenize=False, add_generation_prompt=True
             )
-            inputs = tokenizer(prompt, return_tensors="pt", truncation=True, max_length=4096)
+            inputs = tokenizer(prompt, return_tensors="pt", truncation=False)
             if torch.cuda.is_available():
                 inputs = {k: v.to(model.device) for k, v in inputs.items()}
             input_len = inputs["input_ids"].shape[-1]
@@ -383,6 +400,82 @@ def classify_utterances(
     }
 
 
+_BACKCHANNEL_WORDS = frozenset(
+    {
+        "네",
+        "예",
+        "응",
+        "어",
+        "아",
+        "음",
+        "오",
+        "우",
+        "네네",
+        "예예",
+        "응응",
+        "맞아",
+        "맞아요",
+        "맞습니다",
+        "그러게",
+        "그러게요",
+        "그렇죠",
+        "그렇군요",
+        "알겠습니다",
+        "알겠어요",
+        "감사합니다",
+        "고맙습니다",
+        "괜찮아요",
+        "좋아요",
+        "좋습니다",
+        "오케이",
+        "ok",
+        "okay",
+        "yeah",
+        "yes",
+        "yep",
+        "uh",
+        "um",
+    }
+)
+
+_RHETORICAL_TAG_RE = re.compile(
+    r"(?:맞죠|알겠죠|그렇죠|그쵸|있잖아|없잖아|괜찮죠|문제\s*없죠|보길래요|어때요)\s*\??$"
+)
+
+
+def _is_backchannel_only(text: str) -> bool:
+    """'네, 네. 네, 네.' 같은 순수 추임새·맞장구 반복 발화인지 판별한다."""
+    cleaned = re.sub(r"[^가-힣a-zA-Z0-9\s]", " ", text.lower()).strip()
+    if not cleaned:
+        return True
+    words = [w for w in cleaned.split() if w]
+    if not words:
+        return True
+    if all(w in _BACKCHANNEL_WORDS for w in words):
+        return True
+    content_tokens = {w for w in _CONTENT_TOKEN_RE.findall(cleaned) if w not in _BACKCHANNEL_WORDS}
+    return len(content_tokens) == 0
+
+
+def _is_rhetorical_or_self_answered_question(text: str) -> bool:
+    """긴 설명 중간의 수사적 질문('~볼까요? 일단은 12월 말까지...')을 걸러낸다."""
+    stripped = text.strip()
+    if not stripped:
+        return True
+    q_idx = stripped.rfind("?")
+    if q_idx != -1:
+        trailing = stripped[q_idx + 1 :].strip()
+        # 물음표 뒤에 화자 본인이 20자 이상 바로 이어서 설명하면 수사적 전환 질문
+        if len(trailing) >= 20:
+            return True
+        before_q = stripped[: q_idx + 1].strip()
+        if _RHETORICAL_TAG_RE.search(before_q):
+            return True
+    elif _RHETORICAL_TAG_RE.search(stripped):
+        return True
+    return False
+
+
 def analyze_inefficiencies(
     utterances: list[dict[str, Any]],
     *,
@@ -411,19 +504,30 @@ def analyze_inefficiencies(
     vectors = eng.embed(texts) if use_semantic and texts else None
 
     # 1) 반복 발언 탐지 (시맨틱 코사인 >= 0.78 또는 어휘 Jaccard >= 0.65)
+    #    순수 추임새('네, 네. 네, 네.')와 내용 토큰 1개 이하 짧은 발화는 오탐 방지를 위해 제외
     for i in range(1, len(utterances)):
-        if len(texts[i]) < 8:
+        if len(texts[i]) < 8 or _is_backchannel_only(texts[i]):
+            continue
+        toks_i = {
+            t for t in _CONTENT_TOKEN_RE.findall(texts[i].lower()) if t not in _BACKCHANNEL_WORDS
+        }
+        if len(toks_i) < 2:
             continue
         for j in range(max(0, i - 8), i):
-            if len(texts[j]) < 8:
+            if len(texts[j]) < 8 or _is_backchannel_only(texts[j]):
+                continue
+            toks_j = {
+                t
+                for t in _CONTENT_TOKEN_RE.findall(texts[j].lower())
+                if t not in _BACKCHANNEL_WORDS
+            }
+            if len(toks_j) < 2:
                 continue
             sim_sem = (
                 cosine_similarity(vectors[i], vectors[j])
                 if vectors is not None
                 else 0.0
             )
-            toks_i = set(_CONTENT_TOKEN_RE.findall(texts[i].lower()))
-            toks_j = set(_CONTENT_TOKEN_RE.findall(texts[j].lower()))
             sim_lex = (len(toks_i & toks_j) / len(toks_i | toks_j)) if (toks_i and toks_j) else 0.0
             if (use_semantic and sim_sem >= 0.78) or sim_lex >= 0.65:
                 best_sim = max(sim_sem, sim_lex)
@@ -451,11 +555,17 @@ def analyze_inefficiencies(
     drift_soft = 0.51 if "bge-m3" in eng.effective_engine else 0.22
     if use_semantic and vectors is not None and len(utterances) >= 4:
         for i in range(3, len(utterances)):
-            if len(texts[i]) < 10:
+            if len(texts[i]) < 10 or _is_backchannel_only(texts[i]):
+                continue
+            cur_toks = {
+                t
+                for t in _CONTENT_TOKEN_RE.findall(texts[i].lower())
+                if t not in _BACKCHANNEL_WORDS
+            }
+            if len(cur_toks) < 2:
                 continue
             prev_centroid = vectors[i - 3 : i].mean(axis=0)
             sim = cosine_similarity(vectors[i], prev_centroid)
-            cur_toks = set(_CONTENT_TOKEN_RE.findall(texts[i].lower()))
             prev_toks = set(_CONTENT_TOKEN_RE.findall(" ".join(texts[i - 3 : i]).lower()))
             no_lex_overlap = not (cur_toks & prev_toks)
             if sim < drift_hard or (no_lex_overlap and sim < drift_soft):
@@ -530,10 +640,34 @@ def analyze_inefficiencies(
             )
 
     # 5) 미응답 질문 (질문 이후 후속 3발화 안에 타 화자의 응답/관련 발언이 없으면 탐지)
-    answer_cues = ("네", "예", "그건", "때문", "입니다", "예요", "할게", "하겠", "결정", "확정")
+    answer_cues = (
+        "네",
+        "예",
+        "응",
+        "맞아",
+        "그래",
+        "좋아",
+        "그럼",
+        "일단",
+        "저희",
+        "제가",
+        "우리",
+        "아직",
+        "보통",
+        "그건",
+        "때문",
+        "입니다",
+        "예요",
+        "할게",
+        "하겠",
+        "결정",
+        "확정",
+    )
     for i, u in enumerate(utterances):
         txt = texts[i]
         if "?" not in txt and not txt.endswith(("까요", "나요", "가요", "인가요")):
+            continue
+        if _is_rhetorical_or_self_answered_question(txt):
             continue
         q_speaker = str(u.get("speaker", ""))
         q_tokens = set(_CONTENT_TOKEN_RE.findall(txt.lower()))
@@ -558,6 +692,10 @@ def analyze_inefficiencies(
             f_spk = str(utterances[j].get("speaker", ""))
             f_txt = texts[j]
             if f_spk and q_speaker and f_spk == q_speaker:
+                # 같은 화자가 바로 다음 턴에서 질문을 스스로 풀어 설명한 경우 수사적 질문으로 처리
+                if j == i + 1 and "?" not in f_txt and len(f_txt) >= 25:
+                    answered = True
+                    break
                 continue
             # 다음 화자 발언이 또 질문만 던지면 응답으로 보지 않는다.
             if "?" in f_txt and not any(c in f_txt for c in answer_cues):
@@ -1009,6 +1147,214 @@ def _is_task_commitment_utterance(text: str) -> bool:
     )
 
 
+_LONG_MEETING_CHAR_THRESHOLD = 3_400
+_MAP_CHUNK_CHAR_BUDGET = 2_800
+_FILLER_TASK_TITLES = frozenset(
+    {
+        "그 전까지",
+        "그전까지",
+        "제가 하겠습니다",
+        "제가 할게요",
+        "하겠습니다",
+        "할게요",
+        "진행하겠습니다",
+        "진행할게요",
+        "확인하겠습니다",
+        "정리하겠습니다",
+        "준비하겠습니다",
+        "네",
+        "예",
+    }
+)
+
+
+def _is_valid_task_title(title: str) -> bool:
+    """'그 전까지', '제가 하겠습니다.' 같은 무의미한 구어체 파편을 업무 제목에서 배제한다."""
+    cleaned = " ".join(title.strip().split()).rstrip(".!?~ ")
+    if not cleaned or cleaned in _FILLER_TASK_TITLES:
+        return False
+    if _is_backchannel_only(cleaned):
+        return False
+    core_chars = re.findall(r"[가-힣a-zA-Z0-9]", cleaned)
+    if len(core_chars) < 4:
+        return False
+    tokens = [t for t in _CONTENT_TOKEN_RE.findall(cleaned.lower()) if t not in _BACKCHANNEL_WORDS]
+    return len(tokens) >= 1
+
+
+def _dedupe_str_items(items: list[str], *, threshold: float = 0.65, limit: int = 12) -> list[str]:
+    """토큰 겹침 기준으로 중복·유사 문장을 제거하고 순서대로 유지한다."""
+    out: list[str] = []
+    seen_toks: list[set[str]] = []
+    for raw in items:
+        s = " ".join(str(raw).split()).strip()
+        if not s or _EMPTY_ITEM_RE.fullmatch(s):
+            continue
+        toks = set(_CONTENT_TOKEN_RE.findall(s.lower()))
+        is_dup = False
+        for prev in seen_toks:
+            if not toks or not prev:
+                if s in out:
+                    is_dup = True
+                    break
+                continue
+            ov = len(toks & prev) / max(1, min(len(toks), len(prev)))
+            if ov >= threshold:
+                is_dup = True
+                break
+        if not is_dup:
+            out.append(s)
+            seen_toks.append(toks)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def _chunk_utterances_for_llm(
+    utterances: list[dict[str, Any]],
+    *,
+    max_chars: int = _MAP_CHUNK_CHAR_BUDGET,
+) -> list[tuple[str, set[int]]]:
+    """긴 회의록을 발화 경계 기준으로 안전하게 분할한다(원본 #ID 보존)."""
+    chunks: list[tuple[str, set[int]]] = []
+    cur_lines: list[str] = []
+    cur_ids: set[int] = set()
+    cur_len = 0
+    for i, u in enumerate(utterances):
+        uid = _safe_uid(u, i)
+        spk = str(u.get("speaker", "화자")).strip() or "화자"
+        txt = " ".join(str(u.get("text", "")).split()).strip()
+        if not txt or _is_backchannel_only(txt):
+            continue
+        if len(txt) > 900:
+            txt = txt[:900].rstrip() + "…"
+        line = f"[#{uid}] {spk}: {txt}"
+        if cur_lines and (cur_len + len(line) + 1) > max_chars:
+            chunks.append(("\n".join(cur_lines), cur_ids))
+            cur_lines = []
+            cur_ids = set()
+            cur_len = 0
+        cur_lines.append(line)
+        cur_ids.add(uid)
+        cur_len += len(line) + 1
+    if cur_lines:
+        chunks.append(("\n".join(cur_lines), cur_ids))
+    return chunks
+
+
+def _analyze_long_meeting_map_reduce(
+    utterances: list[dict[str, Any]],
+    *,
+    sys_p: str,
+    ref: date,
+) -> dict[str, Any] | None:
+    """장시간 회의(10~60분+)를 구간별 Map 분석 → 통합 Reduce 요약으로 처리한다.
+
+    단일 프롬프트가 4096 토큰 상한을 넘어 JSON 생성이 깨지는 문제를 구조적으로 해결한다.
+    """
+    chunks = _chunk_utterances_for_llm(utterances, max_chars=_MAP_CHUNK_CHAR_BUDGET)
+    if not chunks:
+        return None
+
+    chunk_summaries: list[str] = []
+    merged_decisions: list[str] = []
+    merged_tasks: list[dict[str, Any]] = []
+    merged_unresolved: list[str] = []
+    merged_next_agenda: list[str] = []
+    succeeded = 0
+
+    for idx, (chunk_text, chunk_valid_ids) in enumerate(chunks, start=1):
+        chunk_prompt = (
+            f"[회의 구간 {idx}/{len(chunks)}]\n"
+            "이 구간의 대화만 바탕으로 실제 합의된 결정·구체적 업무·미해결 쟁점을 추출하세요. "
+            "농담, 단순 질문, '네/제가 하겠습니다' 같은 불명확한 파편은 tasks에 넣지 마세요.\n\n"
+            f"{chunk_text}"
+        )
+        part = _generate_qwen_json(sys_p, chunk_prompt, max_new_tokens=768)
+        if not part:
+            continue
+        succeeded += 1
+        part_sum = str(part.get("summary") or "").strip()
+        if part_sum:
+            chunk_summaries.append(f"구간 {idx}: {part_sum}")
+        merged_decisions.extend(_as_str_list(part.get("decisions")))
+        merged_unresolved.extend(_as_str_list(part.get("unresolved_issues")))
+        merged_next_agenda.extend(_as_str_list(part.get("next_agenda")))
+        raw_tasks = part.get("tasks")
+        if isinstance(raw_tasks, list):
+            for item in raw_tasks:
+                if not isinstance(item, dict):
+                    continue
+                ev_ids = _parse_evidence_ids(item.get("evidence_ids"), chunk_valid_ids)
+                if not ev_ids:
+                    continue
+                item_copy = dict(item)
+                item_copy["evidence_ids"] = ev_ids
+                merged_tasks.append(item_copy)
+
+    if succeeded == 0:
+        return None
+
+    deduped_decisions = _dedupe_str_items(merged_decisions, limit=10)
+    deduped_unresolved = _dedupe_str_items(merged_unresolved, limit=8)
+    deduped_agenda = _dedupe_str_items(merged_next_agenda, limit=8)
+
+    # Reduce 단계: 구간 요약들을 3~4문장의 응집된 전체 회의 요약으로 통합
+    reduce_sys = (
+        "당신은 한국어 팀 프로젝트 회의록 편집자입니다. "
+        f"오늘 기준일은 {ref.isoformat()}입니다. "
+        "제공된 구간별 요약과 결정사항만 바탕으로 중복을 제거하고 전체 회의의 핵심을 "
+        "3~4문장의 자연스러운 한국어 요약(summary)으로 통합하세요. "
+        "없는 사실을 지어내거나 팀원을 평가하지 마세요. "
+        '스키마: {"summary":"전체 회의 3~4문장 요약","decisions":["핵심 결정"],'
+        '"unresolved_issues":["핵심 미해결"],"next_agenda":["다음 안건"]}'
+    )
+    reduce_payload = json.dumps(
+        {
+            "section_summaries": chunk_summaries,
+            "decisions": deduped_decisions,
+            "unresolved_issues": deduped_unresolved,
+            "next_agenda": deduped_agenda,
+            "task_titles": [
+                str(t.get("title", "")).strip()
+                for t in merged_tasks[:15]
+                if str(t.get("title", "")).strip()
+            ],
+        },
+        ensure_ascii=False,
+    )
+    reduced = _generate_qwen_json(reduce_sys, reduce_payload, max_new_tokens=512)
+    final_summary = (
+        str(reduced.get("summary") or "").strip()
+        if reduced and str(reduced.get("summary") or "").strip()
+        else " ".join(s.split(": ", 1)[-1] for s in chunk_summaries[:3])
+    )
+    final_decisions = (
+        _dedupe_str_items(_as_str_list(reduced.get("decisions")), limit=10)
+        if reduced and _as_str_list(reduced.get("decisions"))
+        else deduped_decisions
+    )
+    final_unresolved = (
+        _dedupe_str_items(_as_str_list(reduced.get("unresolved_issues")), limit=8)
+        if reduced and _as_str_list(reduced.get("unresolved_issues"))
+        else deduped_unresolved
+    )
+    final_agenda = (
+        _dedupe_str_items(_as_str_list(reduced.get("next_agenda")), limit=8)
+        if reduced and _as_str_list(reduced.get("next_agenda"))
+        else deduped_agenda
+    )
+
+    return {
+        "summary": final_summary,
+        "decisions": final_decisions,
+        "tasks": merged_tasks,
+        "unresolved_issues": final_unresolved,
+        "next_agenda": final_agenda,
+        "_map_reduce_chunks": len(chunks),
+    }
+
+
 def analyze_meeting(
     utterances: list[dict[str, Any]],
     *,
@@ -1056,6 +1402,7 @@ def analyze_meeting(
     )
     used_engine = "structured-rules"
     parsed: dict[str, Any] | None = None
+    is_long_meeting = len(formatted) > _LONG_MEETING_CHAR_THRESHOLD
 
     if mode in {"llm", "hybrid"} and not _is_fake_mode(mode):
         sys_p = (
@@ -1082,9 +1429,14 @@ def analyze_meeting(
             '"due_date_hint":"YYYY-MM-DD 또는 null","evidence_ids":[1]}],'
             '"unresolved_issues":["미해결1"],"next_agenda":["다음안건1"]}'
         )
-        parsed = _generate_qwen_json(sys_p, formatted, max_new_tokens=1024)
-        if parsed:
-            used_engine = _DEFAULT_LLM_MODEL
+        if is_long_meeting:
+            parsed = _analyze_long_meeting_map_reduce(utterances, sys_p=sys_p, ref=ref)
+            if parsed:
+                used_engine = f"{_DEFAULT_LLM_MODEL} (map-reduce)"
+        else:
+            parsed = _generate_qwen_json(sys_p, formatted, max_new_tokens=1024)
+            if parsed:
+                used_engine = _DEFAULT_LLM_MODEL
 
     valid_ids = {_safe_uid(u, i) for i, u in enumerate(utterances)}
     utt_by_id = {_safe_uid(u, i): u for i, u in enumerate(utterances)}
@@ -1162,9 +1514,21 @@ def analyze_meeting(
                     task_title
                 ):
                     task_title = _clean_task_title(task_title)
+                if not _is_valid_task_title(task_title):
+                    continue
                 title_toks = set(_CONTENT_TOKEN_RE.findall(task_title.lower()))
+                # Map-Reduce 청크 간 중복 업무 제목 제거
+                if is_long_meeting and title_toks and any(
+                    prev_t
+                    and len(title_toks & prev_t) / max(1, min(len(title_toks), len(prev_t))) >= 0.7
+                    for prev_t in (
+                        set(_CONTENT_TOKEN_RE.findall(t["title"].lower())) for t in tasks
+                    )
+                ):
+                    continue
                 # 소형 LLM 이 근거 ID 번호를 1칸 어긋나게 짚은 경우 토큰 일치 최고 발언으로 보정
-                if title_toks:
+                # (장시간 회의에서는 이미 청크 내부 유효 ID 로 검증했으므로 전역 치환을 생략)
+                if title_toks and not is_long_meeting:
                     best_uid = ev_ids[0]
                     best_txt = str(utt_by_id[best_uid].get("text", "")).lower()
                     best_ov = len(title_toks & set(_CONTENT_TOKEN_RE.findall(best_txt)))
@@ -1233,34 +1597,37 @@ def analyze_meeting(
                         "evidence_ids": ev_ids,
                     }
                 )
-        # 소형 LLM 이 명시적·구어체 담당 약속을 누락한 경우 근거 발언으로 보완 (D-01)
-        existing_title_tok_sets = [
-            set(_CONTENT_TOKEN_RE.findall(t["title"].lower())) for t in tasks
-        ]
-        for i, u in enumerate(utterances):
-            uid = _safe_uid(u, i)
-            if uid in covered_ev_ids:
-                continue
-            txt = str(u.get("text", "")).strip()
-            if _is_task_commitment_utterance(txt):
-                txt_toks = set(_CONTENT_TOKEN_RE.findall(txt.lower()))
-                # 이미 추출된 업무 제목과 핵심 단어가 크게 겹치면 중복 카드 추가 생략
-                if any(
-                    toks and len(toks & txt_toks) / len(toks) >= 0.5
-                    for toks in existing_title_tok_sets
-                ):
+        # 소형 LLM 이 명시적 담당 약속을 누락한 경우 근거 발언으로 보완 (D-01, 단시간 회의 전용)
+        if not is_long_meeting and len(utterances) <= 40:
+            existing_title_tok_sets = [
+                set(_CONTENT_TOKEN_RE.findall(t["title"].lower())) for t in tasks
+            ]
+            for i, u in enumerate(utterances):
+                uid = _safe_uid(u, i)
+                if uid in covered_ev_ids:
                     continue
-                spk = _clean_optional_hint(u.get("speaker"))
-                clean_t = _clean_task_title(txt)
-                existing_title_tok_sets.append(set(_CONTENT_TOKEN_RE.findall(clean_t.lower())))
-                tasks.append(
-                    {
-                        "title": clean_t,
-                        "assignee_hint": spk,
-                        "due_date_hint": parse_korean_due_date(txt, today=ref),
-                        "evidence_ids": [uid],
-                    }
-                )
+                txt = str(u.get("text", "")).strip()
+                if _is_task_commitment_utterance(txt):
+                    txt_toks = set(_CONTENT_TOKEN_RE.findall(txt.lower()))
+                    # 이미 추출된 업무 제목과 핵심 단어가 크게 겹치면 중복 카드 추가 생략
+                    if any(
+                        toks and len(toks & txt_toks) / len(toks) >= 0.5
+                        for toks in existing_title_tok_sets
+                    ):
+                        continue
+                    spk = _clean_optional_hint(u.get("speaker"))
+                    clean_t = _clean_task_title(txt)
+                    if not _is_valid_task_title(clean_t):
+                        continue
+                    existing_title_tok_sets.append(set(_CONTENT_TOKEN_RE.findall(clean_t.lower())))
+                    tasks.append(
+                        {
+                            "title": clean_t,
+                            "assignee_hint": spk,
+                            "due_date_hint": parse_korean_due_date(txt, today=ref),
+                            "evidence_ids": [uid],
+                        }
+                    )
     else:
         decisions = []
         tasks = []
@@ -1273,15 +1640,19 @@ def analyze_meeting(
             if any(k in txt.lower() for k in ("결정", "확정", "하기로", "채택", "decided")):
                 decisions.append(f"[{spk}] {txt}")
             task_kws = ("맡을게", "하겠습니다", "구현", "작성", "검토", "정리하", "까지", "i will ")
-            if _is_task_commitment_utterance(txt) or any(k in txt.lower() for k in task_kws):
-                tasks.append(
-                    {
-                        "title": _clean_task_title(txt),
-                        "assignee_hint": spk,
-                        "due_date_hint": parse_korean_due_date(txt, today=ref),
-                        "evidence_ids": [uid],
-                    }
-                )
+            if "?" not in txt and (
+                _is_task_commitment_utterance(txt) or any(k in txt.lower() for k in task_kws)
+            ):
+                clean_t = _clean_task_title(txt)
+                if _is_valid_task_title(clean_t):
+                    tasks.append(
+                        {
+                            "title": clean_t,
+                            "assignee_hint": spk,
+                            "due_date_hint": parse_korean_due_date(txt, today=ref),
+                            "evidence_ids": [uid],
+                        }
+                    )
             if any(k in txt for k in ("미해결", "보류", "추후", "다음 회의", "다시 논의", "고민")):
                 unresolved.append(f"[{spk}] {txt}")
             if any(k in txt for k in ("다음 회의", "다음 주 안건", "다음에 논의")):

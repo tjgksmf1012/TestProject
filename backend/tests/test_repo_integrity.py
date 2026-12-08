@@ -54,6 +54,10 @@ SERVER_ONLY_OR_ASSEMBLED: dict[str, str] = {
         "이전 클라이언트 호환 경로. test_auth가 본인의 명시적 동의만 쓰는지 검증합니다"
     ),
     "POST /api/github/webhook": "GitHub 이 부릅니다 — 화면이 부르는 갈래가 아닙니다",
+    "GET /favicon.ico": (
+        "브라우저가 탭 아이콘을 자동 요청하는 경로입니다 — "
+        "화면 JS 코드가 직접 부르는 갈래가 아닙니다"
+    ),
     "GET /health": (
         "컨테이너·배포가 살아 있는지 묻는 갈래입니다 — 화면이 부르는 것이 "
         "아닙니다. ⚠️ 오래도록 「불린다」로 잡혀 있었는데, 그건 `/health` 가 "

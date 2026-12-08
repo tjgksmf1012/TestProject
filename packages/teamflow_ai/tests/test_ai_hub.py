@@ -819,3 +819,183 @@ def test_remote_qa_regressions_d01_d02_d03_d06(
     )
     assert t_sample2.endswith("준비")
     assert t_sample2 == "발표 대본 정리 및 참고 사례 이미지 준비"
+
+
+def test_long_meeting_map_reduce_and_filler_guards(monkeypatch: pytest.MonkeyPatch) -> None:
+    """실전 40분+ 장시간 회의 Map-Reduce 청킹·300건 초과 허용·구어체 파편 필터를 검증한다."""
+    from teamflow_ai import intelligence, streaming_asr
+
+    monkeypatch.setenv("TEAMFLOW_AI_FAKE", "0")
+
+    # 1) Whisper 추임새 반복 환청 축약
+    assert streaming_asr._clean_hallucination("네, 네. 네, 네. 네, 네. 네, 네.") == "네, 네."
+
+    # 2) 장시간 회의(>3400자)가 Map-Reduce 경로로 분할되고 중복 제거·파편 필터가 동작한다
+    long_utts = [
+        {
+            "id": i + 1,
+            "speaker": f"발언자 {(i % 3) + 1}",
+            "text": (
+                f"구간 {i + 1} 회의 내용입니다. 3주 일정으로 AI 영상 제작 프로젝트를 진행하며 "
+                "노션 일정 관리와 깃허브 코드 공유 및 역할 분담을 구체적으로 조율하고 있습니다."
+            ),
+        }
+        for i in range(60)
+    ]
+    calls: list[str] = []
+
+    def _fake_qwen(sys_p: str, user_p: str, **_kw):
+        calls.append(user_p)
+        if user_p.startswith("[회의 구간 "):
+            # 청크 첫 발화 ID 를 파싱해 유효 근거로 반환 + 의도적 파편('그 전까지') 섞기
+            import re
+
+            m_id = re.search(r"\[#(\d+)\]", user_p)
+            first_id = int(m_id.group(1)) if m_id else 1
+            return {
+                "summary": f"구간 요약 ({first_id})",
+                "decisions": ["노션으로 3주 일정을 관리하기로 결정"],
+                "tasks": [
+                    {
+                        "title": "3주 개발 계획서 및 노션 일정표 공유",
+                        "assignee_hint": "발언자 1",
+                        "due_date_hint": None,
+                        "evidence_ids": [first_id],
+                    },
+                    {
+                        "title": "그 전까지",
+                        "assignee_hint": "발언자 1",
+                        "due_date_hint": None,
+                        "evidence_ids": [first_id],
+                    },
+                ],
+                "unresolved_issues": ["세부 API 스펙 미확정"],
+                "next_agenda": ["다음 주 프로토타입 점검"],
+            }
+        # Reduce 단계
+        return {
+            "summary": (
+                "3주 일정으로 AI 영상 제작 프로젝트 팀 구성과 노션·깃허브 협업 방식을 확정했습니다."
+            ),
+            "decisions": ["노션으로 3주 일정을 관리하기로 결정"],
+            "unresolved_issues": ["세부 API 스펙 미확정"],
+            "next_agenda": ["다음 주 프로토타입 점검"],
+        }
+
+    monkeypatch.setattr(intelligence, "_generate_qwen_json", _fake_qwen)
+    res = intelligence.analyze_meeting(long_utts, mode="hybrid", today=date(2026, 12, 8))
+    assert "(map-reduce)" in res["engine"]
+    assert len(calls) >= 3  # Map 청크 >= 2 + Reduce 1회
+    assert "3주 일정" in res["summary"]
+    titles = [t["title"] for t in res["tasks"]]
+    assert "그 전까지" not in titles
+    assert titles == ["3주 개발 계획서 및 노션 일정표 공유"]  # 청크 간 중복 제거 확인
+
+    # 3) Hub HTTP 계약: 300건 초과(420건)도 422 없이 수락된다
+    client = TestClient(hub_app)
+    many_utts = [
+        {"id": i + 1, "speaker": "발언자 1", "text": f"테스트 발화 {i + 1}입니다."}
+        for i in range(420)
+    ]
+    r_many = client.post("/v1/analyze/meeting", json={"utterances": many_utts, "mode": "fake"})
+    assert r_many.status_code == 200
+
+
+def test_inefficiency_filters_backchannel_and_rhetorical_questions() -> None:
+    """추임새 반복('네, 네. 네, 네.')과 설명형 수사적 질문은 비효율 오탐에서 제외된다."""
+    from teamflow_ai import intelligence
+
+    utts = [
+        {
+            "id": 1,
+            "speaker": "발언자 1",
+            "text": (
+                "3주 개발 계획서 먼저 한번 보길래요? "
+                "일단은 12월 24일 전까지 마감하는 일정입니다."
+            ),
+            "start_sec": 0.0,
+            "end_sec": 8.0,
+        },
+        {
+            "id": 2,
+            "speaker": "발언자 2",
+            "text": "네, 네. 네, 네. 네, 네.",
+            "start_sec": 9.0,
+            "end_sec": 11.0,
+        },
+        {
+            "id": 3,
+            "speaker": "발언자 3",
+            "text": "네, 네. 네, 네. 네, 네.",
+            "start_sec": 12.0,
+            "end_sec": 14.0,
+        },
+        {
+            "id": 4,
+            "speaker": "발언자 2",
+            "text": "혹시 리허설 발표장 마이크 세팅은 몇 시부터 테스트할 수 있나요?",
+            "start_sec": 15.0,
+            "end_sec": 19.0,
+        },
+    ]
+    res = intelligence.analyze_inefficiencies(utts, use_semantic=False)
+    kinds = [s["kind"] for s in res["signals"]]
+    # 추임새 반복은 repetition 으로 오탐되지 않아야 함
+    assert "repetition" not in kinds
+    # #1 설명형 수사적 질문은 제외되고, 끝부분 진짜 미응답 질문 #4 만 잡혀야 함
+    unanswered_ids = [
+        s["utterance_ids"][0] for s in res["signals"] if s["kind"] == "unanswered_question"
+    ]
+    assert unanswered_ids == [4]
+
+
+def test_backend_ai_hub_analyzer_unpacks_pipeline_tuples(monkeypatch: pytest.MonkeyPatch) -> None:
+    """meeting_tasks._build_steps(LLM_BACKEND=ai_hub) 가 3-튜플 발화를 정상 언패킹한다."""
+    import sys
+    from pathlib import Path
+
+    backend_dir = str(Path(__file__).resolve().parents[3] / "backend")
+    if backend_dir not in sys.path:
+        sys.path.insert(0, backend_dir)
+
+    from teamflow.config import get_settings
+    from teamflow.tasks import meeting_tasks
+    from teamflow_ai.client import LocalAiHubClient
+
+    monkeypatch.setenv("LLM_BACKEND", "ai_hub")
+    monkeypatch.setenv("ASR_BACKEND", "fake")
+    get_settings.cache_clear()
+
+    captured: list[list[dict]] = []
+
+    def _fake_analyze(self, utterances, *, mode="hybrid"):
+        captured.append(utterances)
+        return {
+            "summary": "요약 완료",
+            "decisions": ["FastAPI 채택"],
+            "tasks": [
+                {
+                    "title": "API 구현",
+                    "assignee_hint": "김민수",
+                    "due_date_hint": "2026-12-12",
+                    "evidence_ids": [1],
+                }
+            ],
+            "unresolved_issues": [],
+            "next_agenda": [],
+        }
+
+    monkeypatch.setattr(LocalAiHubClient, "analyze_meeting", _fake_analyze)
+    try:
+        _, _, analyzer = meeting_tasks._build_steps("multitrack")
+        out = analyzer.analyze([(1, "김민수", "제가 API 구현을 금요일까지 맡겠습니다.")])
+        assert captured and captured[0][0]["id"] == 1
+        assert captured[0][0]["speaker"] == "김민수"
+        assert "API 구현" in captured[0][0]["text"]
+        assert out.summary == "요약 완료"
+        assert len(out.tasks) == 1
+        assert out.tasks[0].evidence_utterance_ids == [1]
+        assert len(out.decisions) == 1
+        assert out.decisions[0].evidence_utterance_ids == [1]
+    finally:
+        get_settings.cache_clear()

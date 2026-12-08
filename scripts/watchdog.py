@@ -446,6 +446,22 @@ def main() -> None:
     env["LOCAL_PROCESSING"] = "true"
     env["TRUST_CF_PROXY"] = "1"
     env.setdefault("AI_HUB_URL", "http://127.0.0.1:8830")
+    # 공유 GPU AI 허브(:8830)가 활성화된 경우, 백엔드·워커가 같은 GPU에
+    # Qwen/ASR 모델을 중복 적재해 VRAM(24GB)을 고갈시키지 않도록 ai_hub로 일원화한다.
+    if not args.no_ai_hub and env.get("TEAMFLOW_FORCE_INPROCESS_GPU", "").strip() != "1":
+        cur_asr = env.get("ASR_BACKEND", "").strip().lower()
+        if cur_asr in ("", "qwen3", "real"):
+            env["ASR_BACKEND"] = "ai_hub"
+            env["ASR_MODEL"] = env.get("LIVE_ASR_MODEL", "large-v3-turbo")
+        cur_llm = env.get("LLM_BACKEND", "").strip().lower()
+        if cur_llm in ("", "transformers"):
+            env["LLM_BACKEND"] = "ai_hub"
+        env.setdefault("AI_HUB_TIMEOUT_SEC", "300")
+        log(
+            "OK",
+            f"공유 GPU 허브(:8830) 일원화 활성화 "
+            f"(ASR_BACKEND={env.get('ASR_BACKEND')}, LLM_BACKEND={env.get('LLM_BACKEND')})",
+        )
     if args.with_showcase:
         env.setdefault("AI_HUB_PREWARM", "1")
         env.setdefault("AI_HUB_EXHIBITION_TTL_SEC", "3600")

@@ -319,23 +319,23 @@ class UtteranceIn(BaseModel):
 
 
 class ClassifyIn(BaseModel):
-    utterances: list[UtteranceIn] = Field(min_length=1, max_length=300)
+    utterances: list[UtteranceIn] = Field(min_length=1, max_length=2000)
     mode: Literal["hybrid", "llm", "rules", "neural", "fake"] = "hybrid"
 
 
 class InefficiencyIn(BaseModel):
-    utterances: list[UtteranceIn] = Field(min_length=1, max_length=300)
+    utterances: list[UtteranceIn] = Field(min_length=1, max_length=2000)
     use_semantic: bool = True
 
 
 class MeetingAnalyzeIn(BaseModel):
-    utterances: list[UtteranceIn] = Field(min_length=1, max_length=300)
+    utterances: list[UtteranceIn] = Field(min_length=1, max_length=2000)
     mode: Literal["hybrid", "llm", "rules", "fake"] = "hybrid"
 
 
 class SemanticQaIn(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
-    corpus: list[dict[str, Any]] = Field(default_factory=list, max_length=1000)
+    corpus: list[dict[str, Any]] = Field(default_factory=list, max_length=2000)
     top_k: int = Field(default=5, ge=1, le=20)
     min_score: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
     use_llm: bool = True

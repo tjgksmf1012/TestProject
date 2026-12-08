@@ -111,45 +111,95 @@ def _build_steps(capture_mode: str):
                 if packages_dir not in sys.path:
                     sys.path.insert(0, packages_dir)
                 from teamflow.meeting.schema import (
-                    ExtractedDecision,
-                    ExtractedIssue,
-                    ExtractedTask,
+                    Decision,
+                    TaskCandidate,
+                    UnresolvedIssue,
                 )
                 from teamflow_ai.client import LocalAiHubClient
 
                 hub = LocalAiHubClient(
-                    base_url=settings.ai_hub_url, timeout=settings.ai_hub_timeout_sec
+                    base_url=settings.ai_hub_url,
+                    timeout=max(float(settings.ai_hub_timeout_sec), 300.0),
                 )
-                payload_utts = [
-                    {
-                        "id": getattr(u, "id", i + 1),
-                        "speaker": getattr(u, "speaker", "참여자"),
-                        "text": getattr(u, "text", ""),
-                        "start_sec": round(getattr(u, "start_ms", 0) / 1000.0, 2),
-                        "end_sec": round(getattr(u, "end_ms", 0) / 1000.0, 2),
-                    }
-                    for i, u in enumerate(utterances)
-                ]
+                payload_utts: list[dict[str, object]] = []
+                for i, u in enumerate(utterances):
+                    if isinstance(u, tuple) and len(u) >= 3:
+                        uid, spk, txt = int(u[0]), str(u[1] or "참여자"), str(u[2] or "")
+                        start_sec, end_sec = 0.0, 0.0
+                    else:
+                        uid = int(getattr(u, "id", i + 1))
+                        spk = str(getattr(u, "speaker", "참여자") or "참여자")
+                        txt = str(getattr(u, "text", "") or "")
+                        start_sec = round(getattr(u, "start_ms", 0) / 1000.0, 2)
+                        end_sec = round(getattr(u, "end_ms", 0) / 1000.0, 2)
+                    if not txt.strip():
+                        continue
+                    payload_utts.append(
+                        {
+                            "id": uid,
+                            "speaker": spk,
+                            "text": txt.strip(),
+                            "start_sec": start_sec,
+                            "end_sec": end_sec,
+                        }
+                    )
                 res = hub.analyze_meeting(payload_utts, mode="hybrid")
+                valid_uid_set = {int(p["id"]) for p in payload_utts}
+                default_ev = [int(payload_utts[0]["id"])] if payload_utts else [1]
+
+                def _match_ev(text: str) -> list[int]:
+                    import re
+
+                    toks = set(re.findall(r"[가-힣a-zA-Z0-9]{2,}", text.lower()))
+                    if not toks or not payload_utts:
+                        return default_ev
+                    best_id = int(payload_utts[0]["id"])
+                    best_ov = 0
+                    for p in payload_utts:
+                        p_toks = set(re.findall(r"[가-힣a-zA-Z0-9]{2,}", str(p["text"]).lower()))
+                        ov = len(toks & p_toks)
+                        if ov > best_ov:
+                            best_ov = ov
+                            best_id = int(p["id"])
+                    return [best_id]
+
+                tasks_out: list[TaskCandidate] = []
+                for t in res.get("tasks") or []:
+                    if not isinstance(t, dict) or not str(t.get("title") or "").strip():
+                        continue
+                    raw_evs = [
+                        int(eid)
+                        for eid in (t.get("evidence_ids") or [])
+                        if isinstance(eid, int) and eid in valid_uid_set
+                    ]
+                    evs = raw_evs or _match_ev(str(t.get("title") or ""))
+                    conf = 0.9 if (t.get("assignee_hint") and t.get("due_date_hint")) else 0.78
+                    tasks_out.append(
+                        TaskCandidate(
+                            title=str(t.get("title") or "").strip(),
+                            assignee_hint=t.get("assignee_hint"),
+                            deadline_hint=t.get("due_date_hint"),
+                            confidence=conf,
+                            evidence_utterance_ids=evs,
+                        )
+                    )
+
                 return MeetingAnalysis(
                     summary=str(res.get("summary") or ""),
                     decisions=[
-                        ExtractedDecision(content=str(d), evidence=[1])
+                        Decision(
+                            content=str(d).strip(),
+                            evidence_utterance_ids=_match_ev(str(d)),
+                        )
                         for d in (res.get("decisions") or [])
                         if str(d).strip()
                     ],
-                    tasks=[
-                        ExtractedTask(
-                            title=str(t.get("title") or ""),
-                            assignee_hint=t.get("assignee_hint"),
-                            deadline_hint=t.get("due_date_hint"),
-                            evidence=list(t.get("evidence_ids") or []),
-                        )
-                        for t in (res.get("tasks") or [])
-                        if isinstance(t, dict) and str(t.get("title") or "").strip()
-                    ],
+                    tasks=tasks_out,
                     unresolved_issues=[
-                        ExtractedIssue(content=str(x), evidence=[])
+                        UnresolvedIssue(
+                            content=str(x).strip(),
+                            evidence_utterance_ids=_match_ev(str(x)),
+                        )
                         for x in (res.get("unresolved_issues") or [])
                         if str(x).strip()
                     ],
