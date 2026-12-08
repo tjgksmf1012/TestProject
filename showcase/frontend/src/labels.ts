@@ -21,6 +21,7 @@ export const ENGINE_LABEL: Record<string, string> = {
   'rule-synthesis': '규칙 요약',
   'rule-only': '규칙 분석',
   'structured-rules': '규칙 분석',
+  'input-guard': '입력 점검',
   'fact-grounded-synthesizer': '사실 기반 요약 엔진',
   semantic: '의미 분석',
   lexical: '키워드 분석',
@@ -88,7 +89,15 @@ export function labelEngine(name: string): string {
   if (!name) return '-';
   const direct = ENGINE_LABEL[name];
   if (direct) return direct;
-  if (name.includes('bge-m3')) return 'bge-m3 의미 임베딩';
+  if (name.includes(' + ')) {
+    return name
+      .split(' + ')
+      .map((part) => labelEngine(part.trim()))
+      .join(' + ');
+  }
+  if (name.includes('bge-m3')) return 'bge-m3 의미 검색';
+  if (name.includes('Qwen2.5-3B')) return 'Qwen2.5-3B';
+  if (name.includes('nllb-200')) return 'NLLB-200';
   if (name.includes('korean-rules')) return '규칙 분석';
   return name;
 }
@@ -109,6 +118,25 @@ export function fmtNum(n: number | null | undefined): string {
 export function fmtLatency(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms)) return '-';
   if (ms < 1) return '< 1ms';
-  if (ms >= 10_000) return `${(ms / 1000).toFixed(1)}초`;
-  return `${Math.round(ms).toLocaleString('ko-KR')}ms`;
+  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}초`;
+  if (ms >= 100) return `${(ms / 1000).toFixed(2)}초`;
+  return `${Math.round(ms)}ms`;
+}
+
+export function fmtLatencyTransparent(
+  ms: number | null | undefined,
+  opts?: { cached?: boolean; kind?: 'rule' | 'embedding' | 'gpu' },
+): string {
+  if (opts?.cached || (ms !== null && ms !== undefined && ms < 1 && opts?.kind !== 'rule')) {
+    return opts?.kind === 'rule'
+      ? '규칙 즉시 정리 (< 1ms)'
+      : '캐시 즉시 응답 (< 1ms)';
+  }
+  if (opts?.kind === 'rule' && (ms ?? 0) < 5) {
+    return '규칙 즉시 정리 (< 1ms)';
+  }
+  if (opts?.kind === 'embedding') {
+    return `의미 검색 ${fmtLatency(ms)}`;
+  }
+  return fmtLatency(ms);
 }

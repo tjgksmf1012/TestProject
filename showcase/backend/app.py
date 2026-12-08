@@ -198,8 +198,16 @@ def _ensure_fallback_sample_wav() -> Path:
 def _list_sample_audio_files() -> list[str]:
     files = sorted(p.name for p in SAMPLES_DIR.glob("*.wav")) if SAMPLES_DIR.is_dir() else []
     if files:
-        # 2인 회의 샘플이 존재하면 무인 전시 대표 오디오로 맨 앞에 배치한다.
-        files.sort(key=lambda name: (0 if "2spk" in name or "meeting" in name else 1, name))
+        # 무인 전시 일상 2인 회의 샘플 → 일반 2인 회의 샘플 순으로 맨 앞에 배치한다.
+        def _rank(name: str) -> tuple[int, str]:
+            low = name.lower()
+            if "exhibition" in low:
+                return (0, name)
+            if "2spk" in low or "meeting" in low:
+                return (1, name)
+            return (2, name)
+
+        files.sort(key=_rank)
         return files
     fallback = _ensure_fallback_sample_wav()
     return [fallback.name]
@@ -633,7 +641,11 @@ def _save_translate_run(
                 module_type="translate",
                 status="done",
                 model_name=str(res.get("effective_engine") or ""),
-                params_json={"source_lang": source_lang, "target_lang": target_lang},
+                params_json={
+                    "source_lang": source_lang,
+                    "target_lang": target_lang,
+                    "preview": f"{source_lang}→{target_lang} · {text[:36]}",
+                },
                 latency_ms=int(res.get("latency_ms") or 0),
                 completed_at=datetime.now(UTC),
             )
@@ -708,7 +720,11 @@ def _save_translate_compare_run(
                 module_type="translate_compare",
                 status="done",
                 model_name=engines_label or "compare",
-                params_json={"source_lang": source_lang, "target_lang": target_lang},
+                params_json={
+                    "source_lang": source_lang,
+                    "target_lang": target_lang,
+                    "preview": f"{source_lang}→{target_lang} 비교 · {text[:32]}",
+                },
                 latency_ms=total_ms,
                 completed_at=datetime.now(UTC),
             )
@@ -774,6 +790,7 @@ async def showcase_analyze_meeting(
         [u.model_dump() for u in payload.utterances],
         mode=payload.mode,
     )
+    first_text = payload.utterances[0].text[:40] if payload.utterances else ""
     run_id = await run_in_threadpool(
         _save_analysis_run,
         session_id=sid,
@@ -781,6 +798,7 @@ async def showcase_analyze_meeting(
         model_name=str(res.get("engine") or ""),
         latency_ms=int(res.get("latency_ms") or 0),
         result=res,
+        preview=f"{len(payload.utterances)}개 발언 · {first_text}",
     )
     return {"run_id": run_id, **res}
 
@@ -796,6 +814,7 @@ async def showcase_utterance_types(
         [u.model_dump() for u in payload.utterances],
         mode=payload.mode,
     )
+    first_text = payload.utterances[0].text[:36] if payload.utterances else ""
     run_id = await run_in_threadpool(
         _save_analysis_run,
         session_id=sid,
@@ -803,6 +822,7 @@ async def showcase_utterance_types(
         model_name=str(res.get("engine") or ""),
         latency_ms=int(res.get("latency_ms") or 0),
         result=res,
+        preview=f"{len(payload.utterances)}개 발언 · {first_text}",
     )
     return {"run_id": run_id, **res}
 
@@ -825,6 +845,7 @@ async def showcase_inefficiency(
         model_name=str(res.get("engine") or ""),
         latency_ms=int(res.get("latency_ms") or 0),
         result=res,
+        preview=f"{len(payload.utterances)}개 발언 · 관찰 {int(res.get('signal_count') or 0)}건",
     )
     return {"run_id": run_id, **res}
 
@@ -843,13 +864,21 @@ async def showcase_semantic_qa(
         min_score=None,
         use_llm=payload.use_llm,
     )
+    emb_eng = str(res.get("embedding_engine") or "")
+    llm_eng = str(res.get("llm_engine") or "")
+    combined_model = (
+        f"{emb_eng} + {llm_eng}"
+        if llm_eng and llm_eng not in {"none", "extractive"}
+        else emb_eng
+    )
     run_id = await run_in_threadpool(
         _save_analysis_run,
         session_id=sid,
         module_type="semantic_qa",
-        model_name=str(res.get("embedding_engine") or ""),
+        model_name=combined_model,
         latency_ms=int(res.get("latency_ms") or 0),
         result=res,
+        preview=payload.question[:52],
     )
     return {"run_id": run_id, **res}
 
@@ -876,6 +905,7 @@ async def showcase_pre_meeting_brief(
         model_name=str(res.get("engine") or "rule-synthesis"),
         latency_ms=int(res.get("latency_ms") or 0),
         result=res,
+        preview=f"{payload.project_name} · {len(res.get('bullets') or [])}개 항목",
     )
     return {"run_id": run_id, **res}
 
@@ -899,6 +929,7 @@ async def showcase_chat_to_task(
         model_name=str(res.get("embedding_engine") or "bge-m3"),
         latency_ms=int(res.get("latency_ms") or 0),
         result=res,
+        preview=payload.message_text[:52],
     )
     return {"run_id": run_id, **res}
 
@@ -912,20 +943,25 @@ def _list_runs_for_session(sid: str, limit: int) -> list[dict[str, Any]]:
             .limit(limit)
         )
         rows = s.scalars(stmt).all()
-        return [
-            {
-                "id": r.id,
-                "session_id": r.session_id,
-                "module_type": r.module_type,
-                "status": r.status,
-                "model_name": r.model_name,
-                "audio_duration_sec": r.audio_duration_sec,
-                "latency_ms": r.latency_ms,
-                "rtf": r.rtf,
-                "created_at": _iso_utc(r.created_at),
-            }
-            for r in rows
-        ]
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            params = r.params_json if isinstance(r.params_json, dict) else {}
+            preview = str(params.get("preview") or params.get("filename") or "").strip()
+            out.append(
+                {
+                    "id": r.id,
+                    "session_id": r.session_id,
+                    "module_type": r.module_type,
+                    "status": r.status,
+                    "model_name": r.model_name,
+                    "preview": preview or None,
+                    "audio_duration_sec": r.audio_duration_sec,
+                    "latency_ms": r.latency_ms,
+                    "rtf": r.rtf,
+                    "created_at": _iso_utc(r.created_at),
+                }
+            )
+        return out
 
 
 @app.get("/api/showcase/runs")
@@ -1380,6 +1416,7 @@ def _save_analysis_run(
     model_name: str,
     latency_ms: int,
     result: dict[str, Any],
+    preview: str | None = None,
 ) -> str:
     run_id = uuid4().hex
     with session_scope() as s:
@@ -1391,6 +1428,7 @@ def _save_analysis_run(
                 module_type=module_type,
                 status="done",
                 model_name=model_name,
+                params_json={"preview": preview[:80]} if preview else None,
                 latency_ms=latency_ms,
                 completed_at=datetime.now(UTC),
             )

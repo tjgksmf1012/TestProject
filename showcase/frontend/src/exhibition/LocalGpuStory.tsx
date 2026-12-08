@@ -1,5 +1,5 @@
 import type { GpuStatus, RunSummary } from '../api.ts';
-import { fmtLatency, labelModule } from '../labels.ts';
+import { fmtLatencyTransparent, labelEngine, labelModule } from '../labels.ts';
 
 interface LocalGpuStoryProps {
   gpu: GpuStatus | null;
@@ -7,7 +7,7 @@ interface LocalGpuStoryProps {
   teamflowAppUrl?: string;
   onSelectRun: (runId: string) => void;
   onOpenExpert: () => void;
-  onBackHome: () => void;
+  onFinishAndReset: () => void;
 }
 
 const BRAIN_ROLES = [
@@ -28,8 +28,8 @@ const BRAIN_ROLES = [
   {
     id: 'llm',
     role: '이해 · 정리 · 번역',
-    metaphor: '요약, 할 일 추출, 근거 답변, 용어집 번역을 맡습니다',
-    modelHint: 'Qwen2.5-3B-Instruct',
+    metaphor: '요약, 할 일 추출, 근거 답변, 다국어 번역을 맡습니다',
+    modelHint: 'Qwen2.5-3B / NLLB-200',
     matchKeys: ['qwen2.5', 'llm', 'translate', 'nllb'],
   },
   {
@@ -47,7 +47,7 @@ export function LocalGpuStory({
   teamflowAppUrl,
   onSelectRun,
   onOpenExpert,
-  onBackHome,
+  onFinishAndReset,
 }: LocalGpuStoryProps) {
   const loaded = gpu?.loaded_models ?? [];
   const loadedBlob = loaded.map((m) => `${m.slot} ${m.model_name}`.toLowerCase()).join(' ');
@@ -65,23 +65,20 @@ export function LocalGpuStory({
     <div className="ex-tour">
       <div className="ex-tour__head">
         <div>
-          <span className="badge badge--accent">코스 04 · 100% 로컬 AI 투명 공개</span>
+          <span className="badge badge--accent">코스 04 · 100% 이 PC 안에서 실행</span>
           <h1 className="ex-tour__title">진짜 이 PC 그래픽카드로 돌아갈까?</h1>
           <p className="ex-tour__sub">
-            OpenAI·Google 같은 외부 유료 서버에 회의 음성을 보내지 않습니다.{' '}
+            외부 유료 서버에 회의 음성을 보내지 않습니다.{' '}
             <strong>지금 눈앞 컴퓨터의 그래픽카드 안에서 AI가 직접 계산하는 실시간 상태</strong>를
             확인해 보세요.
           </p>
         </div>
-        <button type="button" className="btn" onClick={onBackHome}>
-          ← 4가지 코스 보기
-        </button>
       </div>
 
-      {/* 4대 핵심 지표 카드 (비전문가용 직관 언어) */}
+      {/* 4대 핵심 지표 카드 */}
       <div className="ex-kpi-grid">
         <div className="ex-kpi-card">
-          <span className="ex-kpi-card__label">외부 유료 API 비용</span>
+          <span className="ex-kpi-card__label">외부 유료 서버 비용</span>
           <strong className="ex-kpi-card__val ex-kpi-card__val--ok">0원</strong>
           <span className="muted" style={{ fontSize: 12 }}>
             API 키·월 과금 없이 무료 무제한
@@ -104,14 +101,14 @@ export function LocalGpuStory({
           </span>
         </div>
         <div className="ex-kpi-card">
-          <span className="ex-kpi-card__label">GPU 메모리 사용량</span>
+          <span className="ex-kpi-card__label">그래픽카드 메모리 사용량</span>
           <strong className="ex-kpi-card__val mono">
             {gpu ? `${vramUsedGb} / ${vramTotalGb} GB` : '확인 중…'}
           </strong>
           <div
             className="gpu-bar"
             role="progressbar"
-            aria-label="GPU 메모리 사용률"
+            aria-label="그래픽카드 메모리 사용률"
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={vramPct}
@@ -125,9 +122,9 @@ export function LocalGpuStory({
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div>
-            <strong>이 PC 안에서 함께 일하는 4가지 AI 역할</strong>
+            <strong>이 PC 안에서 함께 일하는 4가지 AI 역할 (총 {loaded.length}개 모델 상주)</strong>
             <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>
-              초록색 표시가 켜진 AI는 지금 그래픽카드 메모리에 바로 대기 중이라 1~3초 안에 응답합니다.
+              초록색 표시가 켜진 AI는 지금 그래픽카드 메모리에 대기 중이라 1~3초 안에 응답합니다.
             </p>
           </div>
           <span className="badge badge--ok">메모리 대기 {loaded.length}개</span>
@@ -154,13 +151,13 @@ export function LocalGpuStory({
         </div>
       </div>
 
-      {/* 방금 내가 실행한 속도 기록 */}
+      {/* 방금 내가 실행한 속도 기록 (QA-13.3: 입력 미리보기 + 모델명 투명 표시) */}
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div>
             <strong>방금 체험한 실제 처리 속도 ({runs.length}건)</strong>
             <p className="muted" style={{ margin: '4px 0 0', fontSize: 12 }}>
-              가짜 미리보기가 아니라 방금 이 PC에서 직접 계산된 결과입니다. 항목을 누르면 원문 결과를 볼 수 있습니다.
+              가짜 미리보기가 아니라 방금 이 PC에서 직접 계산된 결과입니다. 항목을 누르면 상세 결과를 확인할 수 있습니다.
             </p>
           </div>
         </div>
@@ -171,7 +168,7 @@ export function LocalGpuStory({
           </p>
         ) : (
           <div className="seg-list">
-            {runs.slice(0, 8).map((r) => (
+            {runs.slice(0, 10).map((r) => (
               <button
                 key={r.id}
                 type="button"
@@ -179,39 +176,68 @@ export function LocalGpuStory({
                 onClick={() => onSelectRun(r.id)}
               >
                 <div className="seg-row__head">
-                  <span className="badge badge--accent">{labelModule(r.module_type)}</span>
+                  <div className="row">
+                    <span className="badge badge--accent">{labelModule(r.module_type)}</span>
+                    {r.preview && (
+                      <span className="ex-run-preview">{r.preview}</span>
+                    )}
+                  </div>
                   <span className="badge badge--ok mono">
-                    {fmtLatency(r.latency_ms)}
-                    {r.rtf != null ? ` · 실시간 대비 ${(1 / Math.max(0.01, r.rtf)).toFixed(1)}배 빠름` : ''}
+                    {fmtLatencyTransparent(r.latency_ms, {
+                      kind: r.module_type === 'pre_meeting_brief' ? 'rule' : undefined,
+                    })}
+                    {r.rtf != null && r.rtf > 0
+                      ? ` · 실시간 대비 ${(1 / Math.max(0.01, r.rtf)).toFixed(1)}배 빠름`
+                      : ''}
                   </span>
                 </div>
+                <span className="mono muted" style={{ fontSize: 11 }}>
+                  사용 AI: {labelEngine(r.model_name)}
+                </span>
               </button>
             ))}
           </div>
         )}
       </div>
 
-      {/* 전문가 실험실 및 실사용 앱 연계 안내 */}
-      <div className="ex-home__footer-card">
+      {/* QA-11 / P10: 일반 관람객 체험 완료 마무리 카드 + 초기화 CTA */}
+      <div className="ex-finish-card">
         <div>
-          <strong>더 깊게 시험해 보고 싶으신가요?</strong>
-          <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>
-            9개 개별 AI 모듈(AI-01~AI-09)에서 내 음성 파일 업로드, 모델 직접 교체, SRT/Markdown/JSON 다운로드를 모두 해 볼 수 있습니다.
+          <span className="badge badge--ok">4가지 체험 완료</span>
+          <h2 style={{ margin: '8px 0 4px', fontSize: 20 }}>
+            회의 정리부터 다국어 자막 · 근거 답변까지, 이 PC 안에서 끝납니다.
+          </h2>
+          <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+            체험을 마치셨다면 아래 버튼으로 기록을 비우고 다음 관람객을 위해 처음 화면으로 돌려 두실 수 있습니다.
           </p>
         </div>
         <div className="row">
-          <button type="button" className="btn btn--primary" onClick={onOpenExpert}>
+          <button
+            type="button"
+            className="btn btn--primary"
+            style={{ minHeight: 50, padding: '0 22px' }}
+            onClick={onFinishAndReset}
+          >
+            체험 마치기 · 처음 화면으로 (기록 초기화)
+          </button>
+          <button
+            type="button"
+            className="btn"
+            style={{ minHeight: 50 }}
+            onClick={onOpenExpert}
+          >
             전문가 · 심사위원 실험실 열기 →
           </button>
           {teamflowAppUrl && (
             <a
               className="btn"
+              style={{ minHeight: 50 }}
               href={teamflowAppUrl}
               target="_blank"
               rel="noreferrer"
-              title="이 AI 엔진들이 실제로 탑재된 TeamFlow 팀 협업 웹앱 열기"
+              title="실사용 팀 협업 웹앱으로 이동합니다 (팀 계정 로그인 필요)"
             >
-              실제 TeamFlow 앱 보기 ↗
+              실제 TeamFlow 서비스 (로그인 필요) ↗
             </a>
           )}
         </div>

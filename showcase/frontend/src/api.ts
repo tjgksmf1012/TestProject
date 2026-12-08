@@ -42,6 +42,7 @@ export interface RunSummary {
   id: string;
   module_type: string;
   model_name: string;
+  preview?: string | null;
   latency_ms: number;
   rtf: number | null;
   created_at: string | null;
@@ -211,6 +212,7 @@ export const showcaseApi = {
         effective_engine: string;
         translated_text: string;
         latency_ms: number;
+        cached?: boolean;
         fallback_note?: string | null;
       }>;
     }>('/api/showcase/translate/compare', {
@@ -329,6 +331,8 @@ export const showcaseApi = {
       suggested_due_date: string | null;
       suggested_assignee_hint: string | null;
       has_duplicate_warning: boolean;
+      is_likely_task?: boolean;
+      non_task_note?: string | null;
       similar_existing_tasks: Array<{ task_id: number | null; title: string; similarity: number }>;
       latency_ms: number;
     }>('/api/showcase/draft/chat-to-task', {

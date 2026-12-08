@@ -10,7 +10,7 @@ import { AttractScreen } from './exhibition/AttractScreen.tsx';
 import { ExhibitionHome, type ExhibitionCourseId } from './exhibition/ExhibitionHome.tsx';
 import { IdleResetOverlay } from './exhibition/IdleResetOverlay.tsx';
 import type { ScriptUtterance } from './labs/MeetingLabs.tsx';
-import { fmtLatency, fmtNum, labelEngine, labelModule } from './labels.ts';
+import { fmtLatency, fmtLatencyTransparent, fmtNum, labelEngine, labelModule } from './labels.ts';
 
 // Exhibition Tours (lazy split for crisp first paint)
 const MeetingStoryTour = lazy(() =>
@@ -148,6 +148,19 @@ function isAdminQuery(): boolean {
   }
 }
 
+function summarizeArtifact(art: Record<string, unknown>): string | null {
+  if (typeof art.answer === 'string' && art.answer.trim()) return art.answer.trim();
+  if (typeof art.summary === 'string' && art.summary.trim()) return art.summary.trim();
+  if (typeof art.headline === 'string' && art.headline.trim()) return art.headline.trim();
+  if (typeof art.suggested_title === 'string' && art.suggested_title.trim()) {
+    return `제안 할 일: ${art.suggested_title.trim()}`;
+  }
+  if (typeof art.signal_count === 'number') {
+    return `총 ${art.signal_count}건의 회의 흐름 관찰 신호가 기록되었습니다.`;
+  }
+  return null;
+}
+
 export default function App() {
   const initialRoute = parseRouteFromHash(window.location.hash);
   const [mode, setMode] = useState<AppMode>(initialRoute.mode);
@@ -155,6 +168,7 @@ export default function App() {
   const [active, setActive] = useState<LabId>(initialRoute.lab);
   const [visited, setVisited] = useState<Set<LabId>>(() => new Set([initialRoute.lab]));
   const [sessionEpoch, setSessionEpoch] = useState(0);
+  const [autoRunMeetingNonce, setAutoRunMeetingNonce] = useState(0);
   const [config, setConfig] = useState<ShowcaseConfig>(DEFAULT_CONFIG);
   const [theme, setTheme] = useState<'dark' | 'light'>(readInitialTheme);
   const [gpu, setGpu] = useState<GpuStatus | null>(null);
@@ -171,7 +185,9 @@ export default function App() {
   const [selectedRunDetail, setSelectedRunDetail] = useState<RunDetailBundle | null>(null);
   const [runDetailLoading, setRunDetailLoading] = useState(false);
   const [runDetailError, setRunDetailError] = useState<string | null>(null);
+  const modalCardRef = useRef<HTMLDivElement | null>(null);
   const modalCloseRef = useRef<HTMLButtonElement | null>(null);
+  const prevModalFocusRef = useRef<HTMLElement | null>(null);
   const initialExplicitRef = useRef(initialRoute.explicit);
   const isAdmin = isAdminQuery();
 
@@ -184,12 +200,13 @@ export default function App() {
     }
   }, [theme]);
 
+  // QA-08: pushState 를 사용해 브라우저 뒤로가기 시 이전 화면으로 자연스럽게 복귀
   const navigateExhibition = useCallback((view: ExhibitionView) => {
     setMode('exhibition');
     setExView(view);
     const nextHash = hashForExhibition(view);
     if (window.location.hash !== nextHash) {
-      window.history.replaceState(null, '', nextHash);
+      window.history.pushState(null, '', nextHash);
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
@@ -200,12 +217,12 @@ export default function App() {
     setVisited((prev) => (prev.has(id) ? prev : new Set([...prev, id])));
     const item = NAV_ITEMS.find((x) => x.id === id);
     if (item && window.location.hash !== item.hash) {
-      window.history.replaceState(null, '', item.hash);
+      window.history.pushState(null, '', item.hash);
     }
   }, []);
 
   useEffect(() => {
-    const onHashChange = () => {
+    const syncFromLocation = () => {
       const next = parseRouteFromHash(window.location.hash);
       setMode(next.mode);
       if (next.mode === 'exhibition') {
@@ -215,8 +232,12 @@ export default function App() {
         setVisited((prev) => (prev.has(next.lab) ? prev : new Set([...prev, next.lab])));
       }
     };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    window.addEventListener('hashchange', syncFromLocation);
+    window.addEventListener('popstate', syncFromLocation);
+    return () => {
+      window.removeEventListener('hashchange', syncFromLocation);
+      window.removeEventListener('popstate', syncFromLocation);
+    };
   }, []);
 
   const refreshGpu = useCallback(async () => {
@@ -284,25 +305,34 @@ export default function App() {
     };
   }, [refreshAll, refreshGpu]);
 
-  const handleIdleReset = useCallback(() => {
+  // QA-01: 유휴 자동 초기화, 로고 클릭, 수동 초기화 버튼 모두 세션 쿠키 교체 + 상태 완전 초기화
+  const handleResetSession = useCallback(() => {
     void showcaseApi.resetSession().catch(() => undefined);
     setRuns([]);
     setSelectedRunId(null);
     setSelectedRunDetail(null);
     setTransferredUtts(null);
     setTransferredNonce(0);
+    setAutoRunMeetingNonce(0);
     setVisited(new Set(['file-stt']));
     setActive('file-stt');
     setSessionEpoch((e) => e + 1);
     setMode('exhibition');
     setExView('attract');
     if (window.location.hash !== '#attract') {
-      window.history.replaceState(null, '', '#attract');
+      window.history.pushState(null, '', '#attract');
     }
     window.scrollTo({ top: 0 });
   }, []);
 
+  const handleQuickStartMeeting = useCallback(() => {
+    setAutoRunMeetingNonce((n) => n + 1);
+    navigateExhibition('meeting');
+  }, [navigateExhibition]);
+
   const openRunDetail = useCallback(async (runId: string) => {
+    prevModalFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setSelectedRunId(runId);
     setSelectedRunDetail(null);
     setRunDetailError(null);
@@ -317,14 +347,37 @@ export default function App() {
     }
   }, []);
 
+  // QA-09: 실행 상세 모달 포커스 트랩 및 닫힘 시 트리거 버튼으로 초점 복귀
   useEffect(() => {
     if (!selectedRunId) return;
     requestAnimationFrame(() => modalCloseRef.current?.focus());
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSelectedRunId(null);
+      if (e.key === 'Escape') {
+        setSelectedRunId(null);
+        return;
+      }
+      if (e.key !== 'Tab' || !modalCardRef.current) return;
+      const focusables = Array.from(
+        modalCardRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), a[href], summary, input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      prevModalFocusRef.current?.focus();
+    };
   }, [selectedRunId]);
 
   const handleUnload = async (slot: string | null) => {
@@ -350,11 +403,32 @@ export default function App() {
           ? '허브 미연결'
           : '로컬 직접';
 
+  // Expert Lab presets (engineering / judge depth)
   const presetSprintUtts: ScriptUtterance[] = presets.sprint_meeting?.utterances ?? [];
   const sprintUtts: ScriptUtterance[] = transferredUtts ?? presetSprintUtts;
   const ineffUtts: ScriptUtterance[] = presets.inefficient_meeting?.utterances ?? [];
+
+  // Exhibition Mode presets (QA-03: everyday jargon-free team scenarios)
+  const exMeetingUtts: ScriptUtterance[] =
+    presets.exhibition_meeting?.utterances ?? presetSprintUtts;
+  const exIneffUtts: ScriptUtterance[] =
+    presets.exhibition_inefficient?.utterances ?? ineffUtts;
+  const exQaCorpus =
+    presets.exhibition_qa_corpus?.corpus ?? presets.multi_meeting_corpus?.corpus ?? [];
+  const exQaQuestions =
+    presets.exhibition_qa_corpus?.sample_questions ??
+    presets.multi_meeting_corpus?.sample_questions ??
+    [];
+  const exAssistPreset = presets.exhibition_assist ?? presets.smart_assist_sample;
+
   const canUnloadGpu = config.allow_gpu_unload;
-  const idleActive = !isAdmin && config.idle_timeout_sec > 0 && !(mode === 'exhibition' && exView === 'attract');
+  const idleActive =
+    !isAdmin && config.idle_timeout_sec > 0 && !(mode === 'exhibition' && exView === 'attract');
+
+  const firstArtifactSummary =
+    selectedRunDetail && selectedRunDetail.artifacts.length > 0
+      ? summarizeArtifact(selectedRunDetail.artifacts[0]!.result)
+      : null;
 
   const runDetailModal = selectedRunId ? (
     <div
@@ -363,6 +437,7 @@ export default function App() {
       onClick={() => setSelectedRunId(null)}
     >
       <div
+        ref={modalCardRef}
         className="modal-card"
         role="dialog"
         aria-modal="true"
@@ -399,7 +474,12 @@ export default function App() {
                 </span>
                 <span className="badge">{labelEngine(selectedRunDetail.run.model_name)}</span>
                 <span className="badge badge--ok mono">
-                  {fmtLatency(selectedRunDetail.run.latency_ms)}
+                  {fmtLatencyTransparent(selectedRunDetail.run.latency_ms, {
+                    kind:
+                      selectedRunDetail.run.module_type === 'pre_meeting_brief'
+                        ? 'rule'
+                        : undefined,
+                  })}
                 </span>
               </div>
               <div className="row">
@@ -409,7 +489,7 @@ export default function App() {
                     href={`/api/showcase/runs/${selectedRunDetail.run.id}/export?fmt=srt`}
                     download={`${selectedRunDetail.run.id}.srt`}
                   >
-                    SRT
+                    자막(.srt)
                   </a>
                 )}
                 <a
@@ -417,7 +497,7 @@ export default function App() {
                   href={`/api/showcase/runs/${selectedRunDetail.run.id}/export?fmt=md`}
                   download={`${selectedRunDetail.run.id}.md`}
                 >
-                  Markdown
+                  문서(.md)
                 </a>
                 <a
                   className="btn btn--sm"
@@ -428,6 +508,15 @@ export default function App() {
                 </a>
               </div>
             </div>
+
+            {firstArtifactSummary && (
+              <div className="ex-answer-box">
+                <span className="field-inline__label">핵심 결과 요약</span>
+                <p style={{ margin: '6px 0 0', fontSize: 15, lineHeight: 1.6 }}>
+                  {firstArtifactSummary}
+                </p>
+              </div>
+            )}
 
             {selectedRunDetail.segments.length > 0 && (
               <div className="seg-list" style={{ maxHeight: 260 }}>
@@ -464,11 +553,21 @@ export default function App() {
               </div>
             )}
 
-            {selectedRunDetail.artifacts.length > 0 && (
-              <pre className="json-pre">
-                {JSON.stringify(selectedRunDetail.artifacts[0]!.result, null, 2)}
-              </pre>
-            )}
+            {selectedRunDetail.artifacts.length > 0 &&
+              (mode === 'exhibition' ? (
+                <details className="ex-details">
+                  <summary>개발자 · 심사위원용 원문 데이터(JSON) 보기</summary>
+                  <div className="ex-details__body">
+                    <pre className="json-pre">
+                      {JSON.stringify(selectedRunDetail.artifacts[0]!.result, null, 2)}
+                    </pre>
+                  </div>
+                </details>
+              ) : (
+                <pre className="json-pre">
+                  {JSON.stringify(selectedRunDetail.artifacts[0]!.result, null, 2)}
+                </pre>
+              ))}
           </>
         )}
       </div>
@@ -487,7 +586,7 @@ export default function App() {
             theme={theme}
             onToggleTheme={toggleTheme}
             onStartExhibition={() => navigateExhibition('home')}
-            onStartCourse={(courseId) => navigateExhibition(courseId)}
+            onQuickStartMeeting={handleQuickStartMeeting}
             onOpenExpert={() => selectLab('file-stt')}
           />
           {runDetailModal}
@@ -504,12 +603,12 @@ export default function App() {
         </a>
 
         <header className="ex-topbar">
-          <div className="row" style={{ gap: 10 }}>
+          <div className="row" style={{ gap: 8 }}>
             <button
               type="button"
               className="ex-brand-btn"
-              onClick={() => navigateExhibition('attract')}
-              title="전시 대기 첫 화면으로"
+              onClick={handleResetSession}
+              title="입력·기록을 비우고 전시 첫 화면으로 돌아가기"
             >
               <span className="brand__dot" aria-hidden="true" />
               <span>TeamFlow AI 체험관</span>
@@ -553,6 +652,14 @@ export default function App() {
             <button
               type="button"
               className="btn btn--sm"
+              onClick={handleResetSession}
+              title="앞사람 기록을 모두 비우고 처음 화면에서 새로 시작"
+            >
+              새 체험 (초기화)
+            </button>
+            <button
+              type="button"
+              className="btn btn--sm"
               onClick={() => selectLab('file-stt')}
               title="심사위원·개발자용 9개 개별 AI 모듈 실험실 열기"
             >
@@ -560,12 +667,12 @@ export default function App() {
             </button>
             <button
               type="button"
-              className="btn btn--sm theme-btn"
+              className="btn btn--sm theme-btn-label"
               onClick={toggleTheme}
-              aria-label={theme === 'dark' ? '밝은 테마로 전환' : '어두운 테마로 전환'}
-              title={theme === 'dark' ? '밝은 테마로 전환' : '어두운 테마로 전환'}
+              aria-label={theme === 'dark' ? '밝은 화면으로 전환' : '어두운 화면으로 전환'}
             >
               <span aria-hidden="true">{theme === 'dark' ? '☀' : '☾'}</span>
+              <span>{theme === 'dark' ? '밝게' : '어둡게'}</span>
             </button>
           </div>
         </header>
@@ -596,28 +703,26 @@ export default function App() {
               {exView === 'meeting' && (
                 <MeetingStoryTour
                   sampleAudioFiles={sampleAudioFiles}
-                  sprintUtterances={presetSprintUtts}
-                  ineffUtterances={ineffUtts}
+                  sprintUtterances={exMeetingUtts}
+                  ineffUtterances={exIneffUtts}
+                  autoRunNonce={autoRunMeetingNonce}
                   onRunComplete={handleRunComplete}
                   onNextCourse={() => navigateExhibition('voice')}
-                  onBackHome={() => navigateExhibition('home')}
                 />
               )}
               {exView === 'voice' && (
                 <LiveVoiceTour
                   onRunComplete={handleRunComplete}
                   onNextCourse={() => navigateExhibition('assistant')}
-                  onBackHome={() => navigateExhibition('home')}
                 />
               )}
               {exView === 'assistant' && (
                 <AiAssistantTour
-                  corpus={presets.multi_meeting_corpus?.corpus ?? []}
-                  sampleQuestions={presets.multi_meeting_corpus?.sample_questions ?? []}
-                  smartAssistPreset={presets.smart_assist_sample}
+                  corpus={exQaCorpus}
+                  sampleQuestions={exQaQuestions}
+                  smartAssistPreset={exAssistPreset}
                   onRunComplete={handleRunComplete}
                   onNextCourse={() => navigateExhibition('gpu')}
-                  onBackHome={() => navigateExhibition('home')}
                 />
               )}
               {exView === 'gpu' && (
@@ -627,7 +732,7 @@ export default function App() {
                   teamflowAppUrl={config.teamflow_app_url}
                   onSelectRun={(id) => void openRunDetail(id)}
                   onOpenExpert={() => selectLab('file-stt')}
-                  onBackHome={() => navigateExhibition('home')}
+                  onFinishAndReset={handleResetSession}
                 />
               )}
             </Suspense>
@@ -638,7 +743,7 @@ export default function App() {
           active={idleActive}
           idleTimeoutSec={config.idle_timeout_sec}
           countdownSec={config.idle_countdown_sec}
-          onReset={handleIdleReset}
+          onReset={handleResetSession}
         />
         {runDetailModal}
       </div>
@@ -664,12 +769,12 @@ export default function App() {
             <div className="row" style={{ gap: 6 }}>
               <button
                 type="button"
-                className="btn btn--sm theme-btn"
+                className="btn btn--sm theme-btn-label"
                 onClick={toggleTheme}
-                aria-label={theme === 'dark' ? '밝은 테마로 전환' : '어두운 테마로 전환'}
-                title={theme === 'dark' ? '밝은 테마로 전환' : '어두운 테마로 전환'}
+                aria-label={theme === 'dark' ? '밝은 화면으로 전환' : '어두운 화면으로 전환'}
               >
                 <span aria-hidden="true">{theme === 'dark' ? '☀' : '☾'}</span>
+                <span>{theme === 'dark' ? '밝게' : '어둡게'}</span>
               </button>
               <button
                 type="button"
@@ -682,13 +787,24 @@ export default function App() {
             </div>
           </div>
 
-          <button
-            type="button"
-            className="btn btn--primary ex-return-btn"
-            onClick={() => navigateExhibition('home')}
-          >
-            ← 쉬운 전시 체험관으로 돌아가기
-          </button>
+          <div style={{ display: 'grid', gap: 6, marginBottom: 10 }}>
+            <button
+              type="button"
+              className="btn btn--primary ex-return-btn"
+              style={{ marginBottom: 0 }}
+              onClick={() => navigateExhibition('home')}
+            >
+              ← 쉬운 전시 체험관으로 돌아가기
+            </button>
+            <button
+              type="button"
+              className="btn btn--sm"
+              style={{ width: '100%' }}
+              onClick={handleResetSession}
+            >
+              새 관람객 초기화 (기록 비우기)
+            </button>
+          </div>
 
           <nav className="rail__nav" aria-label="AI 체험 모듈 목록">
             {NAV_ITEMS.map((item) => (
@@ -911,6 +1027,18 @@ export default function App() {
                     {fmtLatency(r.latency_ms)}
                   </span>
                 </div>
+                {r.preview && (
+                  <span
+                    style={{
+                      fontSize: 11,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {r.preview}
+                  </span>
+                )}
                 <span
                   className="mono muted"
                   style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
@@ -927,7 +1055,7 @@ export default function App() {
         active={idleActive}
         idleTimeoutSec={config.idle_timeout_sec}
         countdownSec={config.idle_countdown_sec}
-        onReset={handleIdleReset}
+        onReset={handleResetSession}
       />
       {runDetailModal}
     </div>

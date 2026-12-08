@@ -1,12 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { isAbortError, showcaseApi } from '../api.ts';
 import { InferenceLoadingCard } from '../components/InferenceLoadingCard.tsx';
-import { fmtLatency, labelEngine } from '../labels.ts';
+import { fmtLatencyTransparent, labelEngine } from '../labels.ts';
 
 interface LiveVoiceTourProps {
   onRunComplete?: () => void;
   onNextCourse: () => void;
-  onBackHome: () => void;
 }
 
 interface LiveEntry {
@@ -25,7 +24,7 @@ const TARGET_CHIPS = [
 
 const READ_PROMPTS = [
   '이번 주 금요일까지 발표 자료를 완성해서 팀에 공유할게요.',
-  '팀플로우 칸반 보드에 새 업무를 등록해 주세요.',
+  '팀플로우 할 일 보드에 새 업무를 등록해 주세요.',
   '다음 회의는 수요일 오후 두 시에 시작하겠습니다.',
 ];
 
@@ -37,27 +36,52 @@ const TEXT_PRESETS: ReadonlyArray<{
   glossary: Record<string, string>;
 }> = [
   {
-    title: 'IT 팀 회의 문장 → 영어',
+    title: '팀 회의 문장 → 영어 (EN)',
     sourceLang: 'ko',
     targetLang: 'en',
     text: '이번 주 금요일까지 팀플로우 실시간 자막 기능과 칸반 보드 연동을 마무리하겠습니다.',
     glossary: { 팀플로우: 'TeamFlow', 칸반: 'Kanban' },
   },
   {
-    title: '업무 승인 안내 → 일본어',
+    title: '업무 확인 안내 → 일본어 (JA)',
     sourceLang: 'ko',
     targetLang: 'ja',
-    text: '회의에서 나온 업무 후보는 팀원의 최종 승인 후에만 칸반 보드에 등록됩니다.',
-    glossary: { '칸반 보드': 'カンバンボード' },
+    text: '회의에서 나온 할 일 후보는 팀원의 최종 확인 후에만 칸반 보드에 등록됩니다.',
+    glossary: { '칸반 보드': 'カンバンボード', 팀플로우: 'TeamFlow' },
   },
   {
-    title: '다국어 협업 공지 → 중국어',
+    title: '다국어 협업 공지 → 중국어 (ZH)',
     sourceLang: 'ko',
     targetLang: 'zh',
-    text: '외부 유료 서버 없이 이 컴퓨터 안에서 실시간 자막과 번역을 처리합니다.',
-    glossary: { 팀플로우: 'TeamFlow' },
+    text: '외부 유료 서버 없이 이 컴퓨터 안에서 팀플로우 실시간 자막과 번역을 처리합니다.',
+    glossary: { 팀플로우: 'TeamFlow', 칸반: 'Kanban' },
+  },
+  {
+    title: '발표 일정 공지 → 스페인어 (ES)',
+    sourceLang: 'ko',
+    targetLang: 'es',
+    text: '이번 주 금요일까지 팀플로우 발표 자료와 칸반 보드 정리를 마무리하겠습니다.',
+    glossary: { 팀플로우: 'TeamFlow', 칸반: 'Kanban' },
   },
 ];
+
+function highlightTerms(text: string, terms: string[]) {
+  const unique = Array.from(new Set(terms.map((t) => t.trim()).filter((t) => t.length >= 2)));
+  if (unique.length === 0) return text;
+  const escaped = unique.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const re = new RegExp(`(${escaped.join('|')})`, 'gi');
+  const parts = text.split(re);
+  return parts.map((part, idx) => {
+    const matched = unique.some((t) => t.toLowerCase() === part.toLowerCase());
+    return matched ? (
+      <mark key={idx} className="ex-gloss-hit">
+        {part}
+      </mark>
+    ) : (
+      <Fragment key={idx}>{part}</Fragment>
+    );
+  });
+}
 
 function downsample16k(input: Float32Array, sampleRate: number): Int16Array {
   if (sampleRate === 16000) {
@@ -86,7 +110,7 @@ function downsample16k(input: Float32Array, sampleRate: number): Int16Array {
   return out;
 }
 
-export function LiveVoiceTour({ onRunComplete, onNextCourse, onBackHome }: LiveVoiceTourProps) {
+export function LiveVoiceTour({ onRunComplete, onNextCourse }: LiveVoiceTourProps) {
   const [subTab, setSubTab] = useState<'mic' | 'text'>('mic');
   const [targetLang, setTargetLang] = useState<string>('en');
 
@@ -112,13 +136,16 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse, onBackHome }: LiveV
     translated_text: string;
     effective_engine: string;
     latency_ms: number;
+    cached?: boolean;
   } | null>(null);
   const [compareResults, setCompareResults] = useState<Array<{
     effective_engine: string;
     translated_text: string;
     latency_ms: number;
+    cached?: boolean;
   }> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const trBusyRef = useRef(false);
 
   const stopMic = useCallback(() => {
     startingRef.current = false;
@@ -258,11 +285,11 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse, onBackHome }: LiveV
       const msg = e instanceof Error ? `${e.name} ${e.message}`.toLowerCase() : '';
       if (msg.includes('notfound') || msg.includes('device not found') || msg.includes('no_mic')) {
         setMicFallbackNotice(
-          '현재 PC에 마이크가 연결되어 있지 않습니다. 대신 아래 버튼으로 “텍스트 번역 비교 체험”을 바로 해 보세요!',
+          '현재 PC에 마이크가 연결되어 있지 않습니다. 지금 바로 버튼 한 번으로 “텍스트 번역 비교 체험”을 해 보세요!',
         );
       } else if (msg.includes('permission') || msg.includes('notallowed')) {
         setMicFallbackNotice(
-          '마이크 권한이 꺼져 있습니다. 권한을 허용하거나, 아래 버튼으로 마이크 없이 번역 체험을 해 보세요!',
+          '마이크 권한이 꺼져 있습니다. 권한을 허용하거나, 버튼 한 번으로 마이크 없이 번역 체험을 해 보세요!',
         );
       } else {
         setMicFallbackNotice(
@@ -279,7 +306,8 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse, onBackHome }: LiveV
     glossary: Record<string, string>,
     compare = false,
   ) => {
-    if (trBusy || !text.trim()) return;
+    if (trBusyRef.current || !text.trim()) return;
+    trBusyRef.current = true;
     setTrBusy(true);
     setTrError(null);
     setTrResult(null);
@@ -312,17 +340,19 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse, onBackHome }: LiveV
         );
         setTrResult(res);
       }
-      onRunComplete?.();
+      onRunCompleteRef.current?.();
     } catch (e) {
       if (!isAbortError(e)) {
         setTrError(e instanceof Error ? e.message : '번역에 실패했습니다.');
       }
     } finally {
+      trBusyRef.current = false;
       setTrBusy(false);
     }
   };
 
   const latest = entries[entries.length - 1] ?? null;
+  const glossaryValues = Object.values(textGlossary);
 
   return (
     <div className="ex-tour">
@@ -331,12 +361,9 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse, onBackHome }: LiveV
           <span className="badge badge--accent">코스 02 · 실시간 음성 · 다국어</span>
           <h1 className="ex-tour__title">말하면 바로 뜨는 실시간 자막 · 외국어 번역</h1>
           <p className="ex-tour__sub">
-            마이크에 한국어로 말하면 1초 만에 자막과 외국어 번역이 뜹니다. 주변이 시끄럽거나 마이크가 없다면 버튼 한 번으로 텍스트 번역을 체험해 보세요.
+            마이크에 한국어로 말하면 1초 만에 자막과 외국어 번역이 뜹니다. 주변이 시끄럽거나 마이크가 없다면 버튼 한 번으로 텍스트 번역 비교를 체험해 보세요.
           </p>
         </div>
-        <button type="button" className="btn" onClick={onBackHome}>
-          ← 4가지 코스 보기
-        </button>
       </div>
 
       {/* 2-모드 전환 스위치 */}
@@ -348,7 +375,7 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse, onBackHome }: LiveV
           className={`ex-mode-tab${subTab === 'mic' ? ' is-active' : ''}`}
           onClick={() => setSubTab('mic')}
         >
-          마이크로 직접 말해 보기
+          마이크로 직접 말해 보기 (Live Mic)
         </button>
         <button
           type="button"
@@ -360,7 +387,7 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse, onBackHome }: LiveV
             setSubTab('text');
           }}
         >
-          버튼 눌러 AI 번역 비교하기 (마이크 불필요)
+          조용한 체험: 버튼 눌러 AI 번역 비교 (No Mic · Compare)
         </button>
       </div>
 
@@ -447,11 +474,11 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse, onBackHome }: LiveV
                     TEXT_PRESETS[0]!.text,
                     targetLang,
                     TEXT_PRESETS[0]!.glossary,
-                    false,
+                    true,
                   );
                 }}
               >
-                텍스트 번역 바로 체험하기 →
+                텍스트 번역 비교 바로 체험하기 →
               </button>
             </div>
           )}
@@ -473,7 +500,7 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse, onBackHome }: LiveV
         <div className="card" style={{ gap: 16 }}>
           <div>
             <span className="field-inline__label">
-              버튼 한 번만 누르면 팀 전문 용어를 지키는 AI 번역을 바로 볼 수 있습니다
+              버튼 한 번만 누르면 팀 고유 용어(TeamFlow · Kanban)를 지키는 AI 번역을 비교할 수 있습니다
             </span>
             <div className="row" style={{ marginTop: 8 }}>
               {TEXT_PRESETS.map((preset) => (
@@ -486,7 +513,7 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse, onBackHome }: LiveV
                     setTextInput(preset.text);
                     setTargetLang(preset.targetLang);
                     setTextGlossary(preset.glossary);
-                    void runTextPreset(preset.text, preset.targetLang, preset.glossary, false);
+                    void runTextPreset(preset.text, preset.targetLang, preset.glossary, true);
                   }}
                 >
                   {preset.title}
@@ -513,7 +540,9 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse, onBackHome }: LiveV
           </div>
 
           <label className="field-stack" htmlFor="ex-tr-input">
-            <span className="field-inline__label">직접 문장을 바꿔 써 보셔도 됩니다</span>
+            <span className="field-inline__label">
+              직접 문장을 바꿔 써 보셔도 됩니다 (Type your own sentence)
+            </span>
             <textarea
               id="ex-tr-input"
               className="textarea"
@@ -530,18 +559,18 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse, onBackHome }: LiveV
               className="btn btn--primary"
               style={{ minHeight: 46, padding: '0 20px' }}
               disabled={trBusy || !textInput.trim()}
-              onClick={() => void runTextPreset(textInput, targetLang, textGlossary, false)}
+              onClick={() => void runTextPreset(textInput, targetLang, textGlossary, true)}
             >
-              AI 번역 실행하기
+              용어집 AI vs 일반 번역기 비교하기 · Compare
             </button>
             <button
               type="button"
               className="btn"
               style={{ minHeight: 46 }}
               disabled={trBusy || !textInput.trim()}
-              onClick={() => void runTextPreset(textInput, targetLang, textGlossary, true)}
+              onClick={() => void runTextPreset(textInput, targetLang, textGlossary, false)}
             >
-              용어집 AI vs 범용 번역기 나란히 비교하기
+              AI 번역만 실행 · Translate
             </button>
           </div>
 
@@ -551,7 +580,7 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse, onBackHome }: LiveV
 
           {trBusy && (
             <InferenceLoadingCard
-              label="로컬 AI가 번역하고 있습니다…"
+              label="이 PC 그래픽카드에서 번역하고 있습니다…"
               onCancel={() => abortRef.current?.abort()}
             />
           )}
@@ -559,11 +588,20 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse, onBackHome }: LiveV
           {trResult && !trBusy && (
             <div className="ex-answer-box">
               <div className="row" style={{ marginBottom: 8 }}>
-                <span className="badge badge--accent">{labelEngine(trResult.effective_engine)}</span>
-                <span className="badge badge--ok mono">{fmtLatency(trResult.latency_ms)}</span>
-                <span className="badge">팀 용어집 적용됨</span>
+                <span className="badge badge--accent">
+                  팀 용어 맞춤 AI ({labelEngine(trResult.effective_engine)})
+                </span>
+                <span
+                  className="badge badge--ok mono"
+                  title="같은 문장은 방금 계산한 캐시에서 즉시 응답합니다. 새 문장을 입력하면 실시간 GPU 추론(약 1~2초)이 실행됩니다."
+                >
+                  {fmtLatencyTransparent(trResult.latency_ms, { cached: trResult.cached })}
+                </span>
+                <span className="badge">팀 고유 용어 적용</span>
               </div>
-              <p className="translated-out">{trResult.translated_text}</p>
+              <p className="translated-out">
+                {highlightTerms(trResult.translated_text, glossaryValues)}
+              </p>
             </div>
           )}
 
@@ -571,19 +609,40 @@ export function LiveVoiceTour({ onRunComplete, onNextCourse, onBackHome }: LiveV
             <div className="grid-2">
               {compareResults.map((item, idx) => {
                 const isNllb = item.effective_engine.toLowerCase().includes('nllb');
+                const hitCount = glossaryValues.filter((gv) =>
+                  item.translated_text.toLowerCase().includes(gv.toLowerCase()),
+                ).length;
                 return (
-                  <div key={idx} className="ex-answer-box">
+                  <div
+                    key={idx}
+                    className={`ex-answer-box ${isNllb ? '' : 'ex-answer-box--glossary'}`}
+                  >
                     <div className="row" style={{ marginBottom: 8 }}>
                       <span className={`badge ${isNllb ? '' : 'badge--accent'}`}>
-                        {isNllb ? '범용 번역기 (NLLB-200)' : '팀 용어집 AI (Qwen2.5-3B)'}
+                        {isNllb ? '일반 번역기 (NLLB-200)' : '팀 용어 맞춤 AI (Qwen2.5-3B)'}
                       </span>
-                      <span className="badge badge--ok mono">{fmtLatency(item.latency_ms)}</span>
+                      <span
+                        className="badge badge--ok mono"
+                        title="같은 문장은 캐시에서 즉시 불러옵니다. 문장을 한 글자만 바꿔도 실시간 GPU 번역을 확인할 수 있습니다."
+                      >
+                        {fmtLatencyTransparent(item.latency_ms, { cached: item.cached })}
+                      </span>
+                      {!isNllb && hitCount > 0 && (
+                        <span className="badge badge--ok">고유 용어 {hitCount}개 정확 유지</span>
+                      )}
+                      {isNllb && hitCount < glossaryValues.length && (
+                        <span className="badge badge--warn">고유 명사 직역·변형 주의</span>
+                      )}
                     </div>
-                    <p className="translated-out translated-out--sm">{item.translated_text}</p>
+                    <p className="translated-out translated-out--sm">
+                      {isNllb
+                        ? item.translated_text
+                        : highlightTerms(item.translated_text, glossaryValues)}
+                    </p>
                     <p className="muted" style={{ margin: '8px 0 0', fontSize: 12 }}>
                       {isNllb
-                        ? '일반 번역기는 팀 고유 용어(칸반 등)를 직역할 수 있습니다.'
-                        : '팀 용어집을 이해해 고유 명사를 정확하게 유지합니다.'}
+                        ? '일반 번역기는 팀 고유 이름(팀플로우·칸반 등)을 엉뚱한 단어로 직역할 수 있습니다.'
+                        : '초록 강조 표시처럼 팀 고유 용어집을 반영해 브랜드·프로젝트 이름을 정확히 지킵니다.'}
                     </p>
                   </div>
                 );

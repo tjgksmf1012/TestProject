@@ -79,7 +79,24 @@ _SOCIAL_SHORT_RE = re.compile(
 
 _RULE_PATTERNS: list[tuple[str, tuple[str, ...]]] = [
     ("decision", ("결정", "확정", "하기로", "결론", "채택", "로 하죠", "로 갑시다")),
-    ("commitment", ("맡을게", "맡겠", "구현하겠", "작성하겠", "진행하겠", "하겠습니다", "할게요")),
+    (
+        "commitment",
+        (
+            "맡을게",
+            "맡겠",
+            "구현하겠",
+            "작성하겠",
+            "진행하겠",
+            "하겠습니다",
+            "할게요",
+            "올려둘게",
+            "준비할게",
+            "정리할게",
+            "보내드릴게",
+            "만들어둘게",
+            "제출할게",
+        ),
+    ),
     ("request", ("부탁드", "부탁해", "해 주세요", "해주세요", "맡아 주", "담당해")),
     (
         "objection",
@@ -243,7 +260,16 @@ def classify_utterances(
     rule_preds = [_rule_classify_one(str(u.get("text", ""))) for u in utterances]
     neural_map: dict[int, tuple[str, float]] = {}
 
-    if mode in {"neural", "llm", "hybrid"} and not _is_fake_mode(mode) and utterances:
+    meaningful_total = sum(
+        len(re.findall(r"[가-힣a-zA-Z0-9]", str(u.get("text", "")))) for u in utterances
+    )
+
+    if (
+        mode in {"neural", "llm", "hybrid"}
+        and not _is_fake_mode(mode)
+        and utterances
+        and meaningful_total >= 4
+    ):
         # 1순위: 로컬 파인튜닝 KLUE-RoBERTa 아티팩트
         klue_preds = _try_klue_roberta_classify(utterances)
         if klue_preds:
@@ -285,9 +311,19 @@ def classify_utterances(
                     used_engine = f"{_DEFAULT_LLM_MODEL} + rules (partial)"
 
     distribution: dict[str, int] = {}
+    req_cues = ("부탁", "해 주세요", "해주세요", "맡아 주", "담당해")
     for i, u in enumerate(utterances):
         r_lbl, r_conf = rule_preds[i]
         lbl, conf = neural_map.get(i, (r_lbl, r_conf))
+        txt_clean = str(u.get("text", "")).strip()
+        # QA-07: 의문문("...건가요?")을 소형 LLM 이 'request' 로 오분류해 '답변 없는 질문'과
+        # 어긋나는 현상 방지
+        if (
+            lbl == "request"
+            and ("?" in txt_clean or txt_clean.endswith(("인가요", "건가요", "나요", "까요")))
+            and not any(rc in txt_clean for rc in req_cues)
+        ):
+            lbl = "question"
         distribution[lbl] = distribution.get(lbl, 0) + 1
         results.append(
             {
@@ -392,16 +428,20 @@ def analyze_inefficiencies(
                         "score": round(sim, 3),
                         "method": "semantic",
                         "detail": (
-                            f"#{i + 1} 발언이 직전 3개 발언 흐름과 의미 거리가 큽니다 "
-                            f"(유사도 {sim:.0%})."
+                            f"#{i + 1} 발언이 직전 3개 발언 흐름과 주제가 크게 다릅니다 "
+                            f"(앞선 대화와 관련도 {sim:.0%})."
                         ),
                     }
                 )
 
-    # 3) 발화 겹침 급증 (타임스탬프 기반)
+    # 3) 발화 겹침 급증 (타임스탬프 기반 · 동일 화자의 연속 발언은 겹침으로 치지 않음, QA-07)
     overlaps = 0
     overlap_indices: list[int] = []
     for i in range(1, len(utterances)):
+        prev_spk = str(utterances[i - 1].get("speaker", "")).strip()
+        cur_spk = str(utterances[i].get("speaker", "")).strip()
+        if prev_spk and cur_spk and prev_spk == cur_spk:
+            continue
         prev_end = float(utterances[i - 1].get("end_sec", 0.0) or 0.0)
         cur_start = float(utterances[i].get("start_sec", 0.0) or 0.0)
         if prev_end > 0 and cur_start > 0 and cur_start < prev_end - 0.15:
@@ -597,6 +637,25 @@ def analyze_meeting(
             "highlights": [],
         }
 
+    # QA-04: 이모지·특수문자만 입력된 경우 LLM 환각("김동현/웹사이트 업데이트") 원천 차단
+    meaningful_chars = sum(
+        len(re.findall(r"[가-힣a-zA-Z0-9]", str(u.get("text", "")))) for u in utterances
+    )
+    if meaningful_chars < 6:
+        return {
+            "engine": "input-guard",
+            "latency_ms": int((time.perf_counter() - t0) * 1000),
+            "summary": (
+                "분석할 수 있는 의미 있는 회의 문장이 부족합니다. "
+                "한국어나 영어로 실제 대화 내용을 입력해 주세요."
+            ),
+            "decisions": [],
+            "tasks": [],
+            "unresolved_issues": [],
+            "next_agenda": [],
+            "highlights": [],
+        }
+
     formatted = "\n".join(
         f"[#{_safe_uid(u, i)}] {u.get('speaker', '화자')}: {u.get('text', '')}"
         for i, u in enumerate(utterances)
@@ -620,6 +679,30 @@ def analyze_meeting(
 
     valid_ids = {_safe_uid(u, i) for i, u in enumerate(utterances)}
     utt_by_id = {_safe_uid(u, i): u for i, u in enumerate(utterances)}
+    valid_speakers = {
+        str(u.get("speaker", "")).strip()
+        for u in utterances
+        if str(u.get("speaker", "")).strip()
+    }
+    self_commit_cues = (
+        "제가",
+        "저는",
+        "맡아",
+        "맡을",
+        "하겠습니다",
+        "할게요",
+        "올려둘게",
+        "올려드리",
+        "보내드릴게",
+        "보내둘게",
+        "준비할게",
+        "정리할게",
+        "공유할게",
+        "공유하겠",
+        "작성할게",
+        "만들어둘게",
+        "제출할게",
+    )
 
     if parsed:
         summary = str(parsed.get("summary") or "").strip()
@@ -642,45 +725,96 @@ def analyze_meeting(
                 # 근거 발화 ID 가 0건인 업무는 환각 방지를 위해 폐기한다
                 if not ev_ids:
                     continue
+                task_title = str(item["title"]).strip()[:120]
+                title_toks = set(_CONTENT_TOKEN_RE.findall(task_title.lower()))
+                # 소형 LLM 이 근거 ID 번호를 1칸 어긋나게 짚은 경우 토큰 일치 최고 발언으로 보정
+                if title_toks:
+                    best_uid = ev_ids[0]
+                    best_txt = str(utt_by_id[best_uid].get("text", "")).lower()
+                    best_ov = len(title_toks & set(_CONTENT_TOKEN_RE.findall(best_txt)))
+                    for cand_uid, cand_u in utt_by_id.items():
+                        cand_txt = str(cand_u.get("text", "")).lower()
+                        cand_ov = len(title_toks & set(_CONTENT_TOKEN_RE.findall(cand_txt)))
+                        if cand_ov > best_ov:
+                            best_ov = cand_ov
+                            best_uid = cand_uid
+                    if best_uid not in ev_ids and best_ov >= 2:
+                        ev_ids = [best_uid]
+
                 assignee_hint = _clean_optional_hint(item.get("assignee_hint"))
+                all_ev_text = " ".join(str(utt_by_id[eid].get("text", "")) for eid in ev_ids)
+                # QA-04: 입력 화자 목록에도 없고 원문에도 없는 이름 환각("김동현") 차단
+                if (
+                    assignee_hint
+                    and assignee_hint not in valid_speakers
+                    and assignee_hint not in all_ev_text
+                ):
+                    assignee_hint = None
                 due_hint = _clean_optional_hint(item.get("due_date_hint"))
-                # LLM 이 상대 날짜('이번 주 금요일', '내일')를 null 로 둔 경우 근거 발언에서 보완
-                if due_hint is None or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due_hint):
-                    for eid in ev_ids:
-                        ev_txt = str(utt_by_id[eid].get("text", ""))
-                        parsed_due = parse_korean_due_date(ev_txt, today=today)
-                        if parsed_due:
-                            due_hint = parsed_due
-                            break
-                if assignee_hint is None:
-                    first_utt = utt_by_id[ev_ids[0]]
-                    ev_txt = str(first_utt.get("text", ""))
-                    if any(k in ev_txt for k in ("제가", "맡아", "맡을", "하겠습니다", "공유하겠")):
-                        assignee_hint = _clean_optional_hint(first_utt.get("speaker"))
+                # 근거 발언의 명시/상대 날짜('내일', '금요일')를 LLM 임의 연도보다 우선 적용
+                for eid in ev_ids:
+                    ev_txt = str(utt_by_id[eid].get("text", ""))
+                    parsed_due = parse_korean_due_date(ev_txt, today=today)
+                    if parsed_due:
+                        due_hint = parsed_due
+                        break
+                if due_hint and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due_hint):
+                    due_hint = None
+                first_utt = utt_by_id[ev_ids[0]]
+                first_txt = str(first_utt.get("text", ""))
+                first_spk = _clean_optional_hint(first_utt.get("speaker"))
+                if (
+                    any(k in first_txt for k in self_commit_cues)
+                    and first_spk
+                    and (assignee_hint is None or assignee_hint not in first_txt)
+                ):
+                    # 본인이 직접 맡겠다고 자원한 발언이면 다른 팀원으로 오배정되지 않도록 화자 우선
+                    assignee_hint = first_spk
                 covered_ev_ids.update(ev_ids)
                 tasks.append(
                     {
-                        "title": str(item["title"]).strip()[:120],
+                        "title": task_title,
                         "assignee_hint": assignee_hint,
                         "due_date_hint": due_hint,
                         "evidence_ids": ev_ids,
                     }
                 )
-        # 소형 LLM 이 후반부 명시적 담당 약속(commitment)을 누락한 경우 근거 발언 기반으로 보완
+        # 소형 LLM 이 명시적·구어체 담당 약속(commitment)을 누락한 경우 근거 발언 기반으로 보완
         commit_kws = (
             "맡아서",
             "맡을게",
             "구현하겠습니다",
             "작성해서",
+            "작성할게",
             "공유하겠습니다",
+            "공유할게",
             "정리하겠습니다",
+            "정리할게",
+            "올려둘게",
+            "올려드리",
+            "준비할게",
+            "준비하겠",
+            "보내드릴게",
+            "만들어둘게",
+            "점검할게",
+            "제출할게",
         )
+        existing_title_tok_sets = [
+            set(_CONTENT_TOKEN_RE.findall(t["title"].lower())) for t in tasks
+        ]
         for i, u in enumerate(utterances):
             uid = _safe_uid(u, i)
             if uid in covered_ev_ids:
                 continue
             txt = str(u.get("text", "")).strip()
             if any(k in txt for k in commit_kws):
+                txt_toks = set(_CONTENT_TOKEN_RE.findall(txt.lower()))
+                # 이미 추출된 업무 제목과 핵심 단어가 크게 겹치면 중복 카드 추가 생략
+                if any(
+                    toks and len(toks & txt_toks) / len(toks) >= 0.5
+                    for toks in existing_title_tok_sets
+                ):
+                    continue
                 spk = _clean_optional_hint(u.get("speaker"))
                 clean_title = re.sub(
                     r"^(?:네,?\s*|예,?\s*|제가\s*|오늘|내일|모레|"
@@ -1121,12 +1255,39 @@ def draft_task_from_chat(
                 }
             )
 
+    has_dup = any(t["similarity"] >= 0.65 for t in similar_tasks)
+    # QA-13.5: 음식 주문·인사 등 비업무 잡담("짜장면 시켜줘") 감지 안내
+    casual_chatter_re = re.compile(
+        r"(짜장면|짬뽕|치킨|피자|떡볶이|파스타|커피|배고파|점심\s*뭐|저녁\s*뭐|"
+        r"맛있|ㅋㅋ|ㅎㅎ|안녕하세|반가워|날씨\s*좋)"
+    )
+    work_action_re = re.compile(
+        r"(점검|작성|준비|수정|정리|발표|테스트|배포|제출|리허설|디자인|번역|개발|"
+        r"보고|회의|자료|포스터|문서|인쇄|일정|예산|검토|공유|구현|마무리|업무|칸반)"
+    )
+    is_likely_task = True
+    non_task_note: str | None = None
+    if (
+        not assignee_hint
+        and not due_date
+        and not has_dup
+        and casual_chatter_re.search(raw)
+        and not work_action_re.search(raw)
+    ):
+        is_likely_task = False
+        non_task_note = (
+            "업무 요청보다는 일상 대화에 가까워 보입니다. "
+            "실제 팀 앱에서는 초안을 확인한 뒤 등록 여부를 직접 선택합니다."
+        )
+
     return {
         "suggested_title": title,
         "suggested_due_date": due_date,
         "suggested_assignee_hint": assignee_hint,
         "similar_existing_tasks": similar_tasks,
-        "has_duplicate_warning": any(t["similarity"] >= 0.65 for t in similar_tasks),
+        "has_duplicate_warning": has_dup,
+        "is_likely_task": is_likely_task,
+        "non_task_note": non_task_note,
         "embedding_engine": eng.effective_engine,
         "latency_ms": int((time.perf_counter() - t0) * 1000),
     }

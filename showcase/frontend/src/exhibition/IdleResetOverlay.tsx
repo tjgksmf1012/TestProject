@@ -22,6 +22,9 @@ export function IdleResetOverlay({
   const [remaining, setRemaining] = useState<number | null>(null);
   const lastActivityRef = useRef<number>(Date.now());
   const onResetRef = useRef(onReset);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const keepBtnRef = useRef<HTMLButtonElement | null>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
   onResetRef.current = onReset;
 
   useEffect(() => {
@@ -70,6 +73,45 @@ export function IdleResetOverlay({
     };
   }, [active, idleTimeoutSec, countdownSec]);
 
+  const isVisible = remaining !== null;
+
+  // QA-09: 모달 포커스 트랩 및 닫힘 시 원래 초점 복귀
+  useEffect(() => {
+    if (!isVisible) return;
+    prevFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    requestAnimationFrame(() => keepBtnRef.current?.focus());
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        lastActivityRef.current = Date.now();
+        setRemaining(null);
+        return;
+      }
+      if (e.key !== 'Tab' || !cardRef.current) return;
+      const focusables = Array.from(
+        cardRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      prevFocusRef.current?.focus();
+    };
+  }, [isVisible]);
+
   if (remaining === null) return null;
 
   const pct = Math.max(0, Math.min(100, Math.round((remaining / Math.max(1, countdownSec)) * 100)));
@@ -85,14 +127,18 @@ export function IdleResetOverlay({
         setRemaining(null);
       }}
     >
-      <div className="modal-card ex-idle-card" onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={cardRef}
+        className="modal-card ex-idle-card"
+        onClick={(e) => e.stopPropagation()}
+      >
         <span className="badge badge--accent" style={{ justifySelf: 'center' }}>
           무인 전시 자동 정리
         </span>
         <h2 id="idle-reset-title" style={{ margin: 0, fontSize: 22, textAlign: 'center' }}>
           아직 체험 중이신가요?
         </h2>
-        <p className="muted" style={{ margin: 0, textAlign: 'center', fontSize: 14 }}>
+        <p className="muted" style={{ margin: 0, textAlign: 'center', fontSize: 14, lineHeight: 1.6 }}>
           다음 관람객을 위해 <strong className="mono">{remaining}초</strong> 뒤 처음 화면으로 돌아가며
           입력 내용이 초기화됩니다.
         </p>
@@ -108,6 +154,7 @@ export function IdleResetOverlay({
         </div>
         <div className="row" style={{ justifyContent: 'center', gap: 10 }}>
           <button
+            ref={keepBtnRef}
             type="button"
             className="btn btn--primary"
             style={{ minHeight: 48, padding: '0 24px' }}

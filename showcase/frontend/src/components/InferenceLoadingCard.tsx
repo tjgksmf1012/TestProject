@@ -38,7 +38,7 @@ export function InferenceLoadingCard({ label, hint, onCancel }: InferenceLoading
         )}
       </div>
       <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-        {hint ?? '첫 실행 시 로컬 GPU 메모리에 AI 모델을 불러오느라 5~15초 정도 걸릴 수 있습니다.'}
+        {hint ?? '이 PC 그래픽카드 안에서 외부 서버 없이 직접 계산하는 중입니다 (보통 1~10초 소요).'}
       </p>
       <div className="skel-lines" aria-hidden="true">
         <div className="skel-line" style={{ width: '88%' }} />

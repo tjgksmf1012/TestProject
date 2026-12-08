@@ -557,3 +557,75 @@ def test_hub_prewarm_status_and_exhibition_ttl_floor(
     assert snap["state"] == "ready"
     assert len(snap["ready"]) == 3
     assert snap["error"] is None
+
+
+def test_exhibition_qa_guardrails_emoji_assignee_overlap_and_chatter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """10인 페르소나 QA 회귀(QA-04, QA-07, QA-13.5): 이모지 환각·유령 담당자·자기 겹침·잡담 필터."""
+    from teamflow_ai import intelligence
+
+    # 1) 이모지 폭탄 입력 시 LLM 호출 없이 input-guard 반환
+    emoji_res = intelligence.analyze_meeting(
+        [{"id": 1, "speaker": "참여자 1", "text": "🔥🚀😂🎉💯🤖🙌✨🍕🍜"}],
+        mode="hybrid",
+    )
+    assert emoji_res["engine"] == "input-guard"
+    assert emoji_res["tasks"] == []
+
+    # 2) 유령 담당자("김동현") 차단 + 구어체 자원("수현: 올려둘게요") 화자 우선 보정
+    monkeypatch.setenv("TEAMFLOW_AI_FAKE", "0")
+    monkeypatch.setattr(
+        intelligence,
+        "_generate_qwen_json",
+        lambda *_a, **_kw: {
+            "summary": "발표 준비 회의",
+            "decisions": [],
+            "tasks": [
+                {
+                    "title": "웹사이트 점검",
+                    "assignee_hint": "김동현",
+                    "due_date_hint": None,
+                    "evidence_ids": [1],
+                },
+                {
+                    "title": "PPT 초안 작성",
+                    "assignee_hint": "민재",
+                    "due_date_hint": None,
+                    "evidence_ids": [2],
+                },
+            ],
+            "unresolved_issues": [],
+            "next_agenda": [],
+        },
+    )
+    utts = [
+        {"id": 1, "speaker": "민재", "text": "이번 발표에서 체험 화면 먼저 보여주면 좋겠어요."},
+        {"id": 2, "speaker": "수현", "text": "내일 밤 10시까지 PPT 초안 올려둘게요."},
+    ]
+    res = intelligence.analyze_meeting(utts, mode="hybrid", today=date(2026, 12, 8))
+    assert res["tasks"][0]["assignee_hint"] is None  # '김동현' 환각 차단
+    assert res["tasks"][1]["assignee_hint"] == "수현"  # 자원 화자 '수현' 우선
+    assert res["tasks"][1]["due_date_hint"] == "2026-12-09"
+
+    # 3) 동일 화자 연속 타임스탬프는 overlap_spike 로 오탐하지 않음
+    same_spk = [
+        {"id": 1, "speaker": "김민수", "start_sec": 0.0, "end_sec": 5.0, "text": "첫 발언"},
+        {"id": 2, "speaker": "김민수", "start_sec": 4.2, "end_sec": 9.0, "text": "둘째 발언"},
+        {"id": 3, "speaker": "김민수", "start_sec": 8.2, "end_sec": 12.0, "text": "셋째 발언"},
+    ]
+    ineff_same = intelligence.analyze_inefficiencies(same_spk, use_semantic=False)
+    assert not any(s["kind"] == "overlap_spike" for s in ineff_same["signals"])
+
+    diff_spk = [
+        {"id": 1, "speaker": "김민수", "start_sec": 0.0, "end_sec": 5.0, "text": "첫 발언"},
+        {"id": 2, "speaker": "이하늘", "start_sec": 4.2, "end_sec": 9.0, "text": "둘째 발언"},
+        {"id": 3, "speaker": "김민수", "start_sec": 8.2, "end_sec": 12.0, "text": "셋째 발언"},
+    ]
+    ineff_diff = intelligence.analyze_inefficiencies(diff_spk, use_semantic=False)
+    assert any(s["kind"] == "overlap_spike" for s in ineff_diff["signals"])
+
+    # 4) 채팅→업무 비업무 일상 잡담("짜장면 시켜줘") 안내
+    chatter = intelligence.draft_task_from_chat("짜장면 시켜줘", existing_tasks=[])
+    assert chatter["is_likely_task"] is False
+    assert chatter["non_task_note"]

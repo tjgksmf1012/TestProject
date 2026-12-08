@@ -334,3 +334,38 @@ def test_showcase_config_and_exhibition_session_reset(
     new_cookie = client.cookies.get("showcase_session")
     assert new_cookie and new_cookie != old_cookie
     assert client.get("/api/showcase/runs").json()["runs"] == []
+
+
+def test_exhibition_everyday_presets_and_run_previews() -> None:
+    """QA-03 & QA-13.3 회귀: 일상 전시 프리셋 4종 노출 및 실행 기록 preview/결합 모델명 저장."""
+    client = TestClient(showcase_app)
+    presets = client.get("/api/showcase/presets").json()["presets"]
+    for key in (
+        "exhibition_meeting",
+        "exhibition_inefficient",
+        "exhibition_qa_corpus",
+        "exhibition_assist",
+    ):
+        assert key in presets
+
+    # 전시용 비효율 회의 프리셋에서 실제 2인 겹침·반복·편중·미응답 질문이 모두 탐지됨
+    ineff = client.post(
+        "/api/showcase/analyze/inefficiency",
+        json={"utterances": presets["exhibition_inefficient"]["utterances"], "use_semantic": True},
+    )
+    assert ineff.status_code == 200
+    kinds = {s["kind"] for s in ineff.json()["signals"]}
+    assert {"repetition", "overlap_spike", "monologue", "unanswered_question"}.issubset(kinds)
+
+    # Q&A 실행 후 runs 목록에 preview 질문 텍스트가 포함된다
+    qa = client.post(
+        "/api/showcase/search/ask",
+        json={
+            "question": "기여도 화면에 순위표를 안 넣는 원칙은 무엇인가요?",
+            "corpus": presets["exhibition_qa_corpus"]["corpus"],
+            "use_llm": False,
+        },
+    )
+    assert qa.status_code == 200
+    runs = client.get("/api/showcase/runs").json()["runs"]
+    assert runs[0]["preview"] and "순위표" in runs[0]["preview"]
