@@ -58,7 +58,7 @@ const NAV_ITEMS: ReadonlyArray<{ id: LabId; label: string; code: string; hash: s
 function labFromHash(hash: string): LabId {
   const clean = hash.trim().toLowerCase();
   const matched = NAV_ITEMS.find((item) => item.hash === clean);
-  return matched ? matched.id : 'live-caption';
+  return matched ? matched.id : 'file-stt';
 }
 
 function readInitialTheme(): 'dark' | 'light' {

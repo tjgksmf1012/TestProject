@@ -15,11 +15,18 @@ export const MODULE_LABEL: Record<string, string> = {
 
 export const ENGINE_LABEL: Record<string, string> = {
   realtime: '실시간',
+  batch: '배치 분석',
   passthrough: '동일 언어 (번역 생략)',
   'korean-rules-v2': '규칙 분석',
   'rule-synthesis': '규칙 요약',
   'rule-only': '규칙 분석',
-  semantic: '의미 유사도',
+  'structured-rules': '규칙 분석',
+  'fact-grounded-synthesizer': '사실 기반 요약 엔진',
+  semantic: '의미 분석',
+  lexical: '키워드 분석',
+  timestamp: '시간 분석',
+  distribution: '분포 분석',
+  discourse: '대화 흐름',
   rule: '규칙 분석',
   hybrid: '로컬 LLM + 규칙',
   fake: '테스트 엔진',
@@ -32,9 +39,18 @@ export const ENGINE_LABEL: Record<string, string> = {
 };
 
 export const SEVERITY_LABEL: Record<string, string> = {
-  high: '높음',
+  high: '중요',
   medium: '보통',
+  warn: '주의',
+  warning: '주의',
   low: '낮음',
+  info: '참고',
+};
+
+export const TIER_LABEL: Record<string, string> = {
+  realtime: '실시간 처리',
+  batch: '배치 처리',
+  semantic: '의미 검색',
 };
 
 export const UTTERANCE_TYPE_LABEL: Record<string, string> = {
@@ -79,6 +95,10 @@ export function labelEngine(name: string): string {
 
 export function labelSeverity(sev: string): string {
   return SEVERITY_LABEL[sev.toLowerCase()] ?? sev;
+}
+
+export function labelTier(tier: string): string {
+  return TIER_LABEL[tier.toLowerCase()] ?? tier;
 }
 
 export function fmtNum(n: number | null | undefined): string {

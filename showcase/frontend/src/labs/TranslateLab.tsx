@@ -332,6 +332,12 @@ export function TranslateLab({
             </button>
           </div>
           <p className="translated-out">{single.translated_text}</p>
+          {single.effective_engine.toLowerCase().includes('nllb') &&
+            Object.keys(parseGlossary()).length > 0 && (
+              <span className="muted" style={{ fontSize: 11 }}>
+                NLLB-200은 범용 신경망 번역 엔진으로 사용자 용어집은 적용되지 않습니다.
+              </span>
+            )}
         </div>
       )}
 
@@ -353,6 +359,12 @@ export function TranslateLab({
                 </button>
               </div>
               <p className="translated-out translated-out--sm">{item.translated_text}</p>
+              {item.effective_engine.toLowerCase().includes('nllb') &&
+                Object.keys(parseGlossary()).length > 0 && (
+                  <span className="muted" style={{ fontSize: 11 }}>
+                    범용 신경망 번역 · 사용자 용어집 미적용 (LLM 번역과 용어 일관성 비교용)
+                  </span>
+                )}
               {item.fallback_note && (
                 <span className="muted" style={{ fontSize: 11 }}>
                   {item.fallback_note}

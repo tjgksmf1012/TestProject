@@ -373,13 +373,15 @@ def analyze_inefficiencies(
                 break
 
     # 2) 주제 급이탈 (연속 3발화 중심 벡터와 급격한 유사도 저하)
+    # bge-m3 밀집 임베딩은 무관한 한국어 문장 간에도 0.32~0.42 분포를 보이므로 임계값을 보정한다.
+    drift_threshold = 0.44 if "bge-m3" in eng.effective_engine else 0.22
     if use_semantic and vectors is not None and len(utterances) >= 4:
         for i in range(3, len(utterances)):
             if len(texts[i]) < 10:
                 continue
             prev_centroid = vectors[i - 3 : i].mean(axis=0)
             sim = cosine_similarity(vectors[i], prev_centroid)
-            if sim < 0.22:
+            if sim < drift_threshold:
                 signals.append(
                     {
                         "kind": "topic_drift",
@@ -562,6 +564,19 @@ def _as_str_list(raw: Any) -> list[str]:
     return [str(x).strip() for x in raw if x is not None and str(x).strip()]
 
 
+_EMPTY_HINT_TOKENS = frozenset({"null", "none", "nil", "n/a", "na", "없음", "미정", "미지정", "-"})
+
+
+def _clean_optional_hint(raw: Any) -> str | None:
+    """LLM 이 JSON null 대신 문자열 'null'/'none' 등을 출력하는 경우 안전하게 None 으로 정규화."""
+    if raw is None:
+        return None
+    val = str(raw).strip()
+    if not val or val.lower() in _EMPTY_HINT_TOKENS:
+        return None
+    return val
+
+
 def analyze_meeting(
     utterances: list[dict[str, Any]],
     *,
@@ -604,6 +619,7 @@ def analyze_meeting(
             used_engine = _DEFAULT_LLM_MODEL
 
     valid_ids = {_safe_uid(u, i) for i, u in enumerate(utterances)}
+    utt_by_id = {_safe_uid(u, i): u for i, u in enumerate(utterances)}
 
     if parsed:
         summary = str(parsed.get("summary") or "").strip()
@@ -611,6 +627,7 @@ def analyze_meeting(
         unresolved = _as_str_list(parsed.get("unresolved_issues"))
         next_agenda = _as_str_list(parsed.get("next_agenda"))
         tasks = []
+        covered_ev_ids: set[int] = set()
         raw_tasks = parsed.get("tasks")
         if isinstance(raw_tasks, list):
             for item in raw_tasks:
@@ -625,12 +642,64 @@ def analyze_meeting(
                 # 근거 발화 ID 가 0건인 업무는 환각 방지를 위해 폐기한다
                 if not ev_ids:
                     continue
+                assignee_hint = _clean_optional_hint(item.get("assignee_hint"))
+                due_hint = _clean_optional_hint(item.get("due_date_hint"))
+                # LLM 이 상대 날짜('이번 주 금요일', '내일')를 null 로 둔 경우 근거 발언에서 보완
+                if due_hint is None or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due_hint):
+                    for eid in ev_ids:
+                        ev_txt = str(utt_by_id[eid].get("text", ""))
+                        parsed_due = parse_korean_due_date(ev_txt, today=today)
+                        if parsed_due:
+                            due_hint = parsed_due
+                            break
+                if assignee_hint is None:
+                    first_utt = utt_by_id[ev_ids[0]]
+                    ev_txt = str(first_utt.get("text", ""))
+                    if any(k in ev_txt for k in ("제가", "맡아", "맡을", "하겠습니다", "공유하겠")):
+                        assignee_hint = _clean_optional_hint(first_utt.get("speaker"))
+                covered_ev_ids.update(ev_ids)
                 tasks.append(
                     {
                         "title": str(item["title"]).strip()[:120],
-                        "assignee_hint": item.get("assignee_hint") or None,
-                        "due_date_hint": item.get("due_date_hint") or None,
+                        "assignee_hint": assignee_hint,
+                        "due_date_hint": due_hint,
                         "evidence_ids": ev_ids,
+                    }
+                )
+        # 소형 LLM 이 후반부 명시적 담당 약속(commitment)을 누락한 경우 근거 발언 기반으로 보완
+        commit_kws = (
+            "맡아서",
+            "맡을게",
+            "구현하겠습니다",
+            "작성해서",
+            "공유하겠습니다",
+            "정리하겠습니다",
+        )
+        for i, u in enumerate(utterances):
+            uid = _safe_uid(u, i)
+            if uid in covered_ev_ids:
+                continue
+            txt = str(u.get("text", "")).strip()
+            if any(k in txt for k in commit_kws):
+                spk = _clean_optional_hint(u.get("speaker"))
+                clean_title = re.sub(
+                    r"^(?:네,?\s*|예,?\s*|제가\s*|오늘|내일|모레|"
+                    r"이번\s*주|다음\s*주|[월화수목금토일]요일)+까지\s*",
+                    "",
+                    txt,
+                )
+                clean_title = re.sub(
+                    r"(?:하기로\s*했습니다|하겠습니다|맡을게요|"
+                    r"맡아서\s*진행하겠습니다|할게요|부탁드립니다)[.!?]*$",
+                    "",
+                    clean_title,
+                ).strip()
+                tasks.append(
+                    {
+                        "title": (clean_title or txt)[:100],
+                        "assignee_hint": spk,
+                        "due_date_hint": parse_korean_due_date(txt, today=today),
+                        "evidence_ids": [uid],
                     }
                 )
     else:

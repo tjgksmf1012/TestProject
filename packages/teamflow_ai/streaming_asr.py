@@ -17,11 +17,9 @@ import io
 import logging
 import os
 import re
-import tempfile
 import time
 import wave
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -547,12 +545,17 @@ class FileTranscriptSegment:
 def _run_pyannote_diarization(
     audio: np.ndarray, sample_rate: int, *, num_speakers: int | None = None
 ) -> list[tuple[float, float, str]]:
-    """pyannote 3.1 로 `(start_sec, end_sec, speaker_label)` 구간 목록을 추출한다."""
+    """pyannote 3.1 로 `(start_sec, end_sec, speaker_label)` 구간 목록을 추출한다.
+
+    파일 경로 대신 인메모리 PyTorch 파형 딕셔너리(`{"waveform", "sample_rate"}`)를
+    전달해 Windows 의 `torchcodec`/FFmpeg 공유 DLL 의존 없이 안정적으로 동작한다.
+    """
+    import torch
+
     hf_token = (os.environ.get("HF_TOKEN") or "").strip() or None
     model_id = os.environ.get("DIARIZATION_MODEL", "pyannote/speaker-diarization-3.1")
 
     def _loader() -> Any:
-        import torch
         from pyannote.audio import Pipeline
 
         pipe = Pipeline.from_pretrained(model_id, token=hf_token)
@@ -560,39 +563,29 @@ def _run_pyannote_diarization(
             pipe.to(torch.device("cuda"))
         return pipe
 
-    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
-        wav_path = Path(tf.name)
-    try:
-        pcm = np.clip(audio * 32767.0, -32768, 32767).astype(np.int16)
-        with wave.open(str(wav_path), "wb") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(sample_rate)
-            wf.writeframes(pcm.tobytes())
-
-        kwargs: dict[str, Any] = {}
-        if num_speakers and num_speakers > 0:
-            kwargs["num_speakers"] = num_speakers
-        with registry.acquire(
-            "diarization",
-            model_name=model_id,
-            tier="batch",
-            estimated_vram_mb=1600,
-            idle_ttl_sec=300.0,
-            loader=_loader,
-            exclusive=True,
-        ) as pipeline:
-            result = pipeline(str(wav_path), **kwargs)
-        annotation = getattr(result, "speaker_diarization", result)
-        turns: list[tuple[float, float, str]] = []
-        speaker_map: dict[str, str] = {}
-        for turn, _, raw_speaker in annotation.itertracks(yield_label=True):
-            if raw_speaker not in speaker_map:
-                speaker_map[raw_speaker] = f"화자 {len(speaker_map) + 1}"
-            turns.append((float(turn.start), float(turn.end), speaker_map[raw_speaker]))
-        return turns
-    finally:
-        wav_path.unlink(missing_ok=True)
+    waveform = torch.from_numpy(np.ascontiguousarray(audio, dtype=np.float32)).unsqueeze(0)
+    audio_input = {"waveform": waveform, "sample_rate": int(sample_rate)}
+    kwargs: dict[str, Any] = {}
+    if num_speakers and num_speakers > 0:
+        kwargs["num_speakers"] = num_speakers
+    with registry.acquire(
+        "diarization",
+        model_name=model_id,
+        tier="batch",
+        estimated_vram_mb=1600,
+        idle_ttl_sec=300.0,
+        loader=_loader,
+        exclusive=True,
+    ) as pipeline:
+        result = pipeline(audio_input, **kwargs)
+    annotation = getattr(result, "speaker_diarization", result)
+    turns: list[tuple[float, float, str]] = []
+    speaker_map: dict[str, str] = {}
+    for turn, _, raw_speaker in annotation.itertracks(yield_label=True):
+        if raw_speaker not in speaker_map:
+            speaker_map[raw_speaker] = f"화자 {len(speaker_map) + 1}"
+        turns.append((float(turn.start), float(turn.end), speaker_map[raw_speaker]))
+    return turns
 
 
 def _assign_speaker(
@@ -722,7 +715,9 @@ def transcribe_audio_file(
             diarization_used = bool(turns)
         except Exception as exc:
             logger.warning("pyannote 화자분리 건너뜀 (단일 화자로 폴백): %s", exc)
-            diarization_note = f"화자분리 폴백: {exc}"
+            diarization_note = (
+                "발언자 자동 구분을 적용할 수 없어 단일 발언자로 전사했습니다."
+            )
 
     out_segments: list[FileTranscriptSegment] = []
     speakers_seen: list[str] = []

@@ -419,3 +419,87 @@ async def test_hub_asgi_transport_http_contract() -> None:
         )
         assert draft.status_code == 200
         assert draft.json()["suggested_assignee_hint"] == "김민수"
+
+
+def test_analyze_meeting_strips_literal_null_and_backfills_missed_commitment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """실사용 회귀: LLM 이 'null' 문자열을 뱉거나 마지막 담당 약속을 누락해도 안전 정규화·보완."""
+    from teamflow_ai import intelligence
+
+    monkeypatch.setenv("TEAMFLOW_AI_FAKE", "0")
+    monkeypatch.setattr(
+        intelligence,
+        "_generate_qwen_json",
+        lambda *_a, **_kw: {
+            "summary": "요약",
+            "decisions": ["쿠키 인증 확정"],
+            "tasks": [
+                {
+                    "title": "로그인 API 리팩토링",
+                    "assignee_hint": "null",
+                    "due_date_hint": "null",
+                    "evidence_ids": [2],
+                }
+            ],
+            "unresolved_issues": [],
+            "next_agenda": [],
+        },
+    )
+    utts = [
+        {"id": 1, "speaker": "김민수", "text": "인증은 쿠키로 결정했습니다."},
+        {
+            "id": 2,
+            "speaker": "이하늘",
+            "text": "제가 이번 주 금요일까지 로그인 API 리팩토링을 맡아서 구현하겠습니다.",
+        },
+        {
+            "id": 3,
+            "speaker": "박서연",
+            "text": "제가 내일까지 실시간 자막 UI 시안을 작성해서 공유하겠습니다.",
+        },
+    ]
+    res = intelligence.analyze_meeting(utts, mode="hybrid", today=date(2026, 12, 8))
+    assert len(res["tasks"]) == 2
+    t0, t1 = res["tasks"]
+    assert t0["assignee_hint"] == "이하늘"
+    assert t0["due_date_hint"] == "2026-12-11"
+    assert t1["assignee_hint"] == "박서연"
+    assert t1["due_date_hint"] == "2026-12-09"
+
+
+def test_diarization_fallback_never_leaks_raw_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """실사용 회귀: pyannote 실패 시 로컬 경로·원문 예외가 diarization_note 에 노출되지 않는다."""
+    from contextlib import contextmanager
+
+    from teamflow_ai import streaming_asr
+
+    monkeypatch.setenv("TEAMFLOW_AI_FAKE", "0")
+
+    class _StubQwen3:
+        def transcribe(self, audio, sr, language="ko"):
+            return [(0, 1000, "테스트 발언", 0.92)]
+
+    @contextmanager
+    def _fake_qwen(_model_name: str = "Qwen/Qwen3-ASR-1.7B"):
+        yield _StubQwen3()
+
+    def _boom(*_a, **_kw):
+        raise RuntimeError(r"Could not load libtorchcodec from C:\secret\path\ffmpeg.dll")
+
+    monkeypatch.setattr(streaming_asr, "_acquire_qwen3_asr", _fake_qwen)
+    monkeypatch.setattr(streaming_asr, "_run_pyannote_diarization", _boom)
+
+    res = streaming_asr.transcribe_audio_file(
+        _make_wav_bytes(1.0),
+        filename="test.wav",
+        engine="qwen3",
+        language="ko",
+        diarize=True,
+    )
+    note = res.get("diarization_note", "")
+    assert note
+    assert "libtorchcodec" not in note
+    assert "C:\\" not in note

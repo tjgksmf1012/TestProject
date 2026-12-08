@@ -30,6 +30,25 @@ function downsample16k(input: Float32Array, sampleRate: number): Int16Array {
   return out;
 }
 
+function friendlyMicError(err: unknown): string {
+  const name = err instanceof Error ? err.name : '';
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const lower = `${name} ${msg}`.toLowerCase();
+  if (lower.includes('notfounderror') || lower.includes('device not found') || lower.includes('devicesnotfound')) {
+    return '연결된 마이크를 찾지 못했습니다. PC에 마이크가 연결되어 있는지 확인해 주세요.';
+  }
+  if (lower.includes('notallowederror') || lower.includes('permission denied') || lower.includes('permission')) {
+    return '마이크 권한이 거부되었습니다. 브라우저 주소창 옆 권한 아이콘에서 마이크를 허용해 주세요.';
+  }
+  if (lower.includes('notreadableerror') || lower.includes('trackstarterror') || lower.includes('in use')) {
+    return '다른 앱이 마이크를 사용 중입니다. 사용 중인 앱을 닫고 다시 시도해 주세요.';
+  }
+  if (lower.includes('securityerror')) {
+    return '보안 연결(HTTPS 또는 localhost) 환경에서만 마이크를 사용할 수 있습니다.';
+  }
+  return msg || '마이크를 시작하지 못했습니다. 장치 연결과 권한을 확인해 주세요.';
+}
+
 export function LiveCaptionLab({ onRunComplete }: { onRunComplete?: () => void }) {
   const [running, setRunning] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -314,7 +333,7 @@ export function LiveCaptionLab({ onRunComplete }: { onRunComplete?: () => void }
       setStarting(false);
       setRunning(true);
     } catch (e) {
-      setError(e instanceof Error ? e.message : '마이크 권한을 허용해 주세요.');
+      setError(friendlyMicError(e));
       stop(false);
     }
   };

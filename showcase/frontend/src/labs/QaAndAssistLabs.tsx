@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { isAbortError, showcaseApi, type GpuStatus, type RunSummary } from '../api.ts';
 import { InferenceLoadingCard } from '../components/InferenceLoadingCard.tsx';
-import { fmtLatency, fmtNum, labelEngine, labelModule } from '../labels.ts';
+import { fmtLatency, fmtNum, labelEngine, labelModule, labelTier } from '../labels.ts';
 
 export function SemanticQaLab({
   corpus,
@@ -512,7 +512,7 @@ export function GpuMonitorLab({
                     </button>
                   </div>
                   <span className="mono muted" style={{ fontSize: 12 }}>
-                    {m.tier} · 약 {fmtNum(m.estimated_vram_mb)}MB · 유휴 {Math.round(m.idle_sec)}초
+                    {labelTier(m.tier)} · 약 {fmtNum(m.estimated_vram_mb)}MB · 유휴 {Math.round(m.idle_sec)}초
                   </span>
                 </div>
               ))

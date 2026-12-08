@@ -347,8 +347,10 @@ export function MeetingLabs({
                         </div>
                       </div>
                       <div className="row" style={{ fontSize: 12 }}>
-                        {t.assignee_hint && <span className="badge">담당: {t.assignee_hint}</span>}
-                        {t.due_date_hint && (
+                        {t.assignee_hint && !/^(null|none|n\/a|미정|없음)$/i.test(t.assignee_hint.trim()) && (
+                          <span className="badge">담당: {t.assignee_hint}</span>
+                        )}
+                        {t.due_date_hint && !/^(null|none|n\/a|미정|없음)$/i.test(t.due_date_hint.trim()) && (
                           <span className="badge badge--warn">기한: {t.due_date_hint}</span>
                         )}
                       </div>
