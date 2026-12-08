@@ -43,6 +43,7 @@ import {
   recordingSafety,
 } from '@lib/platform/recording.ts';
 import { Problem } from '../components/Problem.tsx';
+import { PreMeetingBriefCard } from '../components/PreMeetingBriefCard.tsx';
 import { confirmAction } from '../components/ConfirmDialog.tsx';
 import { describeMeetingStatus } from '@lib/home/next.ts';
 import { describeActionFailure, describeLoadFailure, isImeComposing } from '@lib/ui/load.ts';
@@ -93,6 +94,15 @@ export default function Lobby() {
   // 회의 이름 고치기 (결함 268). 판단(빈 글·길이)은 `@lib`.
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
+  const [rawAudio, setRawAudio] = useState<boolean | null>(null);
+
+  // FE-009: 회의 전환 시 이전 회의의 로컬 상태가 남지 않도록 일괄 초기화한다.
+  useEffect(() => {
+    setPollStatus(undefined);
+    setRenaming(() => false);
+    setTitleDraft('');
+    setRawAudio(null);
+  }, [meetingId]);
   /* ⛔ **이름 고치기의 여닫이가 초점을 통째로 잃었습니다** (결함 303).
      「이름 고치기」를 누르면 그 단추가 사라지고 입력칸이 그 자리에
      생기는데, 초점을 쥐고 있던 단추가 없어지므로 초점이 `body` 로
@@ -164,7 +174,6 @@ export default function Lobby() {
 
   const mine = me !== null && me !== undefined ? roster.find((r) => r.user_id === me.user_id) : undefined;
   const saved = me !== null && me !== undefined ? savedExtraConsents(roster, me.user_id) : { rawAudio: null };
-  const [rawAudio, setRawAudio] = useState<boolean | null>(null);
   const rawAudioValue = rawAudio ?? saved.rawAudio ?? DEFAULT_OPTIONAL_CONSENT;
   const iAgreed = mine !== undefined && mine.recording === true;
   const captureModeView = describeCaptureMode(meeting.data?.capture_mode);
@@ -313,21 +322,15 @@ export default function Lobby() {
               회의 강제 종료
             </button>
           )}
-          {!isOfflineSingle && (
+          {phase.canStart && !isOfflineSingle && (
             <a
               className={`btn btn--secondary${!canGoRecord ? ' btn--unmet btn--disabled-link' : ''}`}
               href={canGoRecord ? `/call.html?meeting=${meetingId}` : undefined}
               role={!canGoRecord ? 'link' : undefined}
               aria-disabled={!canGoRecord}
               tabIndex={0}
-              aria-describedby={
-                canGoRecord ? undefined : phase.canStart ? 'start-conds' : 'phase-note'
-              }
-              title={
-                !canGoRecord
-                  ? (phase.note ?? describeConditions(startConditions))
-                  : undefined
-              }
+              aria-describedby={canGoRecord ? undefined : 'start-conds'}
+              title={!canGoRecord ? describeConditions(startConditions) : undefined}
             >
               통화 열기
             </a>
@@ -350,7 +353,9 @@ export default function Lobby() {
             }
             title={
               !canGoRecord
-                ? (phase.note ?? describeConditions(startConditions))
+                ? phase.canStart
+                  ? describeConditions(startConditions)
+                  : (phase.note ?? undefined)
                 : undefined
             }
           >
@@ -612,7 +617,7 @@ export default function Lobby() {
                   <span className="lrow__status">
                     <span className="lrow__word">{view.word}</span>
                     <Why
-                      about={`${status.name} — 트랙 상태`}
+                      about={`${status.name} — 녹음 상태`}
                       lines={[
                         view.message,
                         ...gapSpans.map((span) => describeGap(span, diagram.durationMs)),
@@ -637,21 +642,12 @@ export default function Lobby() {
                 녹음을 끊고, 그래서 이 저장소에 데스크톱 셸이 있습니다
                 (docs/21). 그 사실을 확인할 자리가 여기 말고 없었습니다.
                 두 줄 다 **이미 있는 판단**에서 옵니다 — 새 문구가 아닙니다. */}
-            {phase.canStart && brief.data && brief.data.bullets.length > 0 && (
-              <details className="ai-brief-card" open>
-                <summary className="ai-brief-card__summary">
-                  <span className="ai-brief-card__badge">30초 브리핑</span>
-                  <strong>{brief.data.headline}</strong>
-                </summary>
-                <ul className="ai-brief-card__list">
-                  {brief.data.bullets.map((b, idx) => (
-                    <li key={`${b.category}-${idx}`} className="ai-brief-card__item">
-                      <span className="ai-brief-card__label">{b.label}</span>
-                      <span className="ai-brief-card__detail">{b.detail}</span>
-                    </li>
-                  ))}
-                </ul>
-              </details>
+            {phase.canStart && meeting.data?.project_id !== undefined && (
+              <PreMeetingBriefCard
+                projectId={meeting.data.project_id}
+                brief={brief.data}
+                defaultOpen
+              />
             )}
 
             {phase.canStart && room.recording === 0 && roster.length > 0 && (
@@ -736,7 +732,8 @@ export default function Lobby() {
                   </p>
                 );
               })()}
-              {discardAffordance(meeting.data?.status ?? '', trackList?.length ?? 0).can && (
+              {trackList !== null &&
+                discardAffordance(meeting.data?.status ?? '', trackList.length).can && (
                 <p className="phase-act">
                   <button
                     type="button"
@@ -883,7 +880,7 @@ export default function Lobby() {
             <Disclosure summary="무엇에 동의하는 건가요">
               <p style={{ margin: '0 0 6px' }}>{captureModeView.speakerNote}</p>
               <p style={{ margin: 0 }}>
-                녹음 동의는 이 회의의 음성을 기록·전사하는 동의이며, 원본 음성 보관 여부는
+                녹음 동의는 이 회의의 음성을 기록·텍스트 변환하는 동의이며, 원본 음성 보관 여부는
                 별도 선택입니다. 설정에서 언제든 삭제할 수 있습니다.
               </p>
             </Disclosure>

@@ -34,19 +34,21 @@ export default function Notifications() {
 
   const rawUnreadCount = unreadQuery.data?.unread_count;
   const prevUnreadRef = useRef<number | undefined>(undefined);
+  const refetchList = list.refetch;
   useEffect(() => {
     if (
       rawUnreadCount !== undefined &&
       prevUnreadRef.current !== undefined &&
       rawUnreadCount !== prevUnreadRef.current
     ) {
-      void list.refetch();
+      void refetchList();
     }
     prevUnreadRef.current = rawUnreadCount;
-  }, [rawUnreadCount, list]);
+  }, [rawUnreadCount, refetchList]);
 
   useEffect(() => {
     setFilter('all');
+    prevUnreadRef.current = undefined;
   }, [validProjectId]);
 
   const cannotLoad =
@@ -163,7 +165,7 @@ export default function Notifications() {
           <div className="pane__body">
             {cannotLoad === null && list.isSuccess && !canReadAll && (
               <p className="t12 faint" id="mark-all-why" style={{ marginBottom: 'var(--sp-3)' }}>
-                읽지 않은 저장 알림이 없습니다 (마감 임박·지연 알림은 업무 상태가 바뀌면 자동으로 사라집니다).
+                읽지 않은 알림이 없습니다. 마감 알림은 업무를 완료하면 사라집니다.
               </p>
             )}
             {cannotLoad === null && list.isSuccess && (list.data?.length ?? 0) >= NOTIFICATION_CAP && (
@@ -193,7 +195,7 @@ export default function Notifications() {
               <div className="empty">
                 <p style={{ margin: '0 0 6px', fontWeight: 600 }}>
                   {filter === 'unread'
-                    ? '읽지 않은 저장 알림이 없습니다'
+                    ? '읽지 않은 알림이 없습니다'
                     : filter === 'deadline'
                       ? '임박했거나 지난 마감 알림이 없습니다'
                       : empty.what}

@@ -1,11 +1,12 @@
 /**
- * Zoom 스타일 실시간 자막 · 실시간 번역 브라우저 클라이언트
+ * 실시간 자막 · 실시간 번역 브라우저 클라이언트
  *
- * - 마이크에서 16kHz Mono PCM16(250ms 프레임)을 캡처해
+ * - 마이크에서 16kHz Mono PCM16(250ms 프레임)을 받아
  *   `WS /api/meetings/{meetingId}/captions` 로 전송한다.
  * - 참여자별로 원하는 번역 언어(`none` | `en` | `ko` | `ja` | `zh` | `es` | `fr` | `de` | `vi`)를
- *   독립적으로 선택하며, 서버는 방에서 실제 구독된 언어만 온디맨드 번역한다.
- * - 음성과 자막은 기본적으로 메모리 스트림 전용(휘발성)이며, 원할 때만 로컬 SRT 로 내보낼 수 있다.
+ *   독립적으로 선택하며, 방에서 실제 구독된 언어만 온디맨드 번역한다.
+ * - 통화 음소거(`setMuted(true)`) 시 즉시 PCM 전송을 차단하고 마이크 트랙을 비활성화한다 (`CAP-001`).
+ * - 비정상 단절 시 1s→2s→4s 지수 백오프 자동 재연결 + 수동 `reconnectNow()` 를 제공한다 (`CAP-005`).
  */
 
 export interface CaptionEntry {
@@ -21,6 +22,8 @@ export interface CaptionEntry {
   translationLatencyMs: number;
   isFinal: boolean;
   receivedAt: number;
+  /** 마지막 partial/final 갱신 시각 (다중 화자 starvation 방지, CAP-003). */
+  updatedAt: number;
 }
 
 export interface CaptionLanguageOption {
@@ -43,9 +46,9 @@ export const CAPTION_TARGET_LANGUAGES: readonly CaptionLanguageOption[] = [
 export const CAPTION_SOURCE_LANGUAGES: readonly CaptionLanguageOption[] = [
   { code: 'auto', label: '자동 감지' },
   { code: 'ko', label: '한국어' },
-  { code: 'en', label: 'English' },
-  { code: 'ja', label: '日本語' },
-  { code: 'zh', label: '中文' },
+  { code: 'en', label: 'English (영어)' },
+  { code: 'ja', label: '日本語 (일본어)' },
+  { code: 'zh', label: '中文 (중국어)' },
 ];
 
 export function downsampleToPcm16(
@@ -90,51 +93,119 @@ function formatSrtTime(ms: number): string {
   return `${pad(h)}:${pad(m)}:${pad(s)},${pad(rem, 3)}`;
 }
 
+export function formatCaptionClock(ms: number): string {
+  const safe = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
 export function buildCaptionsSrt(
   entries: readonly CaptionEntry[],
   targetLang: string,
 ): string {
-  const finals = entries.filter((e) => e.isFinal && e.text.trim().length > 0);
+  const finals = entries
+    .filter((e) => e.isFinal && e.text.trim().length > 0)
+    .slice()
+    .sort((a, b) => a.startMs - b.startMs || a.receivedAt - b.receivedAt);
+  let lastEnd = 0;
   return finals
     .map((entry, idx) => {
+      const start = Math.max(lastEnd, entry.startMs);
+      const end = Math.max(start + 500, entry.endMs);
+      lastEnd = end;
       const translated =
         targetLang !== 'none' ? (entry.translations[targetLang] ?? '').trim() : '';
       const lines = [`[${entry.speakerName}] ${entry.text}`];
       if (translated) lines.push(translated);
-      return `${idx + 1}\n${formatSrtTime(entry.startMs)} --> ${formatSrtTime(
-        Math.max(entry.startMs + 500, entry.endMs),
-      )}\n${lines.join('\n')}`;
+      return `${idx + 1}\n${formatSrtTime(start)} --> ${formatSrtTime(end)}\n${lines.join('\n')}`;
     })
     .join('\n\n');
 }
+
+export type LiveCaptionStatus = 'connecting' | 'reconnecting' | 'connected' | 'closed' | 'error';
 
 export interface LiveCaptionSessionOptions {
   wsUrl: string;
   sourceLang: string;
   targetLang: string;
   captureMic: boolean;
+  inputDeviceId?: string;
+  muted?: boolean;
   onCaption: (entry: CaptionEntry) => void;
-  onStatusChange?: (status: 'connecting' | 'connected' | 'closed' | 'error', detail?: string) => void;
+  onStatusChange?: (status: LiveCaptionStatus, detail?: string) => void;
+  onSlowConnection?: (slow: boolean) => void;
 }
+
+const MAX_RECONNECT_ATTEMPTS = 4;
+const MAX_WS_BUFFERED_BYTES = 256 * 1024;
+const POLICY_CLOSE_CODES = new Set([1008, 4401, 4403, 4404]);
 
 export class LiveCaptionClient {
   private ws: WebSocket | null = null;
   private audioCtx: AudioContext | null = null;
   private stream: MediaStream | null = null;
   private processor: ScriptProcessorNode | null = null;
+  private gainNode: GainNode | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private pcmQueue: Int16Array[] = [];
   private pcmSamples = 0;
   private closed = false;
+  private muted = false;
+  private reconnectAttempts = 0;
+  private reconnectTimer: number | null = null;
+  private slowNotified = false;
   private opts: LiveCaptionSessionOptions;
 
   constructor(opts: LiveCaptionSessionOptions) {
-    this.opts = opts;
+    this.opts = { ...opts };
+    this.muted = Boolean(opts.muted);
   }
 
   async start(): Promise<void> {
     this.closed = false;
-    this.opts.onStatusChange?.('connecting');
+    this.reconnectAttempts = 0;
+    this.clearReconnectTimer();
+    this.openSocket('connecting');
+  }
+
+  reconnectNow(): void {
+    if (this.closed) {
+      this.closed = false;
+    }
+    this.reconnectAttempts = 0;
+    this.clearReconnectTimer();
+    this.teardownSocketOnly();
+    this.openSocket('connecting');
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private teardownSocketOnly(): void {
+    this.stopMicCapture();
+    if (this.ws) {
+      const old = this.ws;
+      this.ws = null;
+      old.onopen = null;
+      old.onmessage = null;
+      old.onerror = null;
+      old.onclose = null;
+      try {
+        old.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  private openSocket(initialStatus: 'connecting' | 'reconnecting', detail?: string): void {
+    if (this.closed) return;
+    this.opts.onStatusChange?.(initialStatus, detail);
     const url = new URL(this.opts.wsUrl, window.location.origin);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     url.searchParams.set('source_lang', this.opts.sourceLang);
@@ -145,14 +216,30 @@ export class LiveCaptionClient {
     this.ws = ws;
 
     ws.onopen = () => {
-      if (this.closed) {
+      if (this.closed || this.ws !== ws) {
         ws.close();
         return;
+      }
+      this.reconnectAttempts = 0;
+      this.slowNotified = false;
+      this.opts.onSlowConnection?.(false);
+      // CONNECTING 중 변경된 언어 설정을 즉시 동기화한다 (CAP-009).
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'caption.config',
+            source_lang: this.opts.sourceLang,
+            target_lang: this.opts.targetLang,
+          }),
+        );
+      } catch {
+        /* ignore */
       }
       this.opts.onStatusChange?.('connected');
       if (this.opts.captureMic) {
         void this.startMicCapture().catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : '마이크 자막 캡처를 시작하지 못했습니다';
+          if (this.closed) return;
+          const msg = err instanceof Error ? err.message : '마이크 소리를 불러오지 못했습니다';
           this.opts.onStatusChange?.('error', msg);
         });
       }
@@ -162,9 +249,15 @@ export class LiveCaptionClient {
       if (typeof event.data !== 'string') return;
       try {
         const msg = JSON.parse(event.data) as Record<string, unknown>;
+        if (msg.type === 'caption.error') {
+          const detailMsg = String(msg.message ?? '실시간 자막 처리 중 오류가 발생했습니다');
+          this.opts.onStatusChange?.('error', detailMsg);
+          return;
+        }
         if (msg.type === 'caption.partial' || msg.type === 'caption.final') {
+          const now = Date.now();
           this.opts.onCaption({
-            segmentId: String(msg.segment_id ?? `${Date.now()}`),
+            segmentId: String(msg.segment_id ?? `${now}`),
             speakerId: Number(msg.speaker_id ?? 0),
             speakerName: String(msg.speaker_name ?? '참여자'),
             text: String(msg.text ?? ''),
@@ -178,7 +271,8 @@ export class LiveCaptionClient {
             latencyMs: Number(msg.latency_ms ?? 0),
             translationLatencyMs: Number(msg.translation_latency_ms ?? 0),
             isFinal: msg.type === 'caption.final',
-            receivedAt: Date.now(),
+            receivedAt: now,
+            updatedAt: now,
           });
         }
       } catch {
@@ -187,17 +281,66 @@ export class LiveCaptionClient {
     };
 
     ws.onerror = () => {
-      if (!this.closed) {
-        this.opts.onStatusChange?.('error', '실시간 자막 서버 연결에 실패했습니다');
+      if (!this.closed && this.ws === ws) {
+        this.opts.onStatusChange?.('error', '자막 연결에 실패했습니다');
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
+      if (this.ws !== ws) return;
+      this.ws = null;
       this.stopMicCapture();
-      if (!this.closed) {
-        this.opts.onStatusChange?.('closed');
+      if (this.closed) return;
+
+      const reasonText = (ev.reason || '').trim();
+      if (POLICY_CLOSE_CODES.has(ev.code)) {
+        this.opts.onStatusChange?.(
+          'error',
+          reasonText || '녹음 동의 또는 회의 상태 변경으로 자막이 종료되었습니다',
+        );
+        return;
+      }
+
+      if (ev.code === 1000) {
+        this.opts.onStatusChange?.('closed', reasonText || undefined);
+        return;
+      }
+
+      // 비정상 단절 시 1s -> 2s -> 4s 지수 백오프 자동 재연결 (CAP-005)
+      if (this.reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
+        const delayMs = Math.min(4000, 1000 * 2 ** this.reconnectAttempts);
+        this.reconnectAttempts += 1;
+        this.opts.onStatusChange?.(
+          'reconnecting',
+          `자막 연결이 끊겼습니다. ${Math.round(delayMs / 1000)}초 후 다시 연결합니다 (${this.reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})`,
+        );
+        this.reconnectTimer = window.setTimeout(() => {
+          this.reconnectTimer = null;
+          this.openSocket('reconnecting');
+        }, delayMs);
+      } else {
+        this.opts.onStatusChange?.(
+          'error',
+          reasonText || '자막 연결이 끊겼습니다. 다시 연결 버튼을 눌러 주세요.',
+        );
       }
     };
+  }
+
+  setMuted(muted: boolean): void {
+    const next = Boolean(muted);
+    if (this.muted === next) return;
+    this.muted = next;
+    if (this.stream) {
+      for (const track of this.stream.getAudioTracks()) {
+        track.enabled = !next;
+      }
+    }
+    if (next) {
+      this.pcmQueue = [];
+      this.pcmSamples = 0;
+      this.flush();
+    }
   }
 
   updateConfig(config: { sourceLang?: string; targetLang?: string }): void {
@@ -222,32 +365,72 @@ export class LiveCaptionClient {
 
   private async startMicCapture(): Promise<void> {
     if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error('이 브라우저는 마이크 스트리밍을 지원하지 않습니다');
+      throw new Error('이 브라우저는 실시간 마이크를 지원하지 않습니다');
     }
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
-    if (this.closed) {
+    const baseAudio: MediaTrackConstraints = {
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    };
+    const devId = (this.opts.inputDeviceId ?? '').trim();
+    let stream: MediaStream;
+    if (devId && devId !== 'default') {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { ...baseAudio, deviceId: { exact: devId } },
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: baseAudio });
+      }
+    } else {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: baseAudio });
+    }
+
+    if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
       stream.getTracks().forEach((t) => t.stop());
       return;
     }
+
+    // 현재 음소거 상태면 트랙을 즉시 비활성화한다 (CAP-001).
+    for (const track of stream.getAudioTracks()) {
+      track.enabled = !this.muted;
+    }
     this.stream = stream;
+
     const ctx = new AudioContext();
     this.audioCtx = ctx;
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => undefined);
+    }
+    if (this.closed) {
+      this.stopMicCapture();
+      return;
+    }
+
     const source = ctx.createMediaStreamSource(stream);
     this.sourceNode = source;
     const proc = ctx.createScriptProcessor(4096, 1, 1);
     this.processor = proc;
+    // 무음 Gain(0) 경유로 연결해 마이크 에코/스피커 피드백을 원천 차단한다 (CAP-009).
+    const zeroGain = ctx.createGain();
+    zeroGain.gain.value = 0;
+    this.gainNode = zeroGain;
 
-    // 250ms 단위(16kHz * 0.25s = 4000 samples)로 묶어 바이너리 전송
     const FRAME_SAMPLES = 4000;
     proc.onaudioprocess = (ev) => {
-      if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      if (this.closed || this.muted || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      if (this.ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
+        if (!this.slowNotified) {
+          this.slowNotified = true;
+          this.opts.onSlowConnection?.(true);
+        }
+        return;
+      }
+      if (this.slowNotified && this.ws.bufferedAmount < MAX_WS_BUFFERED_BYTES / 4) {
+        this.slowNotified = false;
+        this.opts.onSlowConnection?.(false);
+      }
       const input = ev.inputBuffer.getChannelData(0);
       const pcm = downsampleToPcm16(input, ctx.sampleRate, 16000);
       this.pcmQueue.push(pcm);
@@ -266,17 +449,20 @@ export class LiveCaptionClient {
     };
 
     source.connect(proc);
-    proc.connect(ctx.destination);
+    proc.connect(zeroGain);
+    zeroGain.connect(ctx.destination);
   }
 
   private stopMicCapture(): void {
     try {
       this.processor?.disconnect();
+      this.gainNode?.disconnect();
       this.sourceNode?.disconnect();
     } catch {
       /* ignore */
     }
     this.processor = null;
+    this.gainNode = null;
     this.sourceNode = null;
     if (this.audioCtx) {
       void this.audioCtx.close().catch(() => undefined);
@@ -292,17 +478,29 @@ export class LiveCaptionClient {
 
   stop(): void {
     this.closed = true;
+    this.clearReconnectTimer();
     this.stopMicCapture();
     if (this.ws) {
+      const ws = this.ws;
+      this.ws = null;
+      ws.onclose = null;
+      ws.onerror = null;
       try {
-        if (this.ws.readyState === WebSocket.OPEN) {
-          this.ws.send(JSON.stringify({ type: 'caption.flush' }));
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'caption.flush' }));
+          window.setTimeout(() => {
+            try {
+              ws.close(1000, 'user_stopped');
+            } catch {
+              /* ignore */
+            }
+          }, 180);
+        } else {
+          ws.close();
         }
-        this.ws.close();
       } catch {
         /* ignore */
       }
-      this.ws = null;
     }
     this.opts.onStatusChange?.('closed');
   }

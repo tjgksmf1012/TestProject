@@ -12,7 +12,6 @@ import type {
   TracksResponse,
   TypeTally,
 } from './types.ts';
-import type { GithubHealth } from '@lib/github/health.ts';
 import type { CalendarItem } from '@lib/calendar/month.ts';
 import type { ChatChannel, ChatMessage, ReactionChoice } from '@lib/chat/view.ts';
 import type { Task } from '@lib/kanban/board.ts';
@@ -90,9 +89,9 @@ export interface FinalsOut {
 export function useMe() {
   return useQuery({
     queryKey: ['me'],
-    queryFn: async (): Promise<Me | null> => {
+    queryFn: async ({ signal }): Promise<Me | null> => {
       try {
-        return await api.get<Me>('/api/auth/me');
+        return await api.get<Me>('/api/auth/me', signal);
       } catch (e) {
         if (e instanceof ApiError && e.status === 401) return null;
         throw e;
@@ -107,7 +106,7 @@ export function useMe() {
 export function useProjects(enabled = true) {
   return useQuery({
     queryKey: ['projects'],
-    queryFn: () => api.get<ProjectSummary[]>('/api/projects'),
+    queryFn: ({ signal }) => api.get<ProjectSummary[]>('/api/projects', signal),
     staleTime: 60_000,
     enabled,
   });
@@ -116,7 +115,7 @@ export function useProjects(enabled = true) {
 export function useMeetings(projectId: number | undefined) {
   return useQuery({
     queryKey: ['projects', projectId, 'meetings'],
-    queryFn: () => api.get<MeetingSummary[]>(`/api/projects/${projectId}/meetings`),
+    queryFn: ({ signal }) => api.get<MeetingSummary[]>(`/api/projects/${projectId}/meetings`, signal),
     enabled: positiveId(projectId),
   });
 }
@@ -124,7 +123,7 @@ export function useMeetings(projectId: number | undefined) {
 export function useMembers(projectId: number | undefined) {
   return useQuery({
     queryKey: ['projects', projectId, 'members'],
-    queryFn: () => api.get<Member[]>(`/api/projects/${projectId}/members`),
+    queryFn: ({ signal }) => api.get<Member[]>(`/api/projects/${projectId}/members`, signal),
     staleTime: 60_000,
     enabled: positiveId(projectId),
   });
@@ -133,7 +132,7 @@ export function useMembers(projectId: number | undefined) {
 export function useContributions(projectId: number | undefined) {
   return useQuery({
     queryKey: ['projects', projectId, 'contributions'],
-    queryFn: () => api.get<TeamScore>(`/api/projects/${projectId}/contributions`),
+    queryFn: ({ signal }) => api.get<TeamScore>(`/api/projects/${projectId}/contributions`, signal),
     enabled: positiveId(projectId),
   });
 }
@@ -141,7 +140,8 @@ export function useContributions(projectId: number | undefined) {
 export function useFinals(projectId: number | undefined) {
   return useQuery({
     queryKey: ['projects', projectId, 'finals'],
-    queryFn: () => api.get<FinalsOut>(`/api/projects/${projectId}/contributions/final`),
+    queryFn: ({ signal }) =>
+      api.get<FinalsOut>(`/api/projects/${projectId}/contributions/final`, signal),
     enabled: positiveId(projectId),
   });
 }
@@ -149,7 +149,7 @@ export function useFinals(projectId: number | undefined) {
 export function useAnalytics(projectId: number | undefined) {
   return useQuery({
     queryKey: ['projects', projectId, 'analytics'],
-    queryFn: () => api.get<Analytics>(`/api/projects/${projectId}/analytics`),
+    queryFn: ({ signal }) => api.get<Analytics>(`/api/projects/${projectId}/analytics`, signal),
     enabled: positiveId(projectId),
   });
 }
@@ -157,22 +157,23 @@ export function useAnalytics(projectId: number | undefined) {
 export function useUnreadNotifications(projectId: number | undefined) {
   return useQuery({
     queryKey: ['projects', projectId, 'notifications', 'unread'],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const res = await api.get<{ unread?: number; unread_count?: number }>(
         `/api/projects/${projectId}/notifications/unread`,
+        signal,
       );
       const count = res.unread_count ?? res.unread ?? 0;
       return { unread_count: count, unread: count };
     },
     enabled: positiveId(projectId),
-    refetchInterval: 15_000,
+    refetchInterval: 30_000,
   });
 }
 
 export function useChannels(projectId: number | undefined) {
   return useQuery({
     queryKey: ['projects', projectId, 'channels'],
-    queryFn: () => api.get<ChatChannel[]>(`/api/projects/${projectId}/channels`),
+    queryFn: ({ signal }) => api.get<ChatChannel[]>(`/api/projects/${projectId}/channels`, signal),
     enabled: positiveId(projectId),
   });
 }
@@ -180,7 +181,7 @@ export function useChannels(projectId: number | undefined) {
 export function useChatReactions() {
   return useQuery({
     queryKey: ['chat', 'reactions'],
-    queryFn: () => api.get<ReactionChoice[]>('/api/chat/reactions'),
+    queryFn: ({ signal }) => api.get<ReactionChoice[]>('/api/chat/reactions', signal),
     staleTime: Infinity,
   });
 }
@@ -188,7 +189,7 @@ export function useChatReactions() {
 export function useChannelKinds() {
   return useQuery({
     queryKey: ['chat', 'channel-kinds'],
-    queryFn: () => api.get<ChannelKindChoice[]>('/api/chat/channel-kinds'),
+    queryFn: ({ signal }) => api.get<ChannelKindChoice[]>('/api/chat/channel-kinds', signal),
     staleTime: Infinity,
   });
 }
@@ -196,7 +197,8 @@ export function useChannelKinds() {
 export function useChatMentions(projectId: number | undefined) {
   return useQuery({
     queryKey: ['projects', projectId, 'mentions'],
-    queryFn: () => api.get<{ mention_total: number }>(`/api/projects/${projectId}/mentions`),
+    queryFn: ({ signal }) =>
+      api.get<{ mention_total: number }>(`/api/projects/${projectId}/mentions`, signal),
     enabled: positiveId(projectId),
     refetchInterval: 30_000,
   });
@@ -270,7 +272,7 @@ export function useMeetingProgress(
 ) {
   return useQuery({
     queryKey: ['meetings', meetingId, 'progress'],
-    queryFn: () => api.get<MeetingProgress>(`/api/meetings/${meetingId}/progress`),
+    queryFn: ({ signal }) => api.get<MeetingProgress>(`/api/meetings/${meetingId}/progress`, signal),
     enabled: enabled && positiveId(meetingId),
     refetchInterval: refetchMs ?? false,
   });
@@ -332,15 +334,7 @@ export function useDiscardMeeting(meetingId: number | undefined) {
 export function useProject(projectId: number | undefined) {
   return useQuery({
     queryKey: ['projects', projectId, 'detail'],
-    queryFn: () => api.get<ProjectDetail>(`/api/projects/${projectId}`),
-    enabled: positiveId(projectId),
-  });
-}
-
-export function useGithubHealth(projectId: number | undefined) {
-  return useQuery({
-    queryKey: ['projects', projectId, 'github'],
-    queryFn: () => api.get<GithubHealth>(`/api/projects/${projectId}/github`),
+    queryFn: ({ signal }) => api.get<ProjectDetail>(`/api/projects/${projectId}`, signal),
     enabled: positiveId(projectId),
   });
 }
@@ -360,15 +354,6 @@ export function useSettingsMutations(projectId: number | undefined) {
         api.patch<Member>(`/api/projects/${projectId}/members/me`, { role_shares }),
       onSuccess: () => {
         refreshMembers();
-        void queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'contributions'] });
-      },
-    }),
-    saveGithubLogin: useMutation({
-      mutationFn: (github_login: string) =>
-        api.patch<Member>(`/api/projects/${projectId}/members/me/github`, { github_login }),
-      onSuccess: () => {
-        refreshMembers();
-        void queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'github'] });
         void queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'contributions'] });
       },
     }),
@@ -396,10 +381,10 @@ export function useSettingsMutations(projectId: number | undefined) {
       onSuccess: () => {
         refreshProject();
         void queryClient.invalidateQueries({ queryKey: ['projects'], exact: true });
-        void queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'github'] });
         void queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'analytics'] });
         void queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'calendar'] });
         void queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'voiceprint'] });
+        void queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'pre-meeting-brief'] });
       },
     }),
     rotateInvite: useMutation({
@@ -412,9 +397,6 @@ export function useSettingsMutations(projectId: number | undefined) {
           `/api/projects/${projectId}/invite/email`,
           { email },
         ),
-    }),
-    backfill: useMutation({
-      mutationFn: () => api.post<unknown>(`/api/projects/${projectId}/github/backfill`, {}),
     }),
     leave: useMutation({
       mutationFn: () => api.post<void>(`/api/projects/${projectId}/members/me/leave`),
@@ -479,7 +461,7 @@ export function useSettingsMutations(projectId: number | undefined) {
 export function useMeeting(meetingId: number | undefined, refetchMs?: number) {
   return useQuery({
     queryKey: ['meetings', meetingId],
-    queryFn: () => api.get<MeetingDetail>(`/api/meetings/${meetingId}`),
+    queryFn: ({ signal }) => api.get<MeetingDetail>(`/api/meetings/${meetingId}`, signal),
     enabled: positiveId(meetingId),
     refetchInterval: refetchMs ?? false,
   });
@@ -488,7 +470,7 @@ export function useMeeting(meetingId: number | undefined, refetchMs?: number) {
 export function useCandidates(meetingId: number | undefined) {
   return useQuery({
     queryKey: ['meetings', meetingId, 'candidates'],
-    queryFn: () => api.get<Candidate[]>(`/api/meetings/${meetingId}/candidates`),
+    queryFn: ({ signal }) => api.get<Candidate[]>(`/api/meetings/${meetingId}/candidates`, signal),
     enabled: positiveId(meetingId),
   });
 }
@@ -496,7 +478,7 @@ export function useCandidates(meetingId: number | undefined) {
 export function useTimeline(meetingId: number | undefined) {
   return useQuery({
     queryKey: ['meetings', meetingId, 'timeline'],
-    queryFn: () => api.get<TimelineResponse>(`/api/meetings/${meetingId}/timeline`),
+    queryFn: ({ signal }) => api.get<TimelineResponse>(`/api/meetings/${meetingId}/timeline`, signal),
     enabled: positiveId(meetingId),
   });
 }
@@ -504,15 +486,50 @@ export function useTimeline(meetingId: number | undefined) {
 export function useUtteranceTypes(meetingId: number | undefined) {
   return useQuery({
     queryKey: ['meetings', meetingId, 'utterance-types'],
-    queryFn: () => api.get<TypeTally>(`/api/meetings/${meetingId}/utterance-types`),
+    queryFn: ({ signal }) => api.get<TypeTally>(`/api/meetings/${meetingId}/utterance-types`, signal),
     enabled: positiveId(meetingId),
+  });
+}
+
+export interface SemanticInefficiencySignal {
+  kind: string;
+  kind_ko: string;
+  severity: string;
+  score: number;
+  method: 'semantic' | 'rule' | string;
+  utterance_ids: number[];
+  detail: string;
+}
+
+export interface SemanticInefficiencyResult {
+  meeting_id: number;
+  engine: string;
+  signal_count: number;
+  signals: SemanticInefficiencySignal[];
+  latency_ms: number;
+}
+
+export function useMeetingSemanticInefficiencies(
+  meetingId: number | undefined,
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: ['meetings', meetingId, 'inefficiencies', 'semantic'],
+    queryFn: ({ signal }) =>
+      api.get<SemanticInefficiencyResult>(
+        `/api/meetings/${meetingId}/inefficiencies/semantic`,
+        signal,
+      ),
+    enabled: enabled && positiveId(meetingId),
+    staleTime: 120_000,
+    retry: false,
   });
 }
 
 export function useSpeaking(meetingId: number | undefined) {
   return useQuery({
     queryKey: ['meetings', meetingId, 'speaking'],
-    queryFn: () => api.get<Speaking>(`/api/meetings/${meetingId}/speaking`),
+    queryFn: ({ signal }) => api.get<Speaking>(`/api/meetings/${meetingId}/speaking`, signal),
     enabled: positiveId(meetingId),
   });
 }
@@ -520,7 +537,7 @@ export function useSpeaking(meetingId: number | undefined) {
 export function useMeetingMembers(meetingId: number | undefined) {
   return useQuery({
     queryKey: ['meetings', meetingId, 'members'],
-    queryFn: () => api.get<Member[]>(`/api/meetings/${meetingId}/members`),
+    queryFn: ({ signal }) => api.get<Member[]>(`/api/meetings/${meetingId}/members`, signal),
     enabled: positiveId(meetingId),
   });
 }
@@ -539,7 +556,8 @@ export function useSubmitReview(meetingId: number | undefined) {
           q.queryKey[2] === 'tasks' ||
           q.queryKey[2] === 'meetings' ||
           q.queryKey[2] === 'contributions' ||
-          q.queryKey[2] === 'analytics',
+          q.queryKey[2] === 'analytics' ||
+          q.queryKey[2] === 'pre-meeting-brief',
       });
     },
   });
@@ -569,7 +587,7 @@ export function useCreateCandidate(meetingId: number | undefined) {
 export function useTasks(projectId: number | undefined) {
   return useQuery({
     queryKey: ['projects', projectId, 'tasks'],
-    queryFn: () => api.get<TaskBoard>(`/api/projects/${projectId}/tasks`),
+    queryFn: ({ signal }) => api.get<TaskBoard>(`/api/projects/${projectId}/tasks`, signal),
     enabled: positiveId(projectId),
   });
 }
@@ -582,6 +600,7 @@ export function useTaskMutations(projectId: number | undefined) {
     void queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'contributions'] });
     void queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'calendar'] });
     void queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'notifications'] });
+    void queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'pre-meeting-brief'] });
     void queryClient.invalidateQueries({ queryKey: ['projects'], exact: true });
   };
   return {
@@ -667,7 +686,7 @@ export interface ConsentResponse {
 export function useConsent(meetingId: number | undefined, refetchMs?: number) {
   return useQuery({
     queryKey: ['meetings', meetingId, 'consent'],
-    queryFn: () => api.get<ConsentResponse>(`/api/meetings/${meetingId}/consent`),
+    queryFn: ({ signal }) => api.get<ConsentResponse>(`/api/meetings/${meetingId}/consent`, signal),
     enabled: positiveId(meetingId),
     refetchInterval: refetchMs ?? false,
   });
@@ -709,7 +728,7 @@ export function useLobbyMutations(meetingId: number | undefined) {
 export function useTracks(meetingId: number | undefined, refetchMs?: number) {
   return useQuery({
     queryKey: ['meetings', meetingId, 'tracks'],
-    queryFn: () => api.get<TracksResponse>(`/api/meetings/${meetingId}/tracks`),
+    queryFn: ({ signal }) => api.get<TracksResponse>(`/api/meetings/${meetingId}/tracks`, signal),
     enabled: positiveId(meetingId),
     refetchInterval: refetchMs ?? false,
   });
@@ -757,8 +776,15 @@ export function useUtteranceMutations(meetingId: number) {
 export function useVoiceprint(projectId: number | undefined, enabled = true) {
   return useQuery({
     queryKey: ['projects', projectId, 'voiceprint'],
-    queryFn: () => api.get<{ enrolled: boolean; has_stored_data: boolean; supported: boolean; dimension: number; message: string }>(`/api/projects/${projectId}/me/voiceprint`),
-    enabled: projectId !== undefined && enabled,
+    queryFn: ({ signal }) =>
+      api.get<{
+        enrolled: boolean;
+        has_stored_data: boolean;
+        supported: boolean;
+        dimension: number;
+        message: string;
+      }>(`/api/projects/${projectId}/me/voiceprint`, signal),
+    enabled: positiveId(projectId) && enabled,
   });
 }
 
@@ -845,16 +871,21 @@ export interface ChatTaskDraftResult {
 
 export function useSemanticQaMutation(projectId: number | undefined) {
   return useMutation({
-    mutationFn: (payload: { question: string; top_k?: number }) =>
-      api.post<SemanticQaResult>(`/api/projects/${projectId}/search/qa`, payload),
+    mutationFn: (payload: { question: string; top_k?: number; signal?: AbortSignal }) =>
+      api.post<SemanticQaResult>(
+        `/api/projects/${projectId}/search/qa`,
+        { question: payload.question, ...(payload.top_k ? { top_k: payload.top_k } : {}) },
+        payload.signal,
+      ),
   });
 }
 
 export function usePreMeetingBrief(projectId: number | undefined) {
   return useQuery({
-    queryKey: ['pre-meeting-brief', projectId],
-    queryFn: () => api.get<PreMeetingBrief>(`/api/projects/${projectId}/pre-meeting-brief`),
-    enabled: projectId !== undefined && projectId > 0,
+    queryKey: ['projects', projectId, 'pre-meeting-brief'],
+    queryFn: ({ signal }) =>
+      api.get<PreMeetingBrief>(`/api/projects/${projectId}/pre-meeting-brief`, signal),
+    enabled: positiveId(projectId),
     staleTime: 60_000,
   });
 }
@@ -881,12 +912,12 @@ export interface ChatMessageSearchHit {
 
 export function useProjectSearch(projectId: number | undefined, query: string) {
   const trimmed = query.trim();
-  const enabled = projectId !== undefined && canSearch(trimmed, null);
+  const enabled = positiveId(projectId) && canSearch(trimmed, null);
   return useQuery({
     queryKey: ['projects', projectId, 'search', trimmed],
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const qs = new URLSearchParams({ q: trimmed });
-      return api.get<Hit[]>(`/api/projects/${projectId}/search?${qs.toString()}`);
+      return api.get<Hit[]>(`/api/projects/${projectId}/search?${qs.toString()}`, signal);
     },
     enabled,
     staleTime: 15_000,
@@ -895,12 +926,15 @@ export function useProjectSearch(projectId: number | undefined, query: string) {
 
 export function useChatMessageSearch(projectId: number | undefined, query: string) {
   const trimmed = query.trim();
-  const enabled = projectId !== undefined && canSearch(trimmed, null);
+  const enabled = positiveId(projectId) && canSearch(trimmed, null);
   return useQuery({
     queryKey: ['projects', projectId, 'messages', 'search', trimmed],
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const qs = new URLSearchParams({ q: trimmed });
-      return api.get<ChatMessageSearchHit[]>(`/api/projects/${projectId}/messages/search?${qs.toString()}`);
+      return api.get<ChatMessageSearchHit[]>(
+        `/api/projects/${projectId}/messages/search?${qs.toString()}`,
+        signal,
+      );
     },
     enabled,
     staleTime: 15_000,
@@ -910,8 +944,8 @@ export function useChatMessageSearch(projectId: number | undefined, query: strin
 export function useNotifications(projectId: number | undefined) {
   return useQuery({
     queryKey: ['projects', projectId, 'notifications', 'list'],
-    queryFn: () => api.get<Notice[]>(`/api/projects/${projectId}/notifications`),
-    enabled: projectId !== undefined,
+    queryFn: ({ signal }) => api.get<Notice[]>(`/api/projects/${projectId}/notifications`, signal),
+    enabled: positiveId(projectId),
   });
 }
 
@@ -973,7 +1007,8 @@ export function useMarkNotificationsRead(projectId: number | undefined) {
         queryClient.setQueryData(['projects', projectId, 'notifications', 'unread'], ctx.prevUnread);
       }
     },
-    onSuccess: (res, variables) => {
+    onSuccess: (_res, variables) => {
+      // onMutate 에서 이미 낙관적 차감을 수행했으므로 여기서는 이중 차감하지 않고 서버 값으로 동기화한다 (FE-008).
       if (variables.all_unread) {
         queryClient.setQueryData(['projects', projectId, 'notifications', 'unread'], {
           unread_count: 0,
@@ -985,13 +1020,6 @@ export function useMarkNotificationsRead(projectId: number | undefined) {
         );
       } else {
         const ids = new Set(variables.notification_ids);
-        queryClient.setQueryData<{ unread_count: number; unread?: number }>(
-          ['projects', projectId, 'notifications', 'unread'],
-          (old) => {
-            const next = Math.max(0, (old?.unread_count ?? 0) - res.marked);
-            return { unread_count: next, unread: next };
-          },
-        );
         queryClient.setQueryData<Notice[]>(
           ['projects', projectId, 'notifications', 'list'],
           (old) =>
@@ -1018,16 +1046,16 @@ export interface ReportDetail {
 export function useReports(projectId: number | undefined) {
   return useQuery({
     queryKey: ['projects', projectId, 'reports'],
-    queryFn: () => api.get<ReportSummary[]>(`/api/projects/${projectId}/reports`),
-    enabled: projectId !== undefined,
+    queryFn: ({ signal }) => api.get<ReportSummary[]>(`/api/projects/${projectId}/reports`, signal),
+    enabled: positiveId(projectId),
   });
 }
 
 export function useReportDetail(reportId: number | null | undefined) {
   return useQuery({
     queryKey: ['reports', reportId],
-    queryFn: () => api.get<ReportDetail>(`/api/reports/${reportId}`),
-    enabled: reportId !== null && reportId !== undefined,
+    queryFn: ({ signal }) => api.get<ReportDetail>(`/api/reports/${reportId}`, signal),
+    enabled: positiveId(reportId),
   });
 }
 
@@ -1166,9 +1194,9 @@ export function useCalendar(
 ) {
   return useQuery({
     queryKey: ['projects', projectId, 'calendar', since, until],
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const qs = new URLSearchParams({ since, until });
-      return api.get<CalendarItem[]>(`/api/projects/${projectId}/calendar?${qs.toString()}`);
+      return api.get<CalendarItem[]>(`/api/projects/${projectId}/calendar?${qs.toString()}`, signal);
     },
     enabled: positiveId(projectId),
     placeholderData: keepPreviousData,
@@ -1180,6 +1208,7 @@ export function useScheduleMutations(projectId: number | undefined) {
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'calendar'] });
     void queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'meetings'] });
+    void queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'pre-meeting-brief'] });
     void queryClient.invalidateQueries({ queryKey: ['projects'], exact: true });
   };
   return {
@@ -1204,10 +1233,10 @@ export function useScheduleMutations(projectId: number | undefined) {
 export function useActivity(projectId: number | undefined, limit = 100, beforeId?: number) {
   return useQuery({
     queryKey: ['projects', projectId, 'activity', limit, beforeId ?? null],
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const qs = new URLSearchParams({ limit: String(limit) });
       if (positiveId(beforeId)) qs.set('before_id', String(beforeId));
-      return api.get<ActivityEntry[]>(`/api/projects/${projectId}/activity?${qs.toString()}`);
+      return api.get<ActivityEntry[]>(`/api/projects/${projectId}/activity?${qs.toString()}`, signal);
     },
     enabled: positiveId(projectId),
   });
@@ -1218,17 +1247,17 @@ export function useFilteredProjectSearch(
   params: { q: string; assignee: string; status: string } | null,
 ) {
   const enabled =
-    projectId !== undefined &&
+    positiveId(projectId) &&
     params !== null &&
     canSearch(params.q, { assignee: params.assignee, status: params.status });
   return useQuery({
     queryKey: ['projects', projectId, 'search-page', params],
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const qs = new URLSearchParams();
       if (params!.q.trim() !== '') qs.set('q', params!.q.trim());
       if (params!.assignee !== '') qs.set('assignee_id', params!.assignee);
       if (params!.status !== '') qs.set('status', params!.status);
-      return api.get<Hit[]>(`/api/projects/${projectId}/search?${qs.toString()}`);
+      return api.get<Hit[]>(`/api/projects/${projectId}/search?${qs.toString()}`, signal);
     },
     enabled,
     staleTime: 15_000,

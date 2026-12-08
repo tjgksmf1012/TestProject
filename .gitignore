@@ -75,8 +75,6 @@ checkpoints/
 /var/
 data/audio/
 *.wav
-# 독립 AI Showcase 시연용 합성 샘플 오디오(개인정보 아님)는 추적 허용 (QA-P2-04).
-!/showcase/backend/samples/*.wav
 *.mp3
 *.m4a
 *.opus

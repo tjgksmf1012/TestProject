@@ -32,24 +32,26 @@ export default function Chat() {
         </span>
       }
       actions={
-        <div className="tf-row-actions">
-          <button
-            type="button"
-            className="btn btn--ghost btn--sm"
-            aria-expanded={showSearch}
-            onClick={() => setShowSearch((v) => !v)}
-          >
-            {showSearch ? '검색 닫기' : '대화 찾기'}
-          </button>
-          <button
-            type="button"
-            className="btn btn--primary btn--sm"
-            aria-expanded={showCreateChannel}
-            onClick={() => setShowCreateChannel((v) => !v)}
-          >
-            {showCreateChannel ? '채널 추가 닫기' : '+ 채널 만들기'}
-          </button>
-        </div>
+        pid !== undefined && !projectsQuery.isError ? (
+          <div className="tf-row-actions">
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              aria-expanded={showSearch}
+              onClick={() => setShowSearch((v) => !v)}
+            >
+              {showSearch ? '검색 닫기' : '대화 찾기'}
+            </button>
+            <button
+              type="button"
+              className="btn btn--primary btn--sm"
+              aria-expanded={showCreateChannel}
+              onClick={() => setShowCreateChannel((v) => !v)}
+            >
+              {showCreateChannel ? '채널 추가 닫기' : '+ 채널 만들기'}
+            </button>
+          </div>
+        ) : undefined
       }
     >
       {projectsQuery.isError && (

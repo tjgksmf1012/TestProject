@@ -331,6 +331,10 @@ export function SettingsModal({
 
   const applyTheme = (next: 'light' | 'dark') => {
     document.documentElement.dataset.theme = next;
+    const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.content = next === 'dark' ? '#111827' : '#ffffff';
+    }
     setTheme(next);
     setError(null);
     try {
@@ -417,6 +421,9 @@ export function SettingsModal({
                   onClick={() => {
                     stopMicCheck();
                     setTab(key);
+                    setCurrentPassword('');
+                    setNewPassword('');
+                    setEditingPw(false);
                     setError(null);
                     setNote(null);
                   }}
@@ -438,6 +445,9 @@ export function SettingsModal({
                           ? SETTINGS_TABS[2]
                           : SETTINGS_TABS[(index + step) % 3]!;
                     setTab(next);
+                    setCurrentPassword('');
+                    setNewPassword('');
+                    setEditingPw(false);
                     setError(null);
                     setNote(null);
                     document.getElementById(`settings-tab-${next}`)?.focus();
@@ -596,7 +606,7 @@ export function SettingsModal({
                     <div className="dc-toggle-row">
                       <div>
                         <div className="dc-r-title">브라우저 잡음 억제</div>
-                        <div className="dc-r-sub">마이크 점검 시 브라우저 WebAudio 잡음 억제를 켭니다</div>
+                        <div className="dc-r-sub">마이크 점검 시 주변 잡음을 줄입니다</div>
                       </div>
                       <button
                         type="button"
@@ -631,7 +641,7 @@ export function SettingsModal({
                       <div>
                         <div className="dc-r-title">회의 녹음 자동 동의</div>
                         <div className="dc-r-sub">
-                          켜면 회의실 입장 시 녹음·전사 동의를 자동으로 제출합니다 (언제든 끌 수 있습니다)
+                          켜면 회의실 입장 시 녹음·텍스트 변환 동의를 자동으로 제출합니다 (언제든 끌 수 있습니다)
                         </div>
                       </div>
                       <button
@@ -661,23 +671,23 @@ export function SettingsModal({
                           <div>
                             <div className="dc-r-title">발언자 구분 방식</div>
                             <div className="dc-r-sub">
-                              온라인 통화는 각자 기기 트랙으로 화자가 자동 확정되며, 오프라인 대면 회의는 개인 성문 저장 없이 목소리 흐름만으로 사람 1·사람 2…로 분류합니다.
+                              온라인 통화는 각자 기기 녹음으로 발언자가 자동 확정되며, 대면 회의는 개인 목소리 정보 저장 없이 목소리 흐름만으로 사람 1·사람 2…로 분류합니다.
                             </div>
                           </div>
                         </div>
-                        <span className="dc-badge">성문 미수집</span>
+                        <span className="dc-badge">목소리 정보 미수집</span>
                       </div>
 
                       {voiceprint.isError && (
                         <div className="dc-problem">
-                          <Problem>이전 성문 저장 상태를 확인하지 못했습니다.</Problem>
+                          <Problem>이전 목소리 정보 저장 상태를 확인하지 못했습니다.</Problem>
                         </div>
                       )}
 
                       {voiceprint.data?.has_stored_data && (
                         <div className="dc-voiceid-foot">
                           <span className="dc-r-sub">
-                            이 프로젝트에 예전에 저장된 성문 데이터가 남아 있습니다.
+                            이 프로젝트에 예전에 저장된 목소리 특징 자료가 남아 있습니다.
                           </span>
                           <button
                             type="button"
@@ -686,7 +696,7 @@ export function SettingsModal({
                             onClick={async () => {
                               const ok = await confirmAction({
                                 title: '이전 음성 데이터 삭제',
-                                message: '이 프로젝트에 예전에 저장된 내 음성 특징 데이터만 삭제할까요?',
+                                message: '이 프로젝트에 예전에 저장된 내 목소리 특징 자료만 삭제할까요?',
                                 confirmLabel: '삭제',
                                 tone: 'danger',
                               });
@@ -697,13 +707,13 @@ export function SettingsModal({
                               setNote(null);
                               try {
                                 await deleteVoiceprint.mutateAsync();
-                                setNote('저장된 성문을 삭제했습니다.');
+                                setNote('저장된 목소리 특징 자료를 삭제했습니다.');
                               } catch (value) {
                                 setError(apiFailureText(value));
                               }
                             }}
                           >
-                            이전에 저장한 내 성문 삭제
+                            이전에 저장한 내 목소리 정보 삭제
                           </button>
                         </div>
                       )}
@@ -857,7 +867,7 @@ export function SettingsModal({
                         <div>
                           <div className="dc-r-title">소셜 로그인</div>
                           <div className="dc-r-sub">
-                            Google 계정 OAuth 2.0 로그인을 로그인 화면에서 바로 이용할 수 있습니다.
+                            Google 계정 로그인을 로그인 화면에서 바로 이용할 수 있습니다.
                           </div>
                         </div>
                       </div>

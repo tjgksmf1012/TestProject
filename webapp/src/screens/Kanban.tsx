@@ -127,7 +127,7 @@ function Card({
       aria-label={`${task.title} — ${describeStatus(task.status)}. 1~${statuses.length} 키로 이동`}
     >
       <div className="kcard__top">
-        <span className="kcard__marker num">{task.marker}</span>
+        <span className="kcard__marker num">{task.marker.replace(/^TASK-/, '#')}</span>
         {showsBadge(task.priority) && (
           <span className={`kprio kprio--${priorityTone(task.priority)}`}>
             {describePriority(task.priority)}
@@ -187,7 +187,7 @@ function Card({
                 className="menu__item"
                 onSelect={() => onEdit(task)}
               >
-                ✏️ 제목·마감 수정
+                <span aria-hidden="true">✏️</span> 제목·마감 수정
               </Menu.Item>
               <div className="menu__sep" />
               <Menu.Item
@@ -237,8 +237,8 @@ function Card({
           const detailText = blockers
             .map((b) =>
               b.ref
-                ? `${b.ref.marker} ${b.ref.title} (${describeStatus(b.ref.status)})`
-                : `TASK-${b.id}`,
+                ? `${b.ref.marker.replace(/^TASK-/, '#')} ${b.ref.title} (${describeStatus(b.ref.status)})`
+                : `#${b.id}`,
             )
             .join(' · ');
           return (
@@ -247,14 +247,15 @@ function Card({
               title={detailText}
             >
               {waiting.length > 0
-                ? `대기 선행 ${waiting.map((b) => b.ref?.marker ?? `TASK-${b.id}`).join(', ')}`
+                ? `대기 선행 ${waiting.map((b) => b.ref?.marker.replace(/^TASK-/, '#') ?? `#${b.id}`).join(', ')}`
                 : `선행 완료 (${blockers.length}건)`}
             </span>
           );
         })()}
       </div>
+      {(task.origin !== null || (task.github ?? []).length > 0) && (
       <div className="kcard__foot">
-        {task.origin !== null ? (
+        {task.origin !== null && (
           <Chain
             links={[
               {
@@ -265,10 +266,6 @@ function Card({
               },
             ]}
           />
-        ) : (
-          <span className="t11 faint" title={unknownOriginNote()}>
-            직접 추가
-          </span>
         )}
         {task.origin !== null && onPreviewEvidence && (
           <button
@@ -280,10 +277,10 @@ function Card({
               onPreviewEvidence(task);
             }}
           >
-            🔍 미리보기
+            <span aria-hidden="true">🔍</span> 미리보기
           </button>
         )}
-        {Boolean(0) && (task.github ?? []).length > 0 && (() => {
+        {(task.github ?? []).length > 0 && (() => {
           const linkHint = describeLinkState(task);
           void linkHint;
           const sortedPulls = sortLinks(task.github);
@@ -298,7 +295,7 @@ function Card({
                   target="_blank"
                   rel="noopener noreferrer"
                   className="kcard__pr-link num"
-                  title={`${describePull(first)} — GitHub에서 PR 열기`}
+                  title={`${describePull(first)} — PR 열기`}
                   onClick={(e) => e.stopPropagation()}
                 >
                   ↗ {first.number !== null ? `#${first.number}` : first.repo}
@@ -317,6 +314,7 @@ function Card({
           );
         })()}
       </div>
+      )}
     </article>
   );
 }
@@ -614,7 +612,9 @@ export default function Kanban() {
       editAssignees.length !== editingTask.assignee_ids.length ||
       editAssignees.some((id) => !editingTask.assignee_ids.includes(id));
     try {
-      await patchTask.mutateAsync({ taskId: editingTask.id, patch });
+      const updated = await patchTask.mutateAsync({ taskId: editingTask.id, patch });
+      // FE-014: 1단계 저장 성공 후 2단계(담당자) 실패 시 재시도에서 오래된 스냅샷을 쓰지 않도록 동기화
+      setEditingTask((prev) => (prev ? { ...prev, ...updated } : prev));
       if (assigneesChanged) {
         await setAssignees.mutateAsync({ taskId: editingTask.id, userIds: editAssignees });
       }
@@ -631,14 +631,14 @@ export default function Kanban() {
       actions={
         cannotLoad === null && board.isSuccess ? (
           <div className="kboard-actions">
-            <div style={{ minWidth: '154px' }}>
+            <div style={{ minWidth: '176px' }}>
               <DiscordSelect
                 compact
                 ariaLabel="담당자별 필터"
                 value={selectedAssignee !== null ? String(selectedAssignee) : ''}
                 onChange={(val) => setSelectedAssignee(val ? Number(val) : null)}
                 options={[
-                  { value: '', label: `전체 담당자 (${tasks.length})` },
+                  { value: '', label: `담당자: 전체 (업무 ${tasks.length}건)` },
                   ...people.map((p) => {
                     const count = tasks.filter((t) => t.assignee_ids.includes(p.user_id)).length;
                     return {
@@ -728,7 +728,7 @@ export default function Kanban() {
             className="input input--sm"
             style={{ width: '160px', marginLeft: 'auto' }}
             aria-label="업무 제목·번호 필터"
-            placeholder="제목·TASK 검색"
+            placeholder="제목·번호 검색"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
           />
@@ -916,7 +916,7 @@ export default function Kanban() {
           그 자리에서 「대상이 없습니다 — 정하는 사이에 지워졌을 수
           있습니다」라고 말합니다. 화면 넷 중 셋은 진작 그 어휘를 쓰고
           있었고 칸반만 빠져 있었습니다 (실패 ②). */}
-      {failed !== null && (
+      {failed !== null && editingTask === null && !showCreateModal && (
         <div style={{ padding: '0 var(--sp-6) var(--sp-4)' }}>
           <Problem>{describeActionFailure(failed.what, failed.status, failed.detail)}</Problem>
         </div>
@@ -1132,10 +1132,10 @@ export default function Kanban() {
           <Dialog.Overlay className="dialog-backdrop" />
           <Dialog.Content className="dialog" aria-label="회의 근거 미리보기">
             <Dialog.Title className="sec__title" style={{ margin: '0 0 14px', fontSize: '16px', fontWeight: 600 }}>
-              📌 회의 근거 및 맥락 미리보기
+              <span aria-hidden="true">📌</span> 회의 근거 및 맥락 미리보기
             </Dialog.Title>
             <Dialog.Description className="visually-hidden">
-              이 업무의 출처 회의와 근거 발화 원문을 확인합니다.
+              이 업무의 출처 회의와 근거 발언 원문을 확인합니다.
             </Dialog.Description>
             {previewEvidenceTask && previewEvidenceTask.origin && (() => {
               const targetIds = new Set(previewEvidenceTask.origin.evidence_utterance_ids);
@@ -1148,7 +1148,7 @@ export default function Kanban() {
               return (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 <div style={{ background: 'var(--c-sunken)', padding: '12px', borderRadius: 'var(--r-md)', border: '1px solid var(--c-line)' }}>
-                  <span className="t12 faint">업무명 ({previewEvidenceTask.marker})</span>
+                  <span className="t12 faint">업무명 ({previewEvidenceTask.marker.replace(/^TASK-/, '#')})</span>
                   <p style={{ margin: '4px 0 0 0', fontWeight: 600, fontSize: '14px' }}>
                     {previewEvidenceTask.title}
                   </p>
@@ -1163,7 +1163,7 @@ export default function Kanban() {
                     {meetingLabel(previewEvidenceTask.origin.meeting_title, previewEvidenceTask.origin.meeting_id)}
                   </strong>
                   <span className="t12 muted">
-                    근거 발화 {previewEvidenceTask.origin.evidence_utterance_ids.length}건
+                    근거 발언 {previewEvidenceTask.origin.evidence_utterance_ids.length}건
                     {' · '}
                     {previewEvidenceTask.origin.evidence_utterance_ids.map((id) => `#${id}`).join(', ')}
                   </span>
@@ -1171,29 +1171,29 @@ export default function Kanban() {
 
                 <div style={{ background: 'var(--c-surface)', padding: '12px', borderRadius: 'var(--r-md)', border: '1px solid var(--c-line)', display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '220px', overflowY: 'auto' }}>
                   <span className="t12" style={{ color: 'var(--c-evidence)', fontWeight: 600 }}>
-                    근거 발화 원문
+                    근거 발언 원문
                   </span>
                   {previewTimeline.isPending && (
-                    <p className="t12 muted" style={{ margin: 0 }}>발화 내용을 불러오는 중입니다…</p>
+                    <p className="t12 muted" style={{ margin: 0 }}>발언 내용을 불러오는 중입니다…</p>
                   )}
                   {previewTimeline.isError && (
                     <Problem>
                       {describeLoadFailure(
-                        '발화 원문',
+                        '발언 원문',
                         previewTimeline.error instanceof ApiError ? previewTimeline.error.status : null,
                       )}
                     </Problem>
                   )}
                   {previewTimeline.isSuccess && evidenceRows.length === 0 && (
                     <p className="t12 muted" style={{ margin: 0 }}>
-                      연결된 발화 원문을 찾지 못했습니다 — 아래 링크에서 전체 회의록을 확인하세요.
+                      연결된 발언 원문을 찾지 못했습니다 — 아래 링크에서 전체 회의록을 확인하세요.
                     </p>
                   )}
                   {evidenceRows.map((row) => (
                     <div key={row.view.id} className="tf-preview-utterance">
                       <div className="tf-preview-utterance__head">
                         <span className="num">{row.view.at}</span>
-                        <strong>{row.view.speaker ?? '미확인 화자'}</strong>
+                        <strong>{row.view.speaker ?? '미확인 발언자'}</strong>
                         <span className="t12 faint num">#{row.view.id}</span>
                       </div>
                       <p className="t13" style={{ margin: '4px 0 0 0', lineHeight: 1.5 }}>{row.view.text}</p>
@@ -1355,7 +1355,7 @@ export default function Kanban() {
               </div>
               {editingTask !== null && (editDeadline || null) !== (editingTask.deadline ?? null) && (
                 <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '13px' }}>
-                  <span>마감일 변경 사유 (선택 — 감사 로그에 기록)</span>
+                  <span>마감일 변경 사유 (선택 — 활동 기록에 남김)</span>
                   <input
                     type="text"
                     className="input"

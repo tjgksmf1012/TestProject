@@ -98,10 +98,15 @@ function RoleSection({ mine, save }: { mine: Member | undefined; save: ReturnTyp
     }),
   );
   const rawProblem = problemWith(shares);
-  const pctSum = Math.round(sumOf(shares) * 100);
+  const pctSumRaw = Number((sumOf(shares) * 100).toFixed(1));
+  const pctSumLabel = Number.isFinite(pctSumRaw)
+    ? pctSumRaw % 1 === 0
+      ? String(pctSumRaw)
+      : pctSumRaw.toFixed(1)
+    : '—';
   const problem =
     rawProblem !== null && rawProblem.includes('합이 1')
-      ? `역할 비중 합계가 100%여야 합니다 (현재 ${pctSum}%)`
+      ? `역할 비중 합계가 100%여야 합니다 (현재 ${pctSumLabel}%)`
       : rawProblem;
   const dirty = edited !== null;
   const roleBlocked = whyCannotSave({ problem, dirty, saving: save.isPending });
@@ -133,7 +138,7 @@ function RoleSection({ mine, save }: { mine: Member | undefined; save: ReturnTyp
       ))}
       <div className="rolerow rolerow--sum">
         <span>합계</span>
-        <span className="num">{Number.isFinite(pctSum) ? `${pctSum}%` : '—'}</span>
+        <span className="num">{Number.isFinite(pctSumRaw) ? `${pctSumLabel}%` : '—'}</span>
         <span className="rolerow__hint">현재 {roleSummary(mine?.role_shares) ?? '미정'}</span>
       </div>
       <div className="sec__row" style={{ marginTop: 'var(--sp-5)' }}>
@@ -1003,7 +1008,7 @@ function DangerSection({ revoke }: { revoke: ReturnType<typeof useSettingsMutati
           <strong className="t13">회의 녹음 자동 동의 (이 브라우저)</strong>
           <p className="t12 muted" style={{ margin: '2px 0 0' }}>
             {autoConsent
-              ? '현재 켜져 있습니다 — 회의실 입장 시 녹음·전사 동의가 자동으로 제출됩니다.'
+              ? '현재 켜져 있습니다 — 회의실 입장 시 녹음·텍스트 변환 동의가 자동으로 제출됩니다.'
               : '꺼져 있습니다 — 매 회의마다 직접 녹음 동의를 확인합니다.'}
           </p>
         </div>
@@ -1135,7 +1140,14 @@ export default function Settings() {
 
   return (
     <AppShell
-      title={project.data?.title ?? '설정'}
+      title="설정"
+      meta={
+        project.data?.title ? (
+          <span className="meta-chips">
+            <span className="meta-chip">{project.data.title}</span>
+          </span>
+        ) : undefined
+      }
       docTitle={project.data?.title ? `설정 · ${project.data.title}` : '설정'}
       projectId={projectId}
     >
@@ -1157,13 +1169,17 @@ export default function Settings() {
               ))}
             </span>
           ))}
-          <NavLink
-            to={projectId !== undefined ? `/project/${projectId}/settings/danger` : '/'}
-            className="tabs__item tabs__item--danger"
-            aria-current={section === 'danger' ? 'page' : undefined}
-          >
-            내 녹음 지우기
-          </NavLink>
+          <span className="tabs__group" role="group" aria-label="개인정보">
+            <span className="tabs__sep" aria-hidden="true" />
+            <NavLink
+              to={projectId !== undefined ? `/project/${projectId}/settings/danger` : '/'}
+              className="tabs__item tabs__item--danger"
+              title="개인정보 · 내 녹음 지우기"
+              aria-current={section === 'danger' ? 'page' : undefined}
+            >
+              내 녹음 지우기
+            </NavLink>
+          </span>
         </nav>
         <section className="pane">
           <div className="pane__body">

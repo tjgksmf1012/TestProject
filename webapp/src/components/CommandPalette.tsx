@@ -175,7 +175,7 @@ export function CommandPalette({
               id: 'reports',
               category: '보고서',
               label: '회의록 · 제출용 기여도 보고서',
-              detail: '회의록·주간·최종 보고서 조회, 마크다운(.md) 저장 및 인쇄/PDF 내보내기',
+              detail: '회의록·주간·최종 보고서 조회, 문서 파일 저장 (.md) 및 인쇄/PDF 내보내기',
               run: () =>
                 closeAnd(() => navigate(appSecondaryHref('reports', projectId))),
             },
@@ -251,7 +251,7 @@ export function CommandPalette({
         id: `inline-task-${t.id}`,
         category: '업무',
         label: t.title,
-        detail: `TASK-${t.id} · ${t.status === 'done' ? '완료' : t.status === 'in_progress' ? '진행 중' : t.status === 'review' ? '검토 중' : '할 일'}`,
+        detail: `#${t.id} · ${t.status === 'done' ? '완료' : t.status === 'in_progress' ? '진행 중' : t.status === 'review' ? '검토 중' : '할 일'}`,
         hint: '보드로 이동',
         run: () => {
           suppressRestoreRef.current = true;

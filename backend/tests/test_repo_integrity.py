@@ -3594,6 +3594,7 @@ def test_both_review_screens_ask_for_the_same_meeting_facts() -> None:
     EXCUSED_LEGACY_ONLY: dict[str, str] = {}
     EXCUSED_SPA_ONLY: dict[str, str] = {
         "utterances": "화자 수동 재배정(PATCH)은 리디자인 SPA 검토 화면에서 제공합니다",
+        "inefficiencies": "bge-m3 의미 기반 회의 비효율 탐지는 리디자인 SPA 검토 화면에서 제공합니다",
     }
 
     missing = sorted(legacy - spa - set(EXCUSED_LEGACY_ONLY))

@@ -167,9 +167,7 @@ export function AppShell({ title, docTitle, actions, meta, projectId, children }
     pathname.includes('/contributions') ||
     pathname.includes('/reports') ||
     pathname.includes('/settings') ||
-    pathname.includes('/notifications') ||
-    pathname.includes('/activity') ||
-    pathname.includes('/search');
+    pathname.includes('/activity');
 
   const items = [
     {

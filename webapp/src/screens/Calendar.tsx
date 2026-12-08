@@ -6,7 +6,8 @@ import { Picker } from '../components/Picker.tsx';
 import { Problem } from '../components/Problem.tsx';
 import { confirmAction } from '../components/ConfirmDialog.tsx';
 import { detailOf, statusOf } from '../api/client.ts';
-import { useCalendar, useChannels, useScheduleMutations } from '../api/hooks.ts';
+import { useCalendar, useChannels, usePreMeetingBrief, useScheduleMutations } from '../api/hooks.ts';
+import { PreMeetingBriefCard } from '../components/PreMeetingBriefCard.tsx';
 import {
   appHrefFor,
   canCancelMeeting,
@@ -73,6 +74,7 @@ export default function Calendar() {
 
   const range = useMemo(() => rangeFor(at.year, at.month), [at.year, at.month]);
   const cal = useCalendar(validProjectId, range.since, range.until);
+  const preBrief = usePreMeetingBrief(validProjectId);
   const channelsQuery = useChannels(validProjectId);
   const voiceChannels = useMemo(
     () => (channelsQuery.data ?? []).filter((c) => c.kind === 'voice'),
@@ -93,16 +95,20 @@ export default function Calendar() {
   const cellRefs = useRef(new Map<string, HTMLButtonElement>());
   const pendingFocusEdgeRef = useRef<'first' | 'last' | null>(null);
 
+  const todayRef = useRef(today);
+  todayRef.current = today;
+
+  // FE-011: 자정 롤오버(today 변경) 시 작성 중 폼이 날아가지 않도록 프로젝트 전환 시에만 초기화한다.
   useEffect(() => {
     setPicked(null);
     setEditingId(null);
     setTitle('');
-    setDatePart(today);
+    setDatePart(todayRef.current);
     setTimePart('10:00');
     setVoiceChannelId(null);
     setFormProblem(null);
     setNotice(null);
-  }, [validProjectId, today]);
+  }, [validProjectId]);
 
   const cannotLoad =
     validProjectId === undefined
@@ -210,25 +216,32 @@ export default function Calendar() {
     );
   };
 
+  const cancelBusyRef = useRef(false);
   const handleCancelMeeting = async (meetingId: number, itemTitle: string) => {
-    const ok = await confirmAction({
-      title: '일정 취소',
-      message: cancelMeetingConfirm(itemTitle),
-      confirmLabel: '일정 취소',
-      tone: 'danger',
-    });
-    if (!ok) return;
-    setFormProblem(null);
-    setNotice(null);
-    cancel.mutate(meetingId, {
-      onSuccess: () => {
-        if (editingId === meetingId) resetForm();
-        setNotice('일정을 취소했습니다.');
-      },
-      onError: (err) => {
-        setFormProblem(describeActionFailure('일정 취소', statusOf(err), detailOf(err)));
-      },
-    });
+    if (mutationPending || cancelBusyRef.current) return;
+    cancelBusyRef.current = true;
+    try {
+      const ok = await confirmAction({
+        title: '일정 취소',
+        message: cancelMeetingConfirm(itemTitle),
+        confirmLabel: '일정 취소',
+        tone: 'danger',
+      });
+      if (!ok) return;
+      setFormProblem(null);
+      setNotice(null);
+      cancel.mutate(meetingId, {
+        onSuccess: () => {
+          if (editingId === meetingId) resetForm();
+          setNotice('일정을 취소했습니다.');
+        },
+        onError: (err) => {
+          setFormProblem(describeActionFailure('일정 취소', statusOf(err), detailOf(err)));
+        },
+      });
+    } finally {
+      cancelBusyRef.current = false;
+    }
   };
 
   useEffect(() => {
@@ -310,7 +323,7 @@ export default function Calendar() {
               setPicked(null);
             }}
           >
-            ‹ 지난달
+            <span aria-hidden="true">‹</span> 지난달
           </button>
           <button
             type="button"
@@ -332,7 +345,7 @@ export default function Calendar() {
               setPicked(null);
             }}
           >
-            다음달 ›
+            다음달 <span aria-hidden="true">›</span>
           </button>
           {validProjectId !== undefined && (
             <a
@@ -340,7 +353,7 @@ export default function Calendar() {
               href={`/api/projects/${validProjectId}/calendar.ics`}
               download={`teamflow-project-${validProjectId}.ics`}
             >
-              .ics 내보내기
+              캘린더 파일 저장 (.ics)
             </a>
           )}
         </div>
@@ -415,7 +428,9 @@ export default function Calendar() {
                               {isToday && <span className="tf-cal-cell__today">오늘</span>}
                             </span>
                             {cell.items.length > 0 && (
-                              <span className={`tf-cal-cell__badge num${hasLate ? ' is-late' : ''}`}>
+                              <span
+                                className={`tf-cal-cell__badge num${hasLate && cell.inMonth ? ' is-late' : ''}${cell.inMonth ? '' : ' is-out-badge'}`}
+                              >
                                 {badgeLabel}
                               </span>
                             )}
@@ -452,6 +467,13 @@ export default function Calendar() {
             )}
           </div>
           <div className="pane__body">
+            {validProjectId !== undefined && (
+              <PreMeetingBriefCard
+                projectId={validProjectId}
+                brief={preBrief.data}
+                compact
+              />
+            )}
             {cannotLoad === null && cal.isSuccess && (
               <>
                 {listed.length === 0 ? (
@@ -514,7 +536,7 @@ export default function Calendar() {
                                     titleInputRef.current?.focus();
                                   }}
                                 >
-                                  고치기
+                                  수정
                                 </button>
                                 <button
                                   type="button"
@@ -522,7 +544,7 @@ export default function Calendar() {
                                   disabled={mutationPending}
                                   onClick={() => handleCancelMeeting(thing.meeting_id!, thing.title)}
                                 >
-                                  무르기
+                                  일정 취소
                                 </button>
                               </div>
                             )}
@@ -535,10 +557,10 @@ export default function Calendar() {
 
                 <div className="tf-cal-form-card">
                   <h3 className="sec__title" style={{ marginTop: 0 }}>
-                    {editingId !== null ? '회의 일정 고치기' : '새 회의 일정 잡기'}
+                    {editingId !== null ? '회의 일정 수정' : '새 회의 일정 잡기'}
                   </h3>
                   <p className="t12 muted" style={{ margin: '0 0 var(--sp-3)' }}>
-                    일정을 잡아만 두며 녹음은 시작되지 않습니다. 실제 회의는 로비에서 동의 후 엽니다.
+                    일정만 등록되며 녹음은 회의 시작 시 동의 후 진행됩니다.
                   </p>
                   {formProblem !== null && <Problem>{formProblem}</Problem>}
                   {notice !== null && (
@@ -561,16 +583,22 @@ export default function Calendar() {
                     </label>
                     <div className="tf-cal-form__row">
                       <div className="field" style={{ flex: '1 1 160px' }}>
-                        <span className="field__label">날짜 (팀 달력)</span>
+                        <label className="field__label" htmlFor="cal-meeting-date">
+                          날짜 (팀 달력)
+                        </label>
                         <DatePicker
+                          id="cal-meeting-date"
                           value={datePart}
                           onChange={setDatePart}
                           ariaLabel="회의 날짜"
                         />
                       </div>
                       <div className="field" style={{ flex: '0 0 120px' }}>
-                        <span className="field__label">시각</span>
+                        <label className="field__label" htmlFor="cal-meeting-time">
+                          시각
+                        </label>
                         <Picker
+                          id="cal-meeting-time"
                           value={timePart}
                           allowEmpty={false}
                           onChange={(next) => {
@@ -584,8 +612,11 @@ export default function Calendar() {
                     </div>
                     {editingId === null && voiceChannels.length > 0 && (
                       <div className="field">
-                        <span className="field__label">음성 채널 연결 (선택)</span>
+                        <label className="field__label" htmlFor="cal-voice-channel">
+                          음성 채널 연결 (선택)
+                        </label>
                         <Picker
+                          id="cal-voice-channel"
                           value={voiceChannelId}
                           onChange={setVoiceChannelId}
                           options={voiceChannels.map((c) => ({

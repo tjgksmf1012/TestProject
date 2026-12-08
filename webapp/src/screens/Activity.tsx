@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell.tsx';
 import { Problem } from '../components/Problem.tsx';
@@ -49,15 +49,23 @@ export default function Activity() {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderExhausted, setOlderExhausted] = useState(false);
   const [olderError, setOlderError] = useState<string | null>(null);
+  const olderAbortRef = useRef<AbortController | null>(null);
+  const activeProjectRef = useRef<number | undefined>(validProjectId);
+  activeProjectRef.current = validProjectId;
 
   useEffect(() => {
+    olderAbortRef.current?.abort();
+    olderAbortRef.current = null;
     setFilter('all');
     setKeyword('');
     setOlderEntries([]);
     setLastOlderPageSize(0);
+    setLoadingOlder(false);
     setOlderExhausted(false);
     setOlderError(null);
   }, [validProjectId]);
+
+  useEffect(() => () => olderAbortRef.current?.abort(), []);
 
   const cannotLoad =
     validProjectId === undefined
@@ -80,13 +88,19 @@ export default function Activity() {
 
   const loadOlder = async () => {
     if (validProjectId === undefined || loadingOlder || entries.length === 0) return;
+    const reqProjectId = validProjectId;
     const lastId = entries[entries.length - 1]!.id;
+    olderAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    olderAbortRef.current = ctrl;
     setLoadingOlder(true);
     setOlderError(null);
     try {
       const page = await api.get<ActivityEntry[]>(
-        `/api/projects/${validProjectId}/activity?limit=${PAGE_LIMIT}&before_id=${lastId}`,
+        `/api/projects/${reqProjectId}/activity?limit=${PAGE_LIMIT}&before_id=${lastId}`,
+        ctrl.signal,
       );
+      if (ctrl.signal.aborted || activeProjectRef.current !== reqProjectId) return;
       setLastOlderPageSize(page.length);
       if (page.length < PAGE_LIMIT) setOlderExhausted(true);
       if (page.length > 0) {
@@ -96,9 +110,12 @@ export default function Activity() {
         });
       }
     } catch (err) {
+      if (ctrl.signal.aborted || activeProjectRef.current !== reqProjectId) return;
       setOlderError(describeLoadFailure('이전 활동 기록', statusOf(err)));
     } finally {
-      setLoadingOlder(false);
+      if (activeProjectRef.current === reqProjectId) {
+        setLoadingOlder(false);
+      }
     }
   };
 

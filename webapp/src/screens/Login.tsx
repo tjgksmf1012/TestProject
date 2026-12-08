@@ -137,11 +137,11 @@ export default function Login() {
     <div className="login">
       <aside className="login__hero" aria-hidden="true">
         <p className="login__claim">
-          회의에서 한 말이
+          회의에서 정한 일,
           <br />
-          누구의 일이 되었는지
+          자동으로 칸반과
           <br />
-          거슬러 올라갑니다.
+          기여 기록까지.
         </p>
         <div className="card login__chain">
           <div className="tlrow tlrow--evidence">
@@ -154,7 +154,7 @@ export default function Login() {
           </div>
           <p className="login__arrow num">↓ 실시간 연동</p>
           <p className="login__task">
-            <span className="num">TASK</span> 업무 후보 검토·승인 후 칸반 등록
+            <span className="num">업무</span> 업무 후보 검토·승인 후 칸반 등록
           </p>
           <p className="login__arrow num">↓</p>
           <p className="login__task">
@@ -253,12 +253,11 @@ export default function Login() {
             <label className="field__label" htmlFor="login-password">
               비밀번호
             </label>
-            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <div className="tf-pw-wrap">
               <input
                 ref={passwordRef}
                 id="login-password"
-                className="input"
-                style={{ flex: 1 }}
+                className="input tf-pw-input"
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 placeholder={mode === 'signup' ? '8자 이상 입력해 주세요' : '비밀번호 입력'}
@@ -268,7 +267,7 @@ export default function Login() {
               />
               <button
                 type="button"
-                className="btn btn--ghost btn--sm"
+                className="tf-pw-toggle"
                 aria-label={showPassword ? '비밀번호 숨기기' : '비밀번호 보기'}
                 aria-pressed={showPassword}
                 onClick={() => setShowPassword((prev) => !prev)}

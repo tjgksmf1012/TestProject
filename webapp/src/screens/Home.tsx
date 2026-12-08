@@ -11,10 +11,12 @@ import {
   useCreateProject,
   useJoinProject,
   useMeetings,
+  usePreMeetingBrief,
   useProjects,
   useSettingsMutations,
   useAnalytics,
 } from '../api/hooks.ts';
+import { PreMeetingBriefCard } from '../components/PreMeetingBriefCard.tsx';
 import { ApiError } from '../api/client.ts';
 import type { MeetingSummary } from '../api/types.ts';
 import {
@@ -79,7 +81,9 @@ function MeetingRow({
 
   return (
     <div className={`mrow${waiting ? ' mrow--waiting' : ''}`}>
-      <span className="mrow__status">{!waiting && <StatusChip status={meeting.status} />}</span>
+      <span className="mrow__status">
+        <StatusChip status={meeting.status} />
+      </span>
       <span className="mrow__title">
         <Link to={titleDest}>{label}</Link>
       </span>
@@ -102,7 +106,7 @@ function MeetingRow({
       <span className="mrow__action">
         {meeting.status === 'confirmed' && (
           <Link className="btn btn--sm btn--ghost" to={`/meeting/${meeting.meeting_id}/lobby`}>
-            로비
+            대기실
           </Link>
         )}
         {step.href !== null ? (
@@ -160,7 +164,20 @@ function ProjectHealthPane({
       </section>
     );
   }
-  if (!analytics) return null;
+  if (!analytics) {
+    return (
+      <section className="pane pane--evidence tf-health-pane" aria-label="프로젝트 현황" aria-busy="true">
+        <div className="pane__head">
+          <h2 className="pane__title">프로젝트 요약</h2>
+        </div>
+        <div className="pane__body tf-health-body">
+          <div className="tf-health-card">
+            <span className="t12 muted">현황을 불러오는 중…</span>
+          </div>
+        </div>
+      </section>
+    );
+  }
   const views = signalViews(analytics.signals);
   const late = overdueText(analytics.progress);
 
@@ -211,7 +228,7 @@ function ProjectHealthPane({
               className="tf-late-pill tf-late-pill--link"
               title="마감이 지난 업무만 모아 칸반에서 확인합니다"
             >
-              <span aria-hidden="true">⚠</span> {late} →
+              <span aria-hidden="true">⚠</span> {late} <span aria-hidden="true">→</span>
             </Link>
           )}
         </div>
@@ -251,11 +268,19 @@ function ProjectHealthPane({
           </ul>
         </div>
 
-        {/* 3. 감지된 신호 */}
+        {/* 3. 살펴볼 점 */}
         <div className="tf-health-card">
           <div className="tf-health-card__hdr">
-            <h3 className="tf-health-card__title">감지된 신호</h3>
-            <Why about="신호 감지 안내" lines={[NOTHING_FOUND]} countsAs="안내" />
+            <h3 className="tf-health-card__title">살펴볼 점</h3>
+            <Why
+              about="신호 안내"
+              lines={[
+                views.length === 0
+                  ? NOTHING_FOUND
+                  : '활동 기록에서 자동으로 짚어낸 항목입니다. 실제 조치 여부는 팀이 결정하세요.',
+              ]}
+              countsAs="안내"
+            />
           </div>
           {views.length === 0 ? (
             <p className="t12 muted" style={{ margin: 0 }}>특이 사항 없음</p>
@@ -316,7 +341,7 @@ function ProjectHealthPane({
         <div className="tf-health-card tf-health-card--row">
           <h3 className="tf-health-card__title">보고서</h3>
           <Link className="btn btn--secondary btn--sm" to={`/project/${projectId}/reports`}>
-            열기 →
+            열기 <span aria-hidden="true">→</span>
           </Link>
         </div>
       </div>
@@ -400,7 +425,6 @@ function StartDialog({
         <Dialog.Overlay className="dialog-backdrop" />
         <Dialog.Content
           className="dialog"
-          aria-label="프로젝트 시작하기"
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             onClosed();
@@ -476,6 +500,7 @@ export default function Home() {
   const meetings = useMeetings(project?.project_id);
   const channels = useChannels(project?.project_id);
   const analytics = useAnalytics(project?.project_id);
+  const preBrief = usePreMeetingBrief(project?.project_id);
   const m = useSettingsMutations(project?.project_id);
   const [starting, setStarting] = useState<'create' | 'join' | null>(null);
   const openerRef = useRef<HTMLButtonElement | null>(null);
@@ -521,9 +546,12 @@ export default function Home() {
                 type="button"
                 className="meta-chip meta-chip--highlight"
                 style={{ cursor: 'pointer', border: 'none' }}
-                onClick={() =>
-                  document.getElementById('home-needs-review')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                }
+                onClick={() => {
+                  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                  document
+                    .getElementById('home-needs-review')
+                    ?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+                }}
               >
                 검토 필요 <strong>{project.needs_review}</strong>
               </button>
@@ -610,10 +638,31 @@ export default function Home() {
               </div>
             )}
 
+            {project !== undefined && (
+              <PreMeetingBriefCard projectId={project.project_id} brief={preBrief.data} />
+            )}
+
             {projectsQuery.isPending && (
               <div className="empty" role="status">
-                워크스페이스를 불러오는 중입니다…
+                프로젝트를 불러오는 중…
               </div>
+            )}
+            {projectsQuery.isError && (
+              <Problem>
+                <span>
+                  {describeLoadFailure(
+                    '프로젝트 목록',
+                    projectsQuery.error instanceof ApiError ? projectsQuery.error.status : null,
+                  )}
+                </span>{' '}
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => void projectsQuery.refetch()}
+                >
+                  다시 시도
+                </button>
+              </Problem>
             )}
             {projectsQuery.isSuccess && project === undefined && (
               <div className="empty">
@@ -744,7 +793,7 @@ export default function Home() {
                         { id: 'all' as const, label: '전체' },
                         { id: 'active' as const, label: '대기·처리 중' },
                         { id: 'done' as const, label: '검토 완료' },
-                        { id: 'failed' as const, label: '실패·중단' },
+                        { id: 'failed' as const, label: '처리 실패' },
                       ].map((tab) => (
                         <button
                           key={tab.id}

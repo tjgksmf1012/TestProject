@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { AppShell } from '../components/AppShell.tsx';
+import { confirmAction } from '../components/ConfirmDialog.tsx';
 import { describeMeetingStatus, meetingWhen } from '@lib/home/next.ts';
 import type { MeetingSummary } from '../api/types.ts';
 import {
@@ -31,6 +32,7 @@ import {
   useCandidates,
   useMeeting,
   useMeetingMembers,
+  useMeetingSemanticInefficiencies,
   useSpeaking,
   useUtteranceTypes,
   useUtteranceMutations,
@@ -192,10 +194,20 @@ function EvidenceChips({ ids, onOpen }: { ids: number[]; onOpen: (id: number) =>
 
 export default function Review() {
   const params = useParams();
+  const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const rawMeetingId = Number(params['meetingId']);
   const hasValidId = Number.isInteger(rawMeetingId) && rawMeetingId > 0;
   const meetingId = hasValidId ? rawMeetingId : 0;
+  const rawDeepLinkUtterance = Number(searchParams.get('utterance'));
+  const deepLinkParamUtterance =
+    Number.isInteger(rawDeepLinkUtterance) && rawDeepLinkUtterance > 0 ? rawDeepLinkUtterance : null;
+  const rawDeepLinkT = searchParams.get('t');
+  const deepLinkParamSec =
+    rawDeepLinkT !== null && rawDeepLinkT.trim() !== '' && Number.isFinite(Number(rawDeepLinkT))
+      ? Math.max(0, Number(rawDeepLinkT))
+      : null;
+
   const meeting = useMeeting(hasValidId ? meetingId : undefined);
   const cachedMeeting = useMemo(() => {
     const entries = queryClient.getQueriesData<MeetingSummary[]>({ queryKey: ['projects'] });
@@ -214,6 +226,10 @@ export default function Review() {
   //    초록이었습니다 — 결함 321 과 같은 모양입니다.
   const tally = useUtteranceTypes(meetingId);
   const speaking = useSpeaking(meetingId);
+  const semanticInefficiencies = useMeetingSemanticInefficiencies(
+    hasValidId ? meetingId : undefined,
+    meeting.data?.status === 'needs_review' || meeting.data?.status === 'confirmed',
+  );
   const submit = useSubmitReview(meetingId);
   const createCandidate = useCreateCandidate(meetingId);
   const utteranceMutations = useUtteranceMutations(meetingId);
@@ -225,6 +241,17 @@ export default function Review() {
   const [candDeadline, setCandDeadline] = useState('');
   const [candNote, setCandNote] = useState<string | null>(null);
   const [candError, setCandError] = useState<string | null>(null);
+  const [intentFilter, setIntentFilter] = useState<string | null>(null);
+  const [deepLinkUtteranceId, setDeepLinkUtteranceId] = useState<number | null>(null);
+  const deepLinkAppliedRef = useRef<string | null>(null);
+  const [noticeDismissed, setNoticeDismissed] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem('tf_review_notice_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [lastBatchRejectIds, setLastBatchRejectIds] = useState<number[]>([]);
 
   const candidates = useMemo(
     () => sortForReview(candidatesQuery.data ?? []),
@@ -277,6 +304,10 @@ export default function Review() {
     setCandNote(null);
     setCandError(null);
     setReassignError(null);
+    setIntentFilter(null);
+    setDeepLinkUtteranceId(null);
+    deepLinkAppliedRef.current = null;
+    setLastBatchRejectIds([]);
     setPlayingId(null);
     setAudioPaused(false);
     setAudioProgress(null);
@@ -294,10 +325,26 @@ export default function Review() {
     [members],
   );
 
-  const rows: TimelineRow[] = useMemo(
-    () => timelineRows(timeline.data?.utterances ?? [], meeting.data?.findings ?? []),
-    [timeline.data, meeting.data],
+  // PERF-008: O(1) 발화 조회 Map 사전 계산 (렌더 루프 내 .find() 제거)
+  const utteranceById = useMemo(
+    () => new Map((timeline.data?.utterances ?? []).map((u) => [u.id, u])),
+    [timeline.data?.utterances],
   );
+
+  // UX-001: 반복 논의/관찰은 상단 통합 패널 한 곳에서만 표시하고 타임라인에는 발언만 표시합니다.
+  const rows: TimelineRow[] = useMemo(
+    () => timelineRows(timeline.data?.utterances ?? [], []),
+    [timeline.data],
+  );
+  const visibleRows: TimelineRow[] = useMemo(() => {
+    if (intentFilter === null) return rows;
+    return rows.filter(
+      (row) =>
+        row.kind === 'utterance' &&
+        utteranceById.get(row.view.id)?.utterance_type === intentFilter,
+    );
+  }, [rows, intentFilter, utteranceById]);
+
   const clipByUtterance = useMemo(() => {
     const map = new Map<number, { trackId: number; startSec: number; endSec: number }>();
     for (const row of rows) {
@@ -305,6 +352,26 @@ export default function Review() {
     }
     return map;
   }, [rows]);
+
+  // FE-003: 규칙 기반 관찰 + bge-m3 의미 기반 비효율 신호를 한 곳에 통합 (중복 제거)
+  const ruleObservations = useMemo(
+    () => findingViews(meeting.data?.findings ?? []),
+    [meeting.data?.findings],
+  );
+  const semanticObservations = useMemo(() => {
+    const signals = semanticInefficiencies.data?.signals ?? [];
+    const ruleKeys = new Set(
+      ruleObservations.map((r) => `${r.kind}:${r.evidence.slice().sort((a, b) => a - b).join(',')}`),
+    );
+    return signals.filter((sig) => {
+      if (sig.method !== 'semantic' && ruleObservations.length > 0) {
+        const key = `${sig.kind}:${sig.utterance_ids.slice().sort((a, b) => a - b).join(',')}`;
+        if (ruleKeys.has(key)) return false;
+      }
+      return true;
+    });
+  }, [semanticInefficiencies.data?.signals, ruleObservations]);
+  const totalObservationCount = ruleObservations.length + semanticObservations.length;
 
   // 어느 발화가 근거로 쓰였는가 — 전사에 인디고 점을 찍는 근거.
   const evidenceIds = useMemo(() => {
@@ -321,6 +388,64 @@ export default function Review() {
   const reduceMotion =
     typeof window !== 'undefined' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  // FE-002: 통합 검색 Q&A 인용 링크(?utterance=<id>&t=<sec>) 딥링크 자동 스크롤 및 강조
+  useEffect(() => {
+    if (!timeline.isSuccess) return;
+    if (deepLinkParamUtterance === null && deepLinkParamSec === null) return;
+    const key = `${meetingId}:${deepLinkParamUtterance ?? ''}:${deepLinkParamSec ?? ''}`;
+    if (deepLinkAppliedRef.current === key) return;
+    const utterances = timeline.data?.utterances ?? [];
+    if (utterances.length === 0) return;
+
+    let targetId: number | null = null;
+    if (deepLinkParamUtterance !== null && utteranceById.has(deepLinkParamUtterance)) {
+      targetId = deepLinkParamUtterance;
+    } else if (deepLinkParamSec !== null) {
+      const targetMs = deepLinkParamSec * 1000;
+      let best = utterances[0]!;
+      let bestDiff = Math.abs(best.start_ms - targetMs);
+      for (const u of utterances) {
+        const diff = Math.abs(u.start_ms - targetMs);
+        if (diff < bestDiff) {
+          best = u;
+          bestDiff = diff;
+        }
+      }
+      targetId = best.id;
+    }
+    if (targetId === null) return;
+    deepLinkAppliedRef.current = key;
+    setIntentFilter(null);
+    setDeepLinkUtteranceId(targetId);
+    setMobileTab('transcript');
+    requestAnimationFrame(() => {
+      rowRefs.current.get(targetId!)?.scrollIntoView({
+        behavior: reduceMotion ? 'auto' : 'smooth',
+        block: 'center',
+      });
+    });
+  }, [
+    meetingId,
+    timeline.isSuccess,
+    timeline.data?.utterances,
+    utteranceById,
+    deepLinkParamUtterance,
+    deepLinkParamSec,
+    reduceMotion,
+  ]);
+
+  const jumpToUtterance = (id: number) => {
+    setIntentFilter(null);
+    setDeepLinkUtteranceId(id);
+    setMobileTab('transcript');
+    requestAnimationFrame(() => {
+      rowRefs.current.get(id)?.scrollIntoView({
+        behavior: reduceMotion ? 'auto' : 'smooth',
+        block: 'center',
+      });
+    });
+  };
 
   const select = (candidate: Candidate | null) => {
     setSelectedId(candidate?.id ?? null);
@@ -481,13 +606,25 @@ export default function Review() {
     });
   };
 
-  const batchRejectRemaining = () => {
-    candidates.forEach((c) => {
-      const d = drafts.get(c.id) ?? emptyDraft();
-      if (d.decision === 'pending') {
-        update(c.id, { decision: 'reject' });
-      }
+  const batchRejectRemaining = async () => {
+    const pendingIds = candidates
+      .filter((c) => (drafts.get(c.id) ?? emptyDraft()).decision === 'pending')
+      .map((c) => c.id);
+    if (pendingIds.length === 0) return;
+    const ok = await confirmAction({
+      title: '남은 후보 일괄 거절',
+      message: `아직 결정하지 않은 후보 ${pendingIds.length}건을 모두 거절 표시할까요? '검토 끝내기' 전까지는 되돌릴 수 있습니다.`,
+      confirmLabel: '모두 거절 표시',
+      tone: 'danger',
     });
+    if (!ok) return;
+    pendingIds.forEach((id) => update(id, { decision: 'reject' }));
+    setLastBatchRejectIds(pendingIds);
+  };
+
+  const undoBatchReject = () => {
+    lastBatchRejectIds.forEach((id) => update(id, { decision: 'pending' }));
+    setLastBatchRejectIds([]);
   };
 
   const onSubmit = () => {
@@ -529,6 +666,7 @@ export default function Review() {
             return;
           }
           setSelectedId(null);
+          setLastBatchRejectIds([]);
           clearDrafts();
         },
       });
@@ -579,6 +717,18 @@ export default function Review() {
     }
     return '검토 완료';
   })();
+
+  const reviewTabs: ReadonlyArray<{
+    key: 'transcript' | 'candidates' | 'evidence';
+    label: string;
+  }> = [
+    { key: 'transcript', label: `대화록 (${rows.length})` },
+    { key: 'candidates', label: `후보 (${candidates.length})` },
+    {
+      key: 'evidence',
+      label: `근거${selected ? ` (${selected.evidence_utterance_ids.length})` : ''}`,
+    },
+  ];
 
   return (
     <AppShell
@@ -651,6 +801,7 @@ export default function Review() {
                 );
                 if (first !== undefined) {
                   setSelectedId(first.id);
+                  setMobileTab('candidates');
                   document.getElementById(`cand-${first.id}`)?.scrollIntoView({ block: 'center' });
                 }
                 return;
@@ -658,7 +809,7 @@ export default function Review() {
               onSubmit();
             }}
           >
-            검토 끝내기
+            {submit.isPending ? '저장 중…' : '검토 끝내기'}
           </button>
           </>
           )}
@@ -677,33 +828,36 @@ export default function Review() {
       />
       {cannotLoad === null && (
         <div className="tf-mobile-review-tabs" role="tablist" aria-label="검토 패널 전환">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobileTab === 'transcript'}
-            className={`tf-mobile-review-tab ${mobileTab === 'transcript' ? 'is-active' : ''}`}
-            onClick={() => setMobileTab('transcript')}
-          >
-            대화록 ({rows.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobileTab === 'candidates'}
-            className={`tf-mobile-review-tab ${mobileTab === 'candidates' ? 'is-active' : ''}`}
-            onClick={() => setMobileTab('candidates')}
-          >
-            후보 ({candidates.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobileTab === 'evidence'}
-            className={`tf-mobile-review-tab ${mobileTab === 'evidence' ? 'is-active' : ''}`}
-            onClick={() => setMobileTab('evidence')}
-          >
-            근거{selected ? ` (${selected.evidence_utterance_ids.length})` : ''}
-          </button>
+          {reviewTabs.map((t, index) => (
+            <button
+              key={t.key}
+              id={`review-tab-${t.key}`}
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === t.key}
+              aria-controls={`review-panel-${t.key}`}
+              tabIndex={mobileTab === t.key ? 0 : -1}
+              className={`tf-mobile-review-tab ${mobileTab === t.key ? 'is-active' : ''}`}
+              onClick={() => setMobileTab(t.key)}
+              onKeyDown={(e) => {
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+                e.preventDefault();
+                const next =
+                  e.key === 'Home'
+                    ? reviewTabs[0]!
+                    : e.key === 'End'
+                      ? reviewTabs[reviewTabs.length - 1]!
+                      : reviewTabs[
+                          (index + (e.key === 'ArrowRight' ? 1 : reviewTabs.length - 1)) %
+                            reviewTabs.length
+                        ]!;
+                setMobileTab(next.key);
+                document.getElementById(`review-tab-${next.key}`)?.focus();
+              }}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
       )}
       <div className="panes">
@@ -716,10 +870,16 @@ export default function Review() {
         ) : (
         <>
         {/* 좌 — 회의 내용. 통계·요약은 접고 전사가 주인공. */}
-        <section className={`pane pane--transcript${mobileTab !== 'transcript' ? ' tf-mobile-pane-hidden' : ''}`} aria-label="회의 내용">
+        <section
+          id="review-panel-transcript"
+          className={`pane pane--transcript${mobileTab !== 'transcript' ? ' tf-mobile-pane-hidden' : ''}`}
+          aria-label="회의 내용"
+        >
           <div className="pane__head">
             <h2 className="pane__title">회의 내용</h2>
-            <span className="pane__count">{rows.length}</span>
+            <span className="pane__count">
+              {intentFilter !== null ? `${visibleRows.length}/${rows.length}` : rows.length}
+            </span>
             {/* ⚠️ 왼쪽 시각(`0:01`·`12:00`)은 **회의 시작 후**입니다. 단위가
                 없으면 `12:00` 이 낮 열두 시로 읽힙니다 — 줄마다 단위를
                 붙이면 글자가 스무 배로 늘어나므로 **머리말에서 한 번**
@@ -727,16 +887,19 @@ export default function Review() {
             <span className="pane__hint">시작 후 분:초</span>
           </div>
           {hasAudio && audioProgress !== null && (
-            <div className="tl-player" role="region" aria-label="발화 구간 재생 막대">
+            <div className="tl-player" role="region" aria-label="발언 구간 재생 막대">
               <button
                 type="button"
                 className="btn btn--secondary btn--sm"
                 onClick={() => playClip(audioProgress.id)}
               >
-                {playingId === audioProgress.id && !audioPaused ? '⏸ 일시정지' : '▶ 다시 재생'}
+                <span aria-hidden="true">
+                  {playingId === audioProgress.id && !audioPaused ? '⏸' : '▶'}
+                </span>{' '}
+                {playingId === audioProgress.id && !audioPaused ? '일시정지' : '다시 재생'}
               </button>
               <span className="t12 num muted" style={{ whiteSpace: 'nowrap' }}>
-                발화 #{audioProgress.id}
+                발언 #{audioProgress.id}
               </span>
               <input
                 type="range"
@@ -773,7 +936,7 @@ export default function Review() {
                 onClick={stopClip}
                 aria-label="재생 막대 닫기"
               >
-                ✕
+                <span aria-hidden="true">✕</span>
               </button>
             </div>
           )}
@@ -781,7 +944,7 @@ export default function Review() {
             {meeting.data && (
               <>
                 <Disclosure
-                  summary={`요약 · 핵심 구간 ${highlightViews(meeting.data.highlights ?? []).length} · 다음 안건 ${agendaItems(meeting.data.next_agenda).length} · 답 안 난 것 ${issueViews(meeting.data.unresolved_issues).length}`}
+                  summary={`요약 · 핵심 구간 ${highlightViews(meeting.data.highlights ?? []).length} · 다음 안건 ${agendaItems(meeting.data.next_agenda).length} · 미해결 항목 ${issueViews(meeting.data.unresolved_issues).length}`}
                 >
                   {/* ⛔ 예전에는 여기 한 문장이 박혀 있었습니다 (결함 284) —
                       「처리가 끝나면 여기 담깁니다」. 검토까지 끝난 회의와
@@ -800,15 +963,7 @@ export default function Review() {
                       )}{' '}
                       — {hl.summary}
                       {' · 근거 '}
-                      <EvidenceChips
-                        ids={hl.evidence}
-                        onOpen={(id) =>
-                          rowRefs.current.get(id)?.scrollIntoView({
-                            behavior: reduceMotion ? 'auto' : 'smooth',
-                            block: 'center',
-                          })
-                        }
-                      />
+                      <EvidenceChips ids={hl.evidence} onOpen={jumpToUtterance} />
                     </p>
                   ))}
                   {agendaItems(meeting.data.next_agenda).map((item) => (
@@ -816,7 +971,7 @@ export default function Review() {
                   ))}
                   {issueViews(meeting.data.unresolved_issues).map((issue) => (
                     <p key={issue.content}>
-                      답 안 난 것 — {issue.content}
+                      미해결 항목 — {issue.content}
                       {issue.at !== null && (
                         <>
                           {' '}
@@ -838,30 +993,23 @@ export default function Review() {
                            아는 상태입니다. */
                         <>
                           {'· 근거 '}
-                          <EvidenceChips
-                            ids={issue.evidence}
-                            onOpen={(id) =>
-                              rowRefs.current.get(id)?.scrollIntoView({
-                                behavior: reduceMotion ? 'auto' : 'smooth',
-                                block: 'center',
-                              })
-                            }
-                          />
+                          <EvidenceChips ids={issue.evidence} onOpen={jumpToUtterance} />
                         </>
                       )}
                     </p>
                   ))}
                 </Disclosure>
-                {meeting.data.findings.length > 0 && (
-                  <Disclosure summary={`눈에 띈 것 ${meeting.data.findings.length}건`}>
+                {totalObservationCount > 0 && (
+                  <Disclosure summary={`눈에 띈 구간 ${totalObservationCount}건`}>
                     <p className="t12 muted" style={{ marginBottom: 'var(--sp-2)' }}>
-                      규칙 기반 관찰입니다 — 문제인지 아닌지는 팀이 정합니다.
+                      자동으로 짚어낸 구간입니다. 실제 문제 여부는 팀이 판단하세요.
                     </p>
-                    <ul style={{ margin: 0, paddingLeft: '18px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      {findingViews(meeting.data.findings).map((view, idx) => (
-                        <li key={`${view.kind}-${idx}`} className="t13">
-                          <div>
+                    <ul className="tf-obs-list">
+                      {ruleObservations.map((view, idx) => (
+                        <li key={`rule-${view.kind}-${idx}`} className="t13">
+                          <div className="tf-obs-list__head">
                             <strong>{view.title}</strong>
+                            <span className="tf-obs-badge">규칙 분석</span>
                             {view.at !== null && (
                               <span className="num muted"> · {view.at}</span>
                             )}
@@ -869,15 +1017,26 @@ export default function Review() {
                           {view.what !== null && <p className="t12" style={{ margin: '2px 0' }}>{view.what}</p>}
                           {view.why !== null && <p className="t12 muted" style={{ margin: '2px 0' }}>{view.why}</p>}
                           {view.evidence.length > 0 && (
-                            <EvidenceChips
-                              ids={view.evidence}
-                              onOpen={(id) =>
-                                rowRefs.current.get(id)?.scrollIntoView({
-                                  behavior: reduceMotion ? 'auto' : 'smooth',
-                                  block: 'center',
-                                })
-                              }
-                            />
+                            <EvidenceChips ids={view.evidence} onOpen={jumpToUtterance} />
+                          )}
+                        </li>
+                      ))}
+                      {semanticObservations.map((sig, idx) => (
+                        <li key={`sem-${sig.kind}-${idx}`} className="t13">
+                          <div className="tf-obs-list__head">
+                            <strong>{sig.kind_ko || sig.kind}</strong>
+                            <span
+                              className={`tf-obs-badge${sig.method === 'semantic' ? ' tf-obs-badge--semantic' : ''}`}
+                            >
+                              {sig.method === 'semantic' ? '의미 유사도' : '규칙 분석'}
+                            </span>
+                            {sig.method === 'semantic' && Number.isFinite(sig.score) && (
+                              <span className="num muted"> · {Math.round(sig.score * 100)}%</span>
+                            )}
+                          </div>
+                          {sig.detail && <p className="t12 muted" style={{ margin: '2px 0' }}>{sig.detail}</p>}
+                          {sig.utterance_ids.length > 0 && (
+                            <EvidenceChips ids={sig.utterance_ids} onOpen={jumpToUtterance} />
                           )}
                         </li>
                       ))}
@@ -964,6 +1123,31 @@ export default function Review() {
                 )}
               </>
             )}
+            {tally.data !== undefined && tally.data.total > 0 && rows.length > 0 && (
+              <div className="tf-intent-filters" role="group" aria-label="발언 유형 필터">
+                <button
+                  type="button"
+                  className={`kboard-filter-chip${intentFilter === null ? ' is-active' : ''}`}
+                  aria-pressed={intentFilter === null}
+                  onClick={() => setIntentFilter(null)}
+                >
+                  전체 ({rows.length})
+                </button>
+                {typeCounts(tally.data.labels)
+                  .filter((row) => row.count > 0)
+                  .map((row) => (
+                    <button
+                      key={row.type}
+                      type="button"
+                      className={`kboard-filter-chip${intentFilter === row.type ? ' is-active' : ''}`}
+                      aria-pressed={intentFilter === row.type}
+                      onClick={() => setIntentFilter((cur) => (cur === row.type ? null : row.type))}
+                    >
+                      {row.label} ({row.count})
+                    </button>
+                  ))}
+              </div>
+            )}
             {note !== null && (
               <p className="notice">
                 소리 없음
@@ -978,51 +1162,53 @@ export default function Review() {
               </p>
             )}
             {rows.length === 0 && <div className="empty">{emptyTimelineNote(meeting.data?.status)}</div>}
-            {rows.map((row, i) =>
-              row.kind === 'finding' ? (
-                <div className="tlrow" key={`f-${i}`}>
-                  <span className="tlrow__at num">{row.view.at ?? ''}</span>
-                  <div>
-                    <span className="tlrow__who">
-                      {row.view.title}
-                      {row.view.what !== null && ` — ${row.view.what}`}
-                    </span>
-                    {/* ⭐ **근거 없는 지적은 잔소리입니다.**
-                        `findings.ts` 머리말이 "근거 없는 지적은 반박할 수
-                        없고, 반박할 수 없으면 잔소리입니다" 라고 적어
-                        뒀는데, 화면은 제목과 한 줄 설명만 그리고 있었습니다
-                        — 어떤 낱말이 겹쳤는지, 몇 분 만에 다시 나왔는지,
-                        어느 발화가 근거인지가 다 빠져 있었습니다.
-
-                        `whyText` 와 `findingView().evidence` 는 처음부터
-                        `@lib` 에 있었고 레거시 화면만 부르고 있었습니다.
-
-                        ⚠️ `why` 는 만들 수 없으면 `null` 입니다 —
-                        "알 수 없는 이유로 걸렸습니다" 를 적지 않는 것이
-                        그 함수의 규칙이고, 여기서도 그때는 안 그립니다. */}
-                    {row.view.why !== null && (
-                      <span className="tlrow__why">{row.view.why}</span>
-                    )}
-                    {row.view.evidence.length > 0 && (
-                      <EvidenceChips
-                        ids={row.view.evidence}
-                        onOpen={(id) =>
-                          rowRefs.current.get(id)?.scrollIntoView({
-                            behavior: reduceMotion ? 'auto' : 'smooth',
-                            block: 'center',
-                          })
-                        }
-                      />
-                    )}
+            {rows.length > 0 && visibleRows.length === 0 && (
+              <div className="empty">
+                선택한 유형에 해당하는 발언이 없습니다.{' '}
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--sm"
+                  onClick={() => setIntentFilter(null)}
+                >
+                  필터 초기화
+                </button>
+              </div>
+            )}
+            {visibleRows.map((row, i) => {
+              if (row.kind === 'finding') {
+                return (
+                  <div className="tlrow" key={`f-${i}`}>
+                    <span className="tlrow__at num">{row.view.at ?? ''}</span>
+                    <div>
+                      <span className="tlrow__who">
+                        {row.view.title}
+                        {row.view.what !== null && ` — ${row.view.what}`}
+                      </span>
+                      {row.view.why !== null && (
+                        <span className="tlrow__why">{row.view.why}</span>
+                      )}
+                      {row.view.evidence.length > 0 && (
+                        <EvidenceChips ids={row.view.evidence} onOpen={jumpToUtterance} />
+                      )}
+                    </div>
+                    <span />
                   </div>
-                  <span />
-                </div>
-              ) : (
+                );
+              }
+              const rawUtt = utteranceById.get(row.view.id);
+              const anonLabel = rawUtt?.speaker_label ?? null;
+              const rowActive =
+                editingSpeakerUtteranceId === row.view.id ||
+                candidateUtteranceId === row.view.id ||
+                playingId === row.view.id;
+              return (
                 <div
                   className={[
                     'tlrow',
                     evidenceIds.has(row.view.id) ? 'tlrow--evidence' : '',
                     selectedEvidence.has(row.view.id) ? 'tlrow--focus' : '',
+                    deepLinkUtteranceId === row.view.id ? 'tlrow--deeplink' : '',
+                    rowActive ? 'tlrow--active' : '',
                   ]
                     .filter(Boolean)
                     .join(' ')}
@@ -1035,102 +1221,75 @@ export default function Review() {
                   <span className="tlrow__at num">{row.view.at ?? ''}</span>
                   <div>
                     <span className="tlrow__who">
-                      {(() => {
-                        const rawUtt = timeline.data?.utterances.find((u) => u.id === row.view.id);
-                        const anonLabel = rawUtt?.speaker_label ?? null;
-                        return (
-                          <>
-                            <span
-                              className={
-                                anonLabel && rawUtt?.speaker_id == null
-                                  ? 'tf-speaker-pill tf-speaker-pill--anon'
-                                  : 'tf-speaker-pill'
-                              }
-                            >
-                              {row.view.speaker}
-                            </span>
-                            {anonLabel && rawUtt?.speaker_id == null && (
-                              <span className="t11 muted" style={{ marginLeft: '4px' }}>
-                                (대면 익명)
-                              </span>
-                            )}
-                          </>
-                        );
-                      })()}
-                      {row.view.type !== null && ` · ${row.view.type}`}
-                      {row.view.overlap && ' · 동시 발화'}
-                      {editingSpeakerUtteranceId === row.view.id ? (
-                        <span style={{ marginLeft: 'var(--sp-2)', display: 'inline-flex', gap: 'var(--sp-2)', alignItems: 'center', flexWrap: 'wrap' }}>
-                          {(() => {
-                            const rawUtt = timeline.data?.utterances.find((u) => u.id === row.view.id);
-                            const anonLabel = rawUtt?.speaker_label ?? null;
-                            return (
-                              <>
-                                <Picker
-                                  ariaLabel="화자 선택"
-                                  emptyLabel={anonLabel ?? '화자 미확정'}
-                                  value={(() => {
-                                    if (rawUtt?.speaker_id != null) return String(rawUtt.speaker_id);
-                                    const byName = members.find((m) => m.name === row.view.speaker);
-                                    return byName !== undefined ? String(byName.user_id) : null;
-                                  })()}
-                                  options={members.map((m) => ({
-                                    value: String(m.user_id),
-                                    label: labelInList(m, members),
-                                  }))}
-                                  onChange={(val) => {
-                                    const newSpeakerId = val === null ? null : Number(val);
-                                    utteranceMutations.reassignSpeaker.mutate(
-                                      {
-                                        utteranceId: row.view.id,
-                                        speakerId: newSpeakerId,
-                                        applyToLabel: anonLabel !== null,
-                                      },
-                                      {
-                                        onError: (error) => {
-                                          setReassignError(
-                                            describeActionFailure(
-                                              '화자 변경',
-                                              error instanceof ApiError ? error.status : null,
-                                              error instanceof ApiError ? error.detail : null,
-                                            ),
-                                          );
-                                        },
-                                        onSuccess: () => setReassignError(null),
-                                        onSettled: () => setEditingSpeakerUtteranceId(null),
-                                      },
-                                    );
-                                  }}
-                                />
-                                {anonLabel !== null && (
-                                  <span className="t11 muted">
-                                    {anonLabel} 발언 전체에 적용
-                                  </span>
-                                )}
-                              </>
-                            );
-                          })()}
-                          <button
-                            type="button"
-                            className="btn btn--ghost btn--sm"
-                            onClick={() => setEditingSpeakerUtteranceId(null)}
-                          >
-                            취소
-                          </button>
+                      <span
+                        className={
+                          anonLabel && rawUtt?.speaker_id == null
+                            ? 'tf-speaker-pill tf-speaker-pill--anon'
+                            : 'tf-speaker-pill'
+                        }
+                      >
+                        {row.view.speaker}
+                      </span>
+                      {anonLabel && rawUtt?.speaker_id == null && (
+                        <span className="t11 muted" style={{ marginLeft: '4px' }}>
+                          (이름 미확인)
                         </span>
-                      ) : (
+                      )}
+                      {row.view.type !== null && ` · ${row.view.type}`}
+                      {row.view.overlap && ' · 동시 발언'}
+                    </span>
+                    {editingSpeakerUtteranceId === row.view.id && (
+                      <div className="tlrow__speaker-edit">
+                        <Picker
+                          ariaLabel="발언자 선택"
+                          emptyLabel={anonLabel ?? '발언자 미확정'}
+                          value={(() => {
+                            if (rawUtt?.speaker_id != null) return String(rawUtt.speaker_id);
+                            const byName = members.find((m) => m.name === row.view.speaker);
+                            return byName !== undefined ? String(byName.user_id) : null;
+                          })()}
+                          options={members.map((m) => ({
+                            value: String(m.user_id),
+                            label: labelInList(m, members),
+                          }))}
+                          onChange={(val) => {
+                            const newSpeakerId = val === null ? null : Number(val);
+                            utteranceMutations.reassignSpeaker.mutate(
+                              {
+                                utteranceId: row.view.id,
+                                speakerId: newSpeakerId,
+                                applyToLabel: anonLabel !== null,
+                              },
+                              {
+                                onError: (error) => {
+                                  setReassignError(
+                                    describeActionFailure(
+                                      '발언자 변경',
+                                      error instanceof ApiError ? error.status : null,
+                                      error instanceof ApiError ? error.detail : null,
+                                    ),
+                                  );
+                                },
+                                onSuccess: () => setReassignError(null),
+                                onSettled: () => setEditingSpeakerUtteranceId(null),
+                              },
+                            );
+                          }}
+                        />
+                        {anonLabel !== null && (
+                          <span className="t11 muted">
+                            {anonLabel} 발언 전체에 적용
+                          </span>
+                        )}
                         <button
                           type="button"
-                          className="btn btn--ghost btn--xs"
-                          style={{ marginLeft: 'var(--sp-2)', padding: '0 6px', fontSize: 'var(--fs-11)' }}
-                          title="화자 변경"
-                          aria-label={`발화 #${row.view.id} 화자 변경`}
-                          onClick={() => setEditingSpeakerUtteranceId(row.view.id)}
+                          className="btn btn--ghost btn--sm"
+                          onClick={() => setEditingSpeakerUtteranceId(null)}
                         >
-                          화자 지정
+                          취소
                         </button>
-                      )}
-                    </span>
+                      </div>
+                    )}
                     <p className="tlrow__text">{row.view.text}</p>
                     {row.view.speakerNote !== null && (
                       <span className="t12 crow__flags">{row.view.speakerNote}</span>
@@ -1142,7 +1301,25 @@ export default function Review() {
                           className="btn btn--ghost btn--sm"
                           onClick={() => playClip(row.view.id)}
                         >
-                          {playingId === row.view.id && !audioPaused ? '⏸ 일시정지' : playingId === row.view.id ? '▶ 이어 듣기' : '▶ 듣기'}
+                          <span aria-hidden="true">
+                            {playingId === row.view.id && !audioPaused ? '⏸' : '▶'}
+                          </span>{' '}
+                          {playingId === row.view.id && !audioPaused
+                            ? '일시정지'
+                            : playingId === row.view.id
+                              ? '이어 듣기'
+                              : '듣기'}
+                        </button>
+                      )}
+                      {editingSpeakerUtteranceId !== row.view.id && (
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--sm"
+                          title="발언자 변경"
+                          aria-label={`발언 #${row.view.id} 발언자 변경`}
+                          onClick={() => setEditingSpeakerUtteranceId(row.view.id)}
+                        >
+                          발언자 지정
                         </button>
                       )}
                       <button
@@ -1157,7 +1334,6 @@ export default function Review() {
                           }
                           setCandidateUtteranceId(row.view.id);
                           setCandTitle(row.view.text.slice(0, 80));
-                          const rawUtt = timeline.data?.utterances.find((u) => u.id === row.view.id);
                           const matchedMember =
                             rawUtt?.speaker_id != null
                               ? members.find((m) => m.user_id === rawUtt.speaker_id)
@@ -1224,7 +1400,7 @@ export default function Review() {
                           value={candTitle}
                           onChange={(e) => setCandTitle(e.target.value)}
                           placeholder="후보 업무 제목"
-                          aria-label={`발화 #${row.view.id} 업무 후보 제목`}
+                          aria-label={`발언 #${row.view.id} 업무 후보 제목`}
                         />
                         <div className="tlrow__cand-row">
                           <div style={{ minWidth: '140px', flex: '1 1 140px' }}>
@@ -1236,14 +1412,14 @@ export default function Review() {
                                 label: labelInList(m, members),
                               }))}
                               emptyLabel="담당자 미지정"
-                              ariaLabel={`발화 #${row.view.id} 후보 담당자`}
+                              ariaLabel={`발언 #${row.view.id} 후보 담당자`}
                             />
                           </div>
                           <div style={{ minWidth: '140px', flex: '1 1 140px' }}>
                             <DatePicker
                               value={candDeadline || null}
                               onChange={(next) => setCandDeadline(next ?? '')}
-                              ariaLabel={`발화 #${row.view.id} 후보 마감`}
+                              ariaLabel={`발언 #${row.view.id} 후보 마감`}
                             />
                           </div>
                         </div>
@@ -1268,13 +1444,17 @@ export default function Review() {
                   </div>
                   <span className="tlrow__dot" aria-hidden="true" />
                 </div>
-              ),
-            )}
+              );
+            })}
           </div>
         </section>
 
         {/* 중 — 후보. 주 작업. */}
-        <section className={`pane pane--candidates${mobileTab !== 'candidates' ? ' tf-mobile-pane-hidden' : ''}`} aria-label="업무 후보">
+        <section
+          id="review-panel-candidates"
+          className={`pane pane--candidates${mobileTab !== 'candidates' ? ' tf-mobile-pane-hidden' : ''}`}
+          aria-label="업무 후보"
+        >
           <div className="pane__head">
             <h2 className="pane__title">후보</h2>
             <span className="pane__count">검토 필요 {lanes.pending}</span>
@@ -1282,11 +1462,10 @@ export default function Review() {
               <span className="pane__count">등록 {lanes.approve} · 거절 {lanes.reject}</span>
             )}
             {lanes.pending > 0 && (
-              <>
+              <div className="tf-review-batch-acts">
                 <button
                   type="button"
                   className="btn btn--secondary btn--sm"
-                  style={{ marginLeft: 'auto' }}
                   onClick={batchApproveReady}
                   title="담당자와 마감이 채워진 후보를 일괄 승인 표시합니다"
                 >
@@ -1295,18 +1474,66 @@ export default function Review() {
                 <button
                   type="button"
                   className="btn btn--ghost btn--sm"
-                  onClick={batchRejectRemaining}
+                  onClick={() => void batchRejectRemaining()}
                   title="아직 결정하지 않은 후보를 모두 거절 표시합니다"
                 >
                   남은 후보 일괄 거절
                 </button>
-              </>
+              </div>
             )}
           </div>
           <div className="pane__body" ref={listRef} onKeyDown={onListKeyDown}>
-            {candidates.length > 0 && <p className="notice">
-              등록·거절은 선택 표시입니다. 모든 후보를 정한 뒤 ‘검토 끝내기’를 눌러야 서버에 저장됩니다.
-            </p>}
+            {membersQuery.isError && (
+              <Problem>
+                <span>
+                  {describeLoadFailure(
+                    '팀원 목록',
+                    membersQuery.error instanceof ApiError ? membersQuery.error.status : null,
+                  )}
+                </span>{' '}
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => void membersQuery.refetch()}
+                >
+                  다시 시도
+                </button>
+              </Problem>
+            )}
+            {candidates.length > 0 && !noticeDismissed && (
+              <div className="notice tf-review-notice">
+                <span>
+                  등록·거절은 선택 표시입니다. 모두 정한 뒤 ‘검토 끝내기’를 눌러야 반영됩니다.
+                </span>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  aria-label="안내 닫기"
+                  onClick={() => {
+                    setNoticeDismissed(true);
+                    try {
+                      window.sessionStorage.setItem('tf_review_notice_dismissed', '1');
+                    } catch {
+                      /* ignore */
+                    }
+                  }}
+                >
+                  <span aria-hidden="true">✕</span>
+                </button>
+              </div>
+            )}
+            {lastBatchRejectIds.length > 0 && (
+              <div className="notice tf-review-notice" role="status">
+                <span>후보 {lastBatchRejectIds.length}건을 일괄 거절 표시했습니다.</span>
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--sm"
+                  onClick={undoBatchReject}
+                >
+                  되돌리기
+                </button>
+              </div>
+            )}
             {submitNote !== null && (
               <p className="notice" role="status">
                 {submitNote}
@@ -1356,10 +1583,10 @@ export default function Review() {
               //    막는 목록에서 파생시키면 갈라질 수 없습니다.
               const conditions: Condition[] = approvalConditions(candidate, draft, context);
 
-              // ⚡ 발언자 또는 언급된 팀원 원클릭 자동 배정 감지
+              // ⚡ 발언자 또는 언급된 팀원 원클릭 자동 배정 감지 (PERF-008: O(1) Map lookup)
               const currentAssignee = effectiveAssignee(candidate, draft);
               const evId = candidate.evidence_utterance_ids[0];
-              const evUtterance = evId !== undefined ? timeline.data?.utterances?.find((u) => u.id === evId) : undefined;
+              const evUtterance = evId !== undefined ? utteranceById.get(evId) : undefined;
               const speakerMember = evUtterance?.speaker_id != null ? members.find((m) => m.user_id === evUtterance.speaker_id) : undefined;
               const hintMember = candidate.assignee_hint
                 ? members.find((m) => m.name.includes(candidate.assignee_hint!) || candidate.assignee_hint!.includes(m.name))
@@ -1371,7 +1598,6 @@ export default function Review() {
                   key={candidate.id}
                   id={`cand-${candidate.id}`}
                   className={`cand${candidate.id === selectedId ? ' cand--selected' : ''}`}
-                  tabIndex={0}
                   onClick={() => select(candidate)}
                   onFocus={() => setSelectedId(candidate.id)}
                   aria-current={candidate.id === selectedId ? 'true' : undefined}
@@ -1398,43 +1624,22 @@ export default function Review() {
                   <h3 className="cand__title">{effectiveTitle(candidate, draft)}</h3>
                   {noEvidence ? (
                     <div className="cand__chips">
-                      <span className="chip chip--unknown">⚠ 근거 없음 — 등록할 수 없습니다</span>
+                      <span className="chip chip--unknown">
+                        <span aria-hidden="true">⚠</span> 근거 없음 — 등록할 수 없습니다
+                      </span>
                     </div>
                   ) : (
-                      /* ⚠️ **어느 칩을 눌러도 첫 근거로 갔습니다** (결함 223).
-                         `select(candidate)` 는 `evidence_utterance_ids[0]`
-                         으로 스크롤합니다 — 근거가 #1·#3 인 후보에서
-                         「근거 #3 원문 보기」 를 누르면 #1 로 갔습니다.
-                         재서 확인했습니다 — 근거를 #1·#14 로 벌려 놓고
-                         쟀더니 두 칩 모두 scrollTop 57 이었습니다. 가까운
-                         근거로 재면 두 동작이 **같은 결과**를 내서 아무것도
-                         못 잽니다(#1·#3 으로는 못 잡았습니다).
-
-                         칩의 이름이 「근거 #3 **원문 보기**」 인데 다른 것을
-                         보여 주면, 이 저장소가 실패 ③ 으로 적어 둔 "근거
-                         번호만 주고 볼 자리를 안 준 것" 과 같은 종류입니다
-                         — 자리는 있는데 **틀린 자리**로 갑니다.
-
-                         아래 관찰 줄의 칩은 처음부터 자기 발화로 갔습니다.
-                         같은 화면 안에서 둘이 달랐던 것입니다. */
-                    /* ⚠️ **`EvidenceChips` 로 감쌉니다** (결함 364). 예전에는
-                       여기서 `map` 으로 **전부** 그렸습니다 — 근거가 열둘인
-                       후보를 창 반쪽(720px)에서 열면 맨 숫자가 **세 줄**로
-                       깔려 제목 바로 아래 제일 넓은 자리를 먹었습니다.
-                       접는 판단은 `@lib` 의 `splitEvidenceChips` 에 있고
-                       그 머리말이 바로 이 해악을 적어 뒀는데, 부르는 곳이
-                       아래 관찰 줄 하나뿐이었습니다. */
                     <EvidenceChips
                       ids={candidate.evidence_utterance_ids}
                       onOpen={(id) => {
-                            select(candidate);
-                            setEvidenceDrawerOpen(true);
-                            setMobileTab('evidence');
-                            requestAnimationFrame(() => {
-                              rowRefs.current.get(id)?.scrollIntoView({
-                                behavior: reduceMotion ? 'auto' : 'smooth',
-                                block: 'center',
-                              });
+                        select(candidate);
+                        setEvidenceDrawerOpen(true);
+                        setMobileTab('evidence');
+                        requestAnimationFrame(() => {
+                          rowRefs.current.get(id)?.scrollIntoView({
+                            behavior: reduceMotion ? 'auto' : 'smooth',
+                            block: 'center',
+                          });
                         });
                       }}
                     />
@@ -1467,44 +1672,12 @@ export default function Review() {
                       />
                     </label>
                     <div className="field" id={`cand-assignee-${candidate.id}`}>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px', flexWrap: 'wrap', gap: '4px' }}>
-                        <span className="field__label" style={{ margin: 0 }}>
-                          담당자
-                          {candidate.assignee_id === null && candidate.assignee_hint && (
-                            <> — 회의에서는 “{candidate.assignee_hint}”</>
-                          )}
-                        </span>
-                        {suggestedMember && currentAssignee !== suggestedMember.user_id && (
-                          <button
-                            type="button"
-                            className="btn btn--secondary btn--sm"
-                            style={{
-                              padding: '2px 8px',
-                              fontSize: '11px',
-                              height: 'auto',
-                              borderRadius: 'var(--r-sm)',
-                            }}
-                            onClick={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              update(candidate.id, { assigneeOverride: suggestedMember.user_id });
-                            }}
-                            title={`회의 발언자(${suggestedMember.name} 님)로 즉시 지정합니다`}
-                          >
-                            ⚡ 발언자 {withJosa(suggestedMember.name, '으로로')} 배정
-                          </button>
+                      <span className="field__label">
+                        담당자
+                        {candidate.assignee_id === null && candidate.assignee_hint && (
+                          <> — 회의에서는 “{candidate.assignee_hint}”</>
                         )}
-                        {suggestedMember && currentAssignee === suggestedMember.user_id && (
-                          <span className="dc-badge dc-badge--ok" style={{ fontSize: '11px', padding: '1px 6px' }}>
-                            ✓ 발언자({suggestedMember.name}) 배정됨
-                          </span>
-                        )}
-                      </div>
-                      {/* v2 F8 — 네이티브 `<select>` 는 브라우저가 그려서
-                          나머지 UI 와 톤이 어긋나고, 다크에서 목록만 밝게
-                          떴습니다. 직접 만들지 않고 Radix 를 씁니다 —
-                          키보드·타이핑 검색·낭독기를 다시 만들면 대개 덜
-                          만들게 됩니다. */}
+                      </span>
                       <Picker
                         value={
                           effectiveAssignee(candidate, draft) === null
@@ -1516,7 +1689,6 @@ export default function Review() {
                             assigneeOverride: next === null ? null : Number(next),
                           })
                         }
-                        /* 결함 345 — 같은 이름 둘이면 목록이 같은 글자 두 줄입니다. */
                         options={members.map((m) => ({
                           value: String(m.user_id),
                           label: labelInList(m, members),
@@ -1524,11 +1696,33 @@ export default function Review() {
                         emptyLabel="미지정"
                         ariaLabel={`${candidate.title} — 담당자`}
                       />
+                      {suggestedMember && currentAssignee !== suggestedMember.user_id && (
+                        <div className="cand__suggest-row">
+                          <button
+                            type="button"
+                            className="btn btn--secondary btn--sm cand__suggest-btn"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              update(candidate.id, { assigneeOverride: suggestedMember.user_id });
+                            }}
+                            title={`회의 발언자(${suggestedMember.name} 님)로 즉시 지정합니다`}
+                          >
+                            <span aria-hidden="true">⚡</span> 발언자{' '}
+                            {withJosa(suggestedMember.name, '으로로')} 배정
+                          </button>
+                        </div>
+                      )}
+                      {suggestedMember && currentAssignee === suggestedMember.user_id && (
+                        <div className="cand__suggest-row">
+                          <span className="dc-badge dc-badge--ok" style={{ fontSize: '11px', padding: '1px 6px' }}>
+                            <span aria-hidden="true">✓</span> 발언자({suggestedMember.name}) 배정됨
+                          </span>
+                        </div>
+                      )}
                     </div>
                     <label className="field" id={`cand-deadline-${candidate.id}`}>
                       <span className="field__label">마감</span>
-                      {/* v2 F7 — `mm/dd/yyyy` 는 `lang` 으로도 `locale` 로도
-                          못 바꿉니다. 브라우저 UI 언어를 따르기 때문입니다. */}
                       <DatePicker
                         value={effectiveDeadline(candidate, draft)}
                         onChange={(next) => update(candidate.id, { deadlineOverride: next })}
@@ -1548,9 +1742,6 @@ export default function Review() {
                     </label>
                   </div>
                   <div className="cand__actions" onClick={(e) => e.stopPropagation()}>
-                    {/* ⚠️ `disabled` 가 아니라 `aria-disabled` 입니다. 비활성
-                        버튼은 포커스를 못 받아 낭독기에 사유를 못 전합니다
-                        (GOV.UK). 누르면 못 채운 칸으로 데려다 줍니다. */}
                     <button
                       type="button"
                       className={`btn btn--primary btn--sm${blocked ? ' btn--unmet' : ''}`}
@@ -1559,21 +1750,6 @@ export default function Review() {
                       title={blocked ? describeConditions(conditions) : undefined}
                       onClick={() => {
                         if (blocked) {
-                          // ⚠️ 예전에는 `cand-fields-*` 안에서 `select, input`
-                          //    을 찾았습니다. v2 F7·F8 에서 담당자를 Radix
-                          //    Select 로, 마감을 커스텀 DatePicker 로 바꾸면서
-                          //    **둘 다 `<button>` 이 됐고**, 이 줄만 안 따라
-                          //    왔습니다. 찾는 것이 0개라 **아무 데도 안
-                          //    갔습니다** — 화면은 "채우세요" 라고 하면서
-                          //    데려다 주지는 않았습니다 (결함 192).
-                          //
-                          //    그리고 첫 칸으로 보내면 안 됩니다. 담당자는
-                          //    정했고 마감만 빈 경우가 흔한데, 그때 담당자로
-                          //    데려가면 사람은 "여긴 이미 했는데?" 가 됩니다.
-                          //    **비어 있는 칸**으로 갑니다.
-                          //    ⚠️ 어느 칸인가는 `@lib` 이 **막는 이유에서**
-                          //    뽑습니다 — 레거시도 같은 답을 씁니다(결함 373).
-                          //    여기서 다시 사슬을 짜면 두 벌입니다.
                           const gap = firstApprovalGap(blockers);
                           if (gap !== null) {
                             document
@@ -1587,22 +1763,10 @@ export default function Review() {
                         }
                         update(candidate.id, { decision: 'approve' });
                       }}
-                      /* ⛔ **이미 고른 뒤에도 살아 있었습니다** (결함 267).
-                         다시 눌러도 요청이 안 나가고 화면도 안 바뀌어,
-                         고장인지 이미 된 것인지 알 수 없었습니다. 지우면
-                         「거절 → 다시 등록」이 막히므로, **고른 것으로
-                         보이게** 합니다. 판단은 `@lib`. */
                       aria-pressed={decisionPressed(draft, 'approve')}
                     >
                       등록
                     </button>
-                    {/* ⚠️ 「나중에」 였습니다. 하는 일은 `pending` 으로 되돌리는
-                        것인데, 아직 아무것도 안 정한 카드는 **이미** `pending`
-                        이라 눌러도 아무 일도 안 일어났습니다 — 그런데 이름은
-                        "미룰 수 있다" 고 약속했습니다. 미룬 채로는 검토를
-                        끝낼 수도 없습니다(모든 후보를 사람이 판단해야 열리는
-                        마무리 버튼입니다). 이름과 자리를 **실제로 하는 일**에
-                        맞춥니다 (결함 194). */}
                     {canUndoDecision(candidate, draft) && (
                       <button
                         type="button"
@@ -1641,41 +1805,11 @@ export default function Review() {
               );
             })}
           </div>
-          {showsFinishReview(lanes) && (
-            <div className="tf-review-sticky-bar">
-              <span className="t12 muted num">
-                등록 {lanes.approve} · 거절 {lanes.reject}
-                {lanes.pending > 0 ? ` · 미결정 ${lanes.pending}` : ' · 모두 결정됨'}
-              </span>
-              <button
-                type="button"
-                className={`btn btn--primary btn--sm${submitBlockedReason !== null ? ' btn--unmet' : ''}`}
-                aria-disabled={submitBlockedReason !== null || submit.isPending}
-                aria-describedby={submitBlockedReason !== null ? 'submit-reason' : undefined}
-                title={submitBlockedReason ?? undefined}
-                onClick={() => {
-                  if (submit.isPending) return;
-                  if (submitBlockedReason !== null) {
-                    const first = candidates.find(
-                      (c) => (drafts.get(c.id)?.decision ?? 'pending') === 'pending',
-                    );
-                    if (first !== undefined) {
-                      setSelectedId(first.id);
-                      document.getElementById(`cand-${first.id}`)?.scrollIntoView({ block: 'center' });
-                    }
-                    return;
-                  }
-                  onSubmit();
-                }}
-              >
-                {submit.isPending ? '저장 중…' : '검토 끝내기'}
-              </button>
-            </div>
-          )}
         </section>
 
         {/* 우 — 선택된 후보의 근거 드로어 (기본 닫힘 → 2열 여유 레이아웃, 칩·근거 보기 클릭 시 열림) */}
         <section
+          id="review-panel-evidence"
           className={`pane pane--evidence tf-review-evidence${evidenceDrawerOpen ? ' is-open' : ''}${mobileTab !== 'evidence' ? ' tf-mobile-pane-hidden' : ''}`}
           aria-label="근거"
         >
@@ -1691,7 +1825,7 @@ export default function Review() {
               aria-label="근거 패널 닫기"
               onClick={() => setEvidenceDrawerOpen(false)}
             >
-              ✕
+              <span aria-hidden="true">✕</span>
             </button>
           </div>
           <div className="pane__body">
@@ -1741,25 +1875,20 @@ export default function Review() {
                                 className="btn btn--ghost btn--sm"
                                 onClick={() => playClip(view.id)}
                               >
+                                <span aria-hidden="true">
+                                  {playingId === view.id && !audioPaused ? '⏸' : '▶'}
+                                </span>{' '}
                                 {playingId === view.id && !audioPaused
-                                  ? '⏸ 일시정지'
+                                  ? '일시정지'
                                   : playingId === view.id
-                                    ? '▶ 이어 듣기'
-                                    : '▶ 듣기'}
+                                    ? '이어 듣기'
+                                    : '듣기'}
                               </button>
                             )}
                             <button
                               type="button"
                               className="btn btn--ghost btn--sm"
-                              onClick={() => {
-                                setMobileTab('transcript');
-                                requestAnimationFrame(() => {
-                                  rowRefs.current.get(view.id)?.scrollIntoView({
-                                    behavior: reduceMotion ? 'auto' : 'smooth',
-                                    block: 'center',
-                                  });
-                                });
-                              }}
+                              onClick={() => jumpToUtterance(view.id)}
                             >
                               대화록에서 보기
                             </button>

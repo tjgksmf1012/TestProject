@@ -192,6 +192,7 @@ export default function Reports() {
   const generateMinutes = useGenerateMeetingMinutes(pid);
 
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
+  const [showAllUnminuted, setShowAllUnminuted] = useState(false);
   const [makingMinutesFor, setMakingMinutesFor] = useState<number | null>(null);
   const [minutesError, setMinutesError] = useState<string | null>(null);
   const detailPaneRef = useRef<HTMLElement | null>(null);
@@ -201,11 +202,12 @@ export default function Reports() {
     () => (typeFilter === 'all' ? allRows : allRows.filter((r) => r.report_type === typeFilter)),
     [allRows, typeFilter],
   );
+  // FE-013: 현재 필터 목록(rows)에 속하는 보고서만 선택해 필터와 상세창 불일치를 방지한다.
   const requestedId = Number(searchParams.get('report'));
   const selectedId =
-    Number.isFinite(requestedId) && allRows.some((r) => r.id === requestedId)
+    Number.isFinite(requestedId) && rows.some((r) => r.id === requestedId)
       ? requestedId
-      : rows[0]?.id ?? allRows[0]?.id ?? null;
+      : rows[0]?.id ?? null;
 
   const detail = useReportDetail(selectedId);
   const [copyNote, setCopyNote] = useState<string | null>(null);
@@ -470,22 +472,35 @@ export default function Reports() {
                   회의록을 아직 안 만든 완료 회의 ({meetingsWithoutMinutes.length})
                 </p>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  {meetingsWithoutMinutes.slice(0, 5).map((mt) => (
-                    <div
-                      key={mt.meeting_id}
-                      style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}
-                    >
-                      <span className="t12">{meetingLabel(mt.title, mt.meeting_id)}</span>
-                      <button
-                        type="button"
-                        className="btn btn--ghost btn--sm"
-                        disabled={makingMinutesFor !== null}
-                        onClick={() => void makeMinutes(mt.meeting_id)}
+                  {(showAllUnminuted ? meetingsWithoutMinutes : meetingsWithoutMinutes.slice(0, 5)).map(
+                    (mt) => (
+                      <div
+                        key={mt.meeting_id}
+                        style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}
                       >
-                        {makingMinutesFor === mt.meeting_id ? '생성 중…' : '회의록 만들기'}
-                      </button>
-                    </div>
-                  ))}
+                        <span className="t12">{meetingLabel(mt.title, mt.meeting_id)}</span>
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--sm"
+                          disabled={makingMinutesFor !== null}
+                          onClick={() => void makeMinutes(mt.meeting_id)}
+                        >
+                          {makingMinutesFor === mt.meeting_id ? '생성 중…' : '회의록 만들기'}
+                        </button>
+                      </div>
+                    ),
+                  )}
+                  {meetingsWithoutMinutes.length > 5 && (
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--sm"
+                      onClick={() => setShowAllUnminuted((prev) => !prev)}
+                    >
+                      {showAllUnminuted
+                        ? '5건만 보기'
+                        : `외 ${meetingsWithoutMinutes.length - 5}건 더 보기`}
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -509,7 +524,7 @@ export default function Reports() {
                       to={`/meeting/${detail.data.meeting_id}/lobby`}
                       className="btn btn--ghost btn--sm"
                     >
-                      회의 로비 →
+                      회의 대기실 <span aria-hidden="true">→</span>
                     </Link>
                   </>
                 )}
@@ -527,9 +542,14 @@ export default function Reports() {
                   disabled={contentTooNew}
                   onClick={downloadMarkdown}
                 >
-                  .md 다운로드
+                  문서 파일 저장 (.md)
                 </button>
-                <button type="button" className="btn btn--secondary btn--sm" onClick={() => window.print()}>
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--sm"
+                  disabled={contentTooNew}
+                  onClick={() => window.print()}
+                >
                   인쇄 / PDF 저장
                 </button>
               </div>

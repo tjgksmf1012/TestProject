@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 
 export interface ConfirmOptions {
   title: string;
@@ -10,10 +10,12 @@ export interface ConfirmOptions {
 }
 
 interface PendingConfirm {
+  id: number;
   options: ConfirmOptions;
   resolve: (value: boolean) => void;
 }
 
+let nextId = 1;
 let current: PendingConfirm | null = null;
 const queue: PendingConfirm[] = [];
 const listeners = new Set<() => void>();
@@ -37,7 +39,7 @@ function settle(accepted: boolean) {
 
 /**
  * 네이티브 `window.confirm` 을 대체하는 테마 일관 Radix 확인 모달.
- * 화면·컴포넌트·스토어 어디서든 `await confirmAction(...)` 으로 호출합니다.
+ * 파괴적 작업(`tone: 'danger'`)은 항상 안전한 취소 버튼으로 초점을 이동합니다 (`A11Y-002`).
  */
 export function confirmAction(options: ConfirmOptions | string): Promise<boolean> {
   const normalized: ConfirmOptions =
@@ -45,7 +47,7 @@ export function confirmAction(options: ConfirmOptions | string): Promise<boolean
       ? { title: '확인이 필요합니다', message: options }
       : options;
   return new Promise<boolean>((resolve) => {
-    const entry: PendingConfirm = { options: normalized, resolve };
+    const entry: PendingConfirm = { id: nextId++, options: normalized, resolve };
     if (current === null) {
       current = entry;
       notify();
@@ -71,6 +73,17 @@ export function ConfirmDialogHost() {
   const open = pending !== null;
   const opts = pending?.options;
   const isDanger = opts?.tone === 'danger';
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
+  const confirmRef = useRef<HTMLButtonElement | null>(null);
+
+  // 연속 큐 다이얼로그 전환 시에도 위험 여부에 맞게 안전 버튼으로 초점을 재설정한다 (A11Y-002).
+  useEffect(() => {
+    if (!pending) return;
+    const raf = window.requestAnimationFrame(() => {
+      (isDanger ? cancelRef : confirmRef).current?.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [pending?.id, isDanger]);
 
   return (
     <Dialog.Root
@@ -83,7 +96,10 @@ export function ConfirmDialogHost() {
         <Dialog.Overlay className="dialog-backdrop tf-confirm-backdrop" />
         <Dialog.Content
           className="dialog tf-confirm-dialog"
-          aria-label={opts?.title ?? '확인'}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            (isDanger ? cancelRef : confirmRef).current?.focus();
+          }}
         >
           <Dialog.Title className="tf-confirm-dialog__title">
             {opts?.title ?? '확인이 필요합니다'}
@@ -93,6 +109,7 @@ export function ConfirmDialogHost() {
           </Dialog.Description>
           <div className="tf-confirm-dialog__actions">
             <button
+              ref={cancelRef}
               type="button"
               className="btn btn--secondary btn--sm"
               onClick={() => settle(false)}
@@ -100,9 +117,9 @@ export function ConfirmDialogHost() {
               {opts?.cancelLabel ?? '취소'}
             </button>
             <button
+              ref={confirmRef}
               type="button"
               className={`btn ${isDanger ? 'btn--danger' : 'btn--primary'} btn--sm`}
-              autoFocus
               onClick={() => settle(true)}
             >
               {opts?.confirmLabel ?? '확인'}

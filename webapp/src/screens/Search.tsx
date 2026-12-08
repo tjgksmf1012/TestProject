@@ -51,6 +51,11 @@ export default function Search() {
   );
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  const [qaInput, setQaInput] = useState('');
+  const qaMutation = useSemanticQaMutation(validProjectId);
+  const qaAbortRef = useRef<AbortController | null>(null);
+  const lastQaQuestionRef = useRef('');
+
   useEffect(() => {
     setQuery(urlQ);
     setAssignee(urlAssignee);
@@ -63,6 +68,18 @@ export default function Search() {
     }
   }, [validProjectId, urlQ, urlAssignee, urlStatus]);
 
+  // FE-002: 프로젝트 전환 시 이전 프로젝트의 AI Q&A 입력과 답변을 완전히 초기화한다.
+  useEffect(() => {
+    qaAbortRef.current?.abort();
+    qaAbortRef.current = null;
+    setQaInput('');
+    lastQaQuestionRef.current = '';
+    qaMutation.reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [validProjectId]);
+
+  useEffect(() => () => qaAbortRef.current?.abort(), []);
+
   useEffect(() => {
     const onSlash = (e: KeyboardEvent) => {
       if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || isImeComposing(e)) return;
@@ -73,7 +90,9 @@ export default function Search() {
         tag === 'TEXTAREA' ||
         tag === 'SELECT' ||
         target?.isContentEditable ||
-        document.querySelector('[data-state="open"][aria-modal="true"], .dc-cmdk, .dc-modal, .dialog') !== null
+        document.querySelector(
+          '[data-state="open"][aria-modal="true"], .dc-cmdk, .dc-modal, .dialog, .dc-call-shell:not([hidden])',
+        ) !== null
       ) {
         return;
       }
@@ -86,8 +105,24 @@ export default function Search() {
 
   const membersQuery = useMembers(validProjectId);
   const members = membersQuery.data ?? [];
-  const [qaInput, setQaInput] = useState('');
-  const qaMutation = useSemanticQaMutation(validProjectId);
+
+  const runQa = (questionText: string) => {
+    const trimmed = questionText.trim();
+    if (!trimmed || qaMutation.isPending) return;
+    qaAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    qaAbortRef.current = ctrl;
+    lastQaQuestionRef.current = trimmed;
+    qaMutation.reset();
+    qaMutation.mutate({ question: trimmed, top_k: 5, signal: ctrl.signal });
+  };
+
+  const formatSec = (sec: number): string => {
+    const safe = Math.max(0, Math.floor(sec));
+    const m = Math.floor(safe / 60);
+    const s = safe % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
 
   const searchQuery = useFilteredProjectSearch(validProjectId, submitted);
   const chatQuery = useChatMessageSearch(
@@ -258,21 +293,19 @@ export default function Search() {
             </form>
 
             {validProjectId !== undefined && (
-              <section className="ai-qa-card" aria-label="회의 AI 근거 질문">
+              <section className="ai-qa-card" aria-label="회의 AI 질문">
                 <form
                   className="ai-qa-card__form"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    const trimmed = qaInput.trim();
-                    if (!trimmed || qaMutation.isPending) return;
-                    qaMutation.mutate({ question: trimmed, top_k: 5 });
+                    runQa(qaInput);
                   }}
                 >
-                  <span className="ai-qa-card__badge">AI 근거 질문</span>
+                  <span className="ai-qa-card__badge">회의 AI 질문</span>
                   <input
                     type="text"
                     className="input ai-qa-card__input"
-                    aria-label="회의록 자연어 질문"
+                    aria-label="회의 내용 질문"
                     placeholder="예: 로그인 인증 방식 왜 바꿨지?"
                     value={qaInput}
                     onChange={(e) => setQaInput(e.target.value)}
@@ -282,18 +315,63 @@ export default function Search() {
                     className="btn btn--primary btn--sm"
                     disabled={!qaInput.trim() || qaMutation.isPending}
                   >
-                    {qaMutation.isPending ? '근거 탐색…' : '질문하기'}
+                    {qaMutation.isPending ? '답변 찾는 중…' : '질문하기'}
                   </button>
+                  {qaMutation.isPending && (
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--sm"
+                      onClick={() => {
+                        qaAbortRef.current?.abort();
+                        qaAbortRef.current = null;
+                        qaMutation.reset();
+                      }}
+                    >
+                      취소
+                    </button>
+                  )}
+                  {(qaMutation.data || qaMutation.isError) && !qaMutation.isPending && (
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--sm"
+                      onClick={() => {
+                        setQaInput('');
+                        qaMutation.reset();
+                      }}
+                    >
+                      지우기
+                    </button>
+                  )}
                 </form>
 
-                {qaMutation.isError && (
-                  <p className="t12 muted" role="alert" style={{ margin: '8px 0 0' }}>
-                    회의 근거를 조회하지 못했습니다. 잠시 후 다시 시도해 주세요.
-                  </p>
-                )}
+                {/* A11Y-003: 상시 마운트된 role="alert" 컨테이너 */}
+                <div role="alert" aria-live="assertive">
+                  {qaMutation.isError &&
+                    !(qaMutation.error instanceof DOMException && qaMutation.error.name === 'AbortError') && (
+                      <div className="ai-qa-card__error" style={{ marginTop: '8px' }}>
+                        <span className="t12 muted">
+                          회의 근거를 조회하지 못했습니다. 잠시 후 다시 시도해 주세요.
+                        </span>{' '}
+                        {lastQaQuestionRef.current && (
+                          <button
+                            type="button"
+                            className="btn btn--ghost btn--sm"
+                            onClick={() => runQa(lastQaQuestionRef.current)}
+                          >
+                            다시 시도
+                          </button>
+                        )}
+                      </div>
+                    )}
+                </div>
 
                 {qaMutation.data && (
-                  <div className="ai-qa-card__result" role="status">
+                  <div className="ai-qa-card__result">
+                    <p className="visually-hidden" role="status">
+                      {qaMutation.data.citations.length > 0
+                        ? `관련 근거 ${qaMutation.data.citations.length}건을 찾았습니다.`
+                        : '관련 근거를 찾지 못했습니다.'}
+                    </p>
                     <p className="ai-qa-card__answer">{qaMutation.data.answer}</p>
                     {qaMutation.data.citations.length > 0 && (
                       <ul className="ai-qa-card__citations">
@@ -301,12 +379,13 @@ export default function Search() {
                           <li key={`${c.meeting_id ?? 0}-${c.utterance_id}`} className="ai-qa-card__cite">
                             <span className="ai-qa-card__cite-meta">
                               <strong>{c.speaker}</strong> · {c.meeting_title}
-                              <span className="num"> ({Math.round(c.similarity * 100)}%)</span>
+                              <span className="num"> · {formatSec(c.start_sec)}</span>
+                              <span className="num"> · 관련도 {Math.round(c.similarity * 100)}%</span>
                             </span>
                             <span className="ai-qa-card__cite-text">“{c.text}”</span>
                             {c.meeting_id !== null && (
                               <Link
-                                to={`/meeting/${c.meeting_id}/review`}
+                                to={`/meeting/${c.meeting_id}/review?utterance=${c.utterance_id}&t=${Math.floor(c.start_sec)}`}
                                 className="btn btn--ghost btn--sm"
                               >
                                 근거 보기
@@ -330,18 +409,21 @@ export default function Search() {
                   onClick={() => {
                     void searchQuery.refetch();
                     void chatQuery.refetch();
+                    void membersQuery.refetch();
                   }}
                 >
                   다시 시도
                 </button>
               </Problem>
             ) : submitted === null ? (
-              <div className="empty">
-                <p style={{ margin: '0 0 6px', fontWeight: 600 }}>찾을 말을 넣거나 업무 조건을 골라 검색하세요</p>
-                <p className="t12 muted" style={{ margin: 0 }}>
-                  회의 발화와 팀 채팅은 두 글자 이상 검색어로 찾으며, 담당자·상태 조건은 칸반 업무에 적용됩니다.
-                </p>
-              </div>
+              qaMutation.data ? null : (
+                <div className="empty">
+                  <p style={{ margin: '0 0 6px', fontWeight: 600 }}>찾을 말을 넣거나 업무 조건을 골라 검색하세요</p>
+                  <p className="t12 muted" style={{ margin: 0 }}>
+                    회의 발언과 팀 채팅은 두 글자 이상 검색어로 찾으며, 담당자·상태 조건은 칸반 업무에 적용됩니다.
+                  </p>
+                </div>
+              )
             ) : isFetching ? (
               <p className="t13 muted" role="status">프로젝트 자료를 찾는 중입니다…</p>
             ) : hits.length === 0 && chatHits.length === 0 ? (
@@ -351,7 +433,7 @@ export default function Search() {
                   이 프로젝트 안에서만 찾습니다 — 다른 팀 자료는 나오지 않습니다.
                 </p>
                 <p className="t12 faint" style={{ margin: 0 }}>
-                  다른 낱말로 찾거나, 업무 담당자·상태만으로 찾아보세요.
+                  다른 검색어로 찾거나, 업무 담당자·상태만으로 찾아보세요.
                 </p>
               </div>
             ) : (

@@ -15,11 +15,14 @@ import {
   buildCaptionsSrt,
   CAPTION_SOURCE_LANGUAGES,
   CAPTION_TARGET_LANGUAGES,
+  formatCaptionClock,
   LiveCaptionClient,
   type CaptionEntry,
+  type LiveCaptionStatus,
 } from '../lib/liveCaptions.ts';
 import { apiFailureText } from '../api/client.ts';
 import { confirmAction } from './ConfirmDialog.tsx';
+import { PreMeetingBriefCard } from './PreMeetingBriefCard.tsx';
 import {
   AUDIO_PREFS_KEY,
   defaultAudioPrefs,
@@ -33,6 +36,7 @@ import { meetingLabel } from '@lib/ui/naming.ts';
 import {
   getCallLaunch,
   publishCallLaunch as publish,
+  registerCallRecordingChecker,
   subscribeCallLaunch as subscribe,
   triggerInstantCall,
   type CallLaunch as Launch,
@@ -158,11 +162,18 @@ function MeetingRoom({
   const autoConsentedMeetingRef = useRef<number | null>(null);
   const [tab, setTab] = useState<'call' | 'record' | 'chat' | 'captions'>('call');
   const [captionsOn, setCaptionsOn] = useState(false);
-  const [captionStatus, setCaptionStatus] = useState<'connecting' | 'connected' | 'closed' | 'error'>('closed');
+  const [captionStatus, setCaptionStatus] = useState<LiveCaptionStatus>('closed');
   const [captionSourceLang, setCaptionSourceLang] = useState('auto');
   const [captionTargetLang, setCaptionTargetLang] = useState('none');
+  const [captionDisplayMode, setCaptionDisplayMode] = useState<'both' | 'translated' | 'hidden'>('both');
   const [captionEntries, setCaptionEntries] = useState<CaptionEntry[]>([]);
+  const [captionArchiveCount, setCaptionArchiveCount] = useState(0);
+  const [captionSlow, setCaptionSlow] = useState(false);
+  const [captionNowTick, setCaptionNowTick] = useState(() => Date.now());
+  const captionArchiveRef = useRef<CaptionEntry[]>([]);
   const captionClientRef = useRef<LiveCaptionClient | null>(null);
+  const captionLogRef = useRef<HTMLDivElement | null>(null);
+  const captionPinnedRef = useRef(true);
   const preBrief = usePreMeetingBrief(state.projectId);
   const [problem, setProblem] = useState<string | null>(null);
   const [mediaNote, setMediaNote] = useState<string | null>(null);
@@ -209,11 +220,12 @@ function MeetingRoom({
   const micTestRafRef = useRef(0);
   const micTestGenRef = useRef(0);
 
-  // 실시간 자막·번역 WebSocket 수명 관리 (사용자가 CC 자막을 켰을 때만 연결)
+  // 실시간 자막·번역 WebSocket 수명 관리 (사용자가 실시간 자막을 켰을 때만 연결)
   useEffect(() => {
     if (!started || !captionsOn || meetingId === undefined) {
       captionClientRef.current?.stop();
       captionClientRef.current = null;
+      setCaptionSlow(false);
       return;
     }
     const client = new LiveCaptionClient({
@@ -221,11 +233,28 @@ function MeetingRoom({
       sourceLang: captionSourceLang,
       targetLang: captionTargetLang,
       captureMic: true,
+      inputDeviceId: audioPrefs.inputDeviceId,
+      muted: callState.micMuted,
+      onSlowConnection: (slow) => setCaptionSlow(slow),
       onStatusChange: (nextStatus, detail) => {
         setCaptionStatus(nextStatus);
-        if (nextStatus === 'error' && detail) setMediaNote(detail);
+        if ((nextStatus === 'error' || nextStatus === 'reconnecting') && detail) {
+          setMediaNote(detail);
+        } else if (nextStatus === 'connected') {
+          setMediaNote(null);
+        }
       },
       onCaption: (entry) => {
+        setCaptionNowTick(Date.now());
+        if (entry.isFinal) {
+          const arc = captionArchiveRef.current;
+          const aIdx = arc.findIndex(
+            (item) => item.segmentId === entry.segmentId && item.speakerId === entry.speakerId,
+          );
+          if (aIdx !== -1) arc[aIdx] = entry;
+          else arc.push(entry);
+          setCaptionArchiveCount(arc.length);
+        }
         setCaptionEntries((prev) => {
           const idx = prev.findIndex(
             (item) => item.segmentId === entry.segmentId && item.speakerId === entry.speakerId,
@@ -245,7 +274,33 @@ function MeetingRoom({
       client.stop();
       captionClientRef.current = null;
     };
-  }, [started, captionsOn, meetingId]);
+  }, [started, captionsOn, meetingId, audioPrefs.inputDeviceId]);
+
+  // CAP-001 (P0): 통화 음소거 상태를 실시간 자막 마이크 캡처에 즉시 동기화한다.
+  useEffect(() => {
+    captionClientRef.current?.setMuted(callState.micMuted);
+  }, [callState.micMuted]);
+
+  // 8초 무발화 시 오버레이 자동 페이드를 위한 경량 타이머 (CAP-003)
+  useEffect(() => {
+    if (!captionsOn) return;
+    const id = window.setInterval(() => setCaptionNowTick(Date.now()), 2000);
+    return () => window.clearInterval(id);
+  }, [captionsOn]);
+
+  // CAP-010: 자막 로그 하단 고정 자동 스크롤 (사용자가 위로 스크롤한 경우 일시정지)
+  useEffect(() => {
+    const el = captionLogRef.current;
+    if (!el || !captionPinnedRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [captionEntries, tab]);
+
+  // FE-016: 같은 프로젝트 최소화 중 대면/온라인 모드로 재열기 시 initialMode 반영
+  useEffect(() => {
+    if (!started && state.initialMode) {
+      setDraftMode(state.initialMode);
+    }
+  }, [started, state.initialMode]);
 
   useEffect(() => {
     captionClientRef.current?.updateConfig({
@@ -255,7 +310,9 @@ function MeetingRoom({
   }, [captionSourceLang, captionTargetLang]);
 
   const downloadCaptionsSrt = () => {
-    const srt = buildCaptionsSrt(captionEntries, captionTargetLang);
+    const source =
+      captionArchiveRef.current.length > 0 ? captionArchiveRef.current : captionEntries;
+    const srt = buildCaptionsSrt(source, captionTargetLang);
     if (!srt) return;
     const blob = new Blob([srt], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -654,9 +711,17 @@ function MeetingRoom({
     return () => window.removeEventListener('message', onMessage);
   }, [started, meetingId, onNavigate, queryClient, stopAllMedia, getCallBridge]);
 
-  // 회의가 바뀌면 이전 회의의 미디어·통화 상태를 깨끗이 초기화합니다.
+  // 회의가 바뀌면 이전 회의의 미디어·통화·자막 상태를 깨끗이 초기화합니다 (CAP-006).
   useEffect(() => {
     stopAllMedia();
+    captionClientRef.current?.stop();
+    captionClientRef.current = null;
+    captionArchiveRef.current = [];
+    setCaptionArchiveCount(0);
+    setCaptionEntries([]);
+    setCaptionsOn(false);
+    setCaptionStatus('closed');
+    setCaptionSlow(false);
     setHandRaised(false);
     setSelectedScreenId(null);
     setMediaNote(null);
@@ -769,38 +834,68 @@ function MeetingRoom({
 
   const elapsedClock = `${String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:${String(elapsedSec % 60).padStart(2, '0')}`;
 
+  // FE-016: 다른 프로젝트 전환 시 현재 녹음 진행 여부를 스토어에 보고한다.
+  useEffect(() => {
+    registerCallRecordingChecker(() => started && trackBadge.recording);
+    return () => registerCallRecordingChecker(null);
+  }, [started, trackBadge.recording]);
+
+  // CAP-003: 마지막 갱신 시각 기준 최근 2건 롤링 오버레이 (다중 화자 starvation 해소 + 8초 페이드)
+  const overlayCaptions = (() => {
+    if (!captionsOn || captionDisplayMode === 'hidden') return [];
+    const sorted = captionEntries
+      .slice()
+      .sort((a, b) => a.updatedAt - b.updatedAt)
+      .filter((entry) => captionNowTick - entry.updatedAt <= 8000);
+    return sorted.slice(-2);
+  })();
+  const latestFinalCaption = (() => {
+    for (let i = captionEntries.length - 1; i >= 0; i -= 1) {
+      if (captionEntries[i]?.isFinal) return captionEntries[i]!;
+    }
+    return null;
+  })();
+  const miniCaption = overlayCaptions[overlayCaptions.length - 1] ?? null;
+  const captionStatusBadge =
+    captionStatus === 'connected'
+      ? { text: callState.micMuted ? '음소거 · 일시정지' : '실시간', tone: 'dc-badge dc-badge--ok' }
+      : captionStatus === 'connecting' || captionStatus === 'reconnecting'
+        ? { text: captionStatus === 'reconnecting' ? '재연결 중…' : '연결 중…', tone: 'dc-badge' }
+        : captionStatus === 'error'
+          ? { text: '연결 끊김', tone: 'dc-badge dc-badge--danger' }
+          : { text: '꺼짐', tone: 'dc-badge' };
+
   return (
     <>
       {state.minimized && (
         <aside className="meeting-mini dc-pip dc-pip--room" aria-label="열려 있는 회의 창">
-          <div className="dc-pip__hdr">
-            <span className="dc-pip__live">● {title}</span>
-            <span className={trackBadge.tone}>{trackBadge.text}</span>
-          </div>
-          <div className="dc-pip__body">
-            <div className="dc-pip__peers">
-              <div className={`dc-avatar dc-avatar--sm ${trackBadge.recording || callState.localSpeaking ? 'dc-avatar--speaking' : ''}`}>
-                {(userName || '나').slice(0, 1)}
-              </div>
-              <span className="dc-pip__sub">
-                {trackBadge.recording ? (
-                  <>
-                    녹음 <span className="num">{elapsedClock}</span>
-                  </>
-                ) : started ? (
-                  callState.micMuted ? '통화 중 · 음소거' : callState.summary
-                ) : (
-                  '입장 준비 중'
-                )}
+          <div className="dc-pip__row">
+            <div className="dc-pip__hdr">
+              <span className="dc-pip__live" title={title}>
+                ● {title}
+              </span>
+              <span className={trackBadge.tone}>
+                {trackBadge.recording ? `녹음 ${elapsedClock}` : trackBadge.text}
               </span>
             </div>
             <div className="dc-pip__actions">
+              {started && (
+                <button
+                  type="button"
+                  className={`btn btn--sm ${captionsOn ? 'btn--primary' : 'btn--ghost'}`}
+                  aria-pressed={captionsOn}
+                  onClick={() => setCaptionsOn((prev) => !prev)}
+                  title={captionsOn ? '실시간 자막 끄기' : '실시간 자막 켜기'}
+                >
+                  자막
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn--secondary btn--sm"
                 onClick={() => publish({ ...state, minimized: false })}
               >
-                회의 창 다시 열기
+                다시 열기
               </button>
               <button
                 type="button"
@@ -812,6 +907,32 @@ function MeetingRoom({
               </button>
             </div>
           </div>
+          {started && captionsOn && miniCaption ? (
+            <div className="dc-pip__caption" title={miniCaption.text}>
+              <strong>{miniCaption.speakerName}:</strong>{' '}
+              <span>
+                {captionTargetLang !== 'none' && miniCaption.translations[captionTargetLang]
+                  ? miniCaption.translations[captionTargetLang]
+                  : miniCaption.text}
+              </span>
+            </div>
+          ) : (
+            <div className="dc-pip__sub-line">
+              <div
+                className={`dc-avatar dc-avatar--xs ${trackBadge.recording || callState.localSpeaking ? 'dc-avatar--speaking' : ''}`}
+                aria-hidden="true"
+              >
+                {(userName || '나').slice(0, 1)}
+              </div>
+              <span className="dc-pip__sub">
+                {started
+                  ? callState.micMuted
+                    ? '통화 중 · 음소거'
+                    : callState.summary
+                  : '입장 준비 중'}
+              </span>
+            </div>
+          )}
         </aside>
       )}
 
@@ -858,31 +979,18 @@ function MeetingRoom({
                   </button>
                 )}
                 {started && (
-                  <>
-                    <button
-                      type="button"
-                      className={`dc-btn tf-call-top-audio-btn ${audioPanelOpen ? 'dc-btn--blurple' : 'dc-btn--ghost'}`}
-                      aria-expanded={audioPanelOpen}
-                      onClick={() => {
-                        setTab('call');
-                        setAudioPanelOpen((prev) => !prev);
-                      }}
-                    >
-                      마이크 설정
-                    </button>
-                    <button
-                      type="button"
-                      className="dc-btn dc-btn--ghost"
-                      onClick={() => {
-                        publish({ ...state, minimized: true });
-                        requestAnimationFrame(() =>
-                          document.querySelector<HTMLButtonElement>('.meeting-mini button')?.focus(),
-                        );
-                      }}
-                    >
-                      작게 두기
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    className="dc-btn dc-btn--ghost"
+                    onClick={() => {
+                      publish({ ...state, minimized: true });
+                      requestAnimationFrame(() =>
+                        document.querySelector<HTMLButtonElement>('.meeting-mini button')?.focus(),
+                      );
+                    }}
+                  >
+                    작게 두기
+                  </button>
                 )}
                 <button
                   type="button"
@@ -936,8 +1044,21 @@ function MeetingRoom({
                               type="button"
                               role="radio"
                               aria-checked={draftMode === opt.value}
+                              tabIndex={draftMode === opt.value ? 0 : -1}
                               className={`tf-mode-option${draftMode === opt.value ? ' is-selected' : ''}`}
                               onClick={() => setDraftMode(opt.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                                  e.preventDefault();
+                                  const next = draftMode === 'multitrack' ? 'single' : 'multitrack';
+                                  setDraftMode(next);
+                                  const group = e.currentTarget.parentElement;
+                                  const targetBtn = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[
+                                    next === 'multitrack' ? 0 : 1
+                                  ];
+                                  targetBtn?.focus();
+                                }
+                              }}
                             >
                               <strong className="t13">{opt.title}</strong>
                               <span className="t12 muted">{opt.desc}</span>
@@ -1006,7 +1127,7 @@ function MeetingRoom({
                                 <span>
                                   {meetingLabel(meeting.title, meeting.meeting_id)} · {scheduledTag}
                                 </span>
-                                <span>→</span>
+                                <span aria-hidden="true">→</span>
                               </button>
                             </li>
                           );
@@ -1028,7 +1149,7 @@ function MeetingRoom({
                         target="_blank"
                         rel="noopener noreferrer"
                       >
-                        로비 ↗
+                        대기실 <span aria-hidden="true">↗</span>
                       </a>
                     </div>
 
@@ -1082,7 +1203,7 @@ function MeetingRoom({
                             disabled={mutations.consent.isPending || joining}
                             onChange={(event) => void giveConsent('recording', event.target.checked)}
                           />
-                          <span>회의 녹음과 전사에 동의합니다</span>
+                          <span>회의 녹음과 텍스트 변환에 동의합니다</span>
                         </label>
                         <label className="dc-consent-check dc-consent-check--sub">
                           <input
@@ -1144,22 +1265,11 @@ function MeetingRoom({
                             : (consent.data?.message ?? '팀원 동의를 기다리는 중입니다.')}
                     </p>
 
-                    {preBrief.data && preBrief.data.bullets.length > 0 && (
-                      <details className="ai-brief-card ai-brief-card--compact">
-                        <summary className="ai-brief-card__summary">
-                          <span className="ai-brief-card__badge">30초 브리핑</span>
-                          <span>{preBrief.data.headline}</span>
-                        </summary>
-                        <ul className="ai-brief-card__list">
-                          {preBrief.data.bullets.map((b, idx) => (
-                            <li key={`${b.category}-${idx}`} className="ai-brief-card__item">
-                              <span className="ai-brief-card__label">{b.label}</span>
-                              <span className="ai-brief-card__detail">{b.detail}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </details>
-                    )}
+                    <PreMeetingBriefCard
+                      projectId={state.projectId}
+                      brief={preBrief.data}
+                      compact
+                    />
 
                     <div className="dc-prejoin-actions">
                       {canOneClickJoin ? (
@@ -1221,9 +1331,20 @@ function MeetingRoom({
                       ? ['record', 'captions', 'chat']
                       : ['call', 'record', 'captions', 'chat'];
                   const activeStageTab = stageTabs.includes(tab) ? tab : stageTabs[0]!;
-                  const latestCaption = captionEntries[captionEntries.length - 1] ?? null;
                   return (
                     <>
+                      {/* A11Y-003: 확정 자막만 스크린리더로 낭독하는 전용 숨김 라이브 영역 */}
+                      <div className="visually-hidden" aria-live="polite" aria-atomic="true">
+                        {captionsOn && latestFinalCaption
+                          ? `${latestFinalCaption.speakerName}: ${
+                              captionTargetLang !== 'none' &&
+                              latestFinalCaption.translations[captionTargetLang]
+                                ? latestFinalCaption.translations[captionTargetLang]
+                                : latestFinalCaption.text
+                            }`
+                          : ''}
+                      </div>
+
                       <div className="dc-stage-tabs" role="tablist" aria-label="회의 도구">
                         {stageTabs.map((key, index, keys) => (
                           <button
@@ -1254,10 +1375,44 @@ function MeetingRoom({
                               : key === 'record'
                                 ? '녹음 시작·종료'
                                 : key === 'captions'
-                                  ? `실시간 자막${captionsOn ? ' ●' : ''}`
+                                  ? `실시간 자막${captionsOn && captionStatus === 'connected' ? ' ●' : ''}`
                                   : '프로젝트 채팅'}
                           </button>
                         ))}
+                      </div>
+
+                      {/* CAP-005 & A11Y-003: 모든 탭(통화·자막·녹음·채팅·대면)에서 공유되는 오류/안내 배너 */}
+                      <div role="alert" aria-live="assertive">
+                        {(mediaNote || captionSlow) && (
+                          <div className="tf-stage-notice">
+                            <span>
+                              {mediaNote ?? '네트워크가 느려 실시간 자막 전송이 지연되고 있습니다.'}
+                            </span>
+                            <div className="tf-row-actions">
+                              {captionsOn && captionStatus === 'error' && (
+                                <button
+                                  type="button"
+                                  className="dc-btn dc-btn--blurple"
+                                  onClick={() => {
+                                    setMediaNote(null);
+                                    captionClientRef.current?.reconnectNow();
+                                  }}
+                                >
+                                  다시 연결
+                                </button>
+                              )}
+                              {mediaNote && (
+                                <button
+                                  type="button"
+                                  className="dc-btn dc-btn--ghost tf-stage-notice__close"
+                                  onClick={() => setMediaNote(null)}
+                                >
+                                  닫기
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {stageTabs.map((key) => (
@@ -1284,18 +1439,39 @@ function MeetingRoom({
                         <div className="caption-toolbar">
                           <button
                             type="button"
-                            className={`dc-btn ${captionsOn ? 'dc-btn--green' : 'dc-btn--blurple'}`}
+                            className={`dc-btn ${
+                              captionsOn && captionStatus === 'connected'
+                                ? 'dc-btn--green'
+                                : captionsOn && captionStatus === 'error'
+                                  ? 'dc-btn--danger'
+                                  : 'dc-btn--blurple'
+                            }`}
                             aria-pressed={captionsOn}
                             onClick={() => setCaptionsOn((prev) => !prev)}
                           >
-                            {captionsOn
-                              ? captionStatus === 'connecting'
+                            {!captionsOn
+                              ? '실시간 자막 켜기'
+                              : captionStatus === 'connecting' || captionStatus === 'reconnecting'
                                 ? '자막 연결 중…'
-                                : 'CC 실시간 자막 끄기'
-                              : 'CC 실시간 자막 켜기'}
+                                : captionStatus === 'error'
+                                  ? '실시간 자막 끄기'
+                                  : '실시간 자막 끄기'}
                           </button>
+                          <span className={captionStatusBadge.tone}>{captionStatusBadge.text}</span>
+                          {captionsOn && captionStatus === 'error' && (
+                            <button
+                              type="button"
+                              className="dc-btn dc-btn--blurple"
+                              onClick={() => {
+                                setMediaNote(null);
+                                captionClientRef.current?.reconnectNow();
+                              }}
+                            >
+                              다시 연결
+                            </button>
+                          )}
                           <label className="caption-select-wrap">
-                            <span className="t12 muted">발화 언어</span>
+                            <span className="t12 muted">말하는 언어</span>
                             <select
                               className="input"
                               value={captionSourceLang}
@@ -1322,21 +1498,68 @@ function MeetingRoom({
                               ))}
                             </select>
                           </label>
+                          <label className="caption-select-wrap">
+                            <span className="t12 muted">화면 표시</span>
+                            <select
+                              className="input"
+                              value={captionDisplayMode}
+                              onChange={(e) =>
+                                setCaptionDisplayMode(
+                                  e.target.value as 'both' | 'translated' | 'hidden',
+                                )
+                              }
+                            >
+                              <option value="both">원문 + 번역</option>
+                              <option value="translated">번역만</option>
+                              <option value="hidden">자막 상자 숨김</option>
+                            </select>
+                          </label>
                           <button
                             type="button"
                             className="dc-btn dc-btn--ghost"
-                            disabled={!captionEntries.some((c) => c.isFinal)}
+                            disabled={captionEntries.length === 0}
+                            onClick={() => {
+                              captionArchiveRef.current = [];
+                              setCaptionArchiveCount(0);
+                              setCaptionEntries([]);
+                            }}
+                          >
+                            기록 비우기
+                          </button>
+                          <button
+                            type="button"
+                            className="dc-btn dc-btn--ghost"
+                            disabled={
+                              captionArchiveCount === 0 && !captionEntries.some((c) => c.isFinal)
+                            }
                             onClick={downloadCaptionsSrt}
                           >
-                            SRT 저장
+                            자막 파일 저장
                           </button>
                         </div>
-                        <div className="caption-log" role="log" aria-live="polite">
+                        {captionArchiveCount > 200 && (
+                          <p className="t12 muted" style={{ margin: '0 0 6px' }}>
+                            화면에는 최근 200건만 표시하며, 자막 파일 저장 시 전체{' '}
+                            <span className="num">{captionArchiveCount}</span>건이 모두 저장됩니다.
+                          </p>
+                        )}
+                        <div
+                          ref={captionLogRef}
+                          className="caption-log"
+                          role="log"
+                          onScroll={(e) => {
+                            const el = e.currentTarget;
+                            captionPinnedRef.current =
+                              el.scrollHeight - el.scrollTop - el.clientHeight < 36;
+                          }}
+                        >
                           {captionEntries.length === 0 ? (
                             <p className="t13 muted">
                               {captionsOn
-                                ? '마이크로 말씀하시면 실시간 자막과 번역이 여기에 표시됩니다.'
-                                : '상단 버튼으로 실시간 자막을 켜세요. 메모리 스트림으로만 동작합니다.'}
+                                ? callState.micMuted
+                                  ? '마이크가 음소거되어 있습니다. 음소거를 해제하면 실시간 자막이 표시됩니다.'
+                                  : '마이크로 말씀하시면 실시간 자막과 번역이 여기에 표시됩니다.'
+                                : '상단 버튼으로 실시간 자막을 켜세요. 자막은 저장되지 않고 회의 중에만 표시됩니다.'}
                             </p>
                           ) : (
                             captionEntries.map((entry) => {
@@ -1352,10 +1575,12 @@ function MeetingRoom({
                                   <div className="caption-log__head">
                                     <strong>{entry.speakerName}</strong>
                                     <span className="t11 muted num">
-                                      {entry.isFinal ? `${entry.latencyMs}ms` : '인식 중…'}
+                                      {entry.isFinal ? formatCaptionClock(entry.startMs) : '인식 중…'}
                                     </span>
                                   </div>
-                                  <p className="caption-log__orig">{entry.text}</p>
+                                  {(captionDisplayMode !== 'translated' || !trText) && (
+                                    <p className="caption-log__orig">{entry.text}</p>
+                                  )}
                                   {trText && <p className="caption-log__trans">{trText}</p>}
                                 </div>
                               );
@@ -1366,25 +1591,12 @@ function MeetingRoom({
                     ) : key === 'record' ? (
                       <iframe
                         ref={recordFrameRef}
-                        title="개별 트랙 녹음"
+                        title="참여자별 음성 녹음"
                         src={`/index.html?meeting=${meetingId}&embedded=1`}
                         allow="microphone; autoplay"
                       />
                     ) : (
                       <div className="tf-stage-shell">
-                        {mediaNote && (
-                          <div className="tf-stage-notice" role="status">
-                            <span>{mediaNote}</span>
-                            <button
-                              type="button"
-                              className="dc-btn dc-btn--ghost tf-stage-notice__close"
-                              onClick={() => setMediaNote(null)}
-                            >
-                              닫기
-                            </button>
-                          </div>
-                        )}
-
                         <div className="tf-stage-viewport">
                           {(() => {
                             const bridge = getCallBridge();
@@ -1424,8 +1636,8 @@ function MeetingRoom({
                             const screenLabel = chosenScreen
                               ? chosenScreen.headerLabel
                               : isOfflineSingle
-                                ? '대면 녹음 무대'
-                                : '화상·음성 무대';
+                                ? '대면 녹음'
+                                : '화상·음성 회의';
                             const myMuteSuffix = !callState.micReady
                               ? ' · 마이크 꺼짐'
                               : callState.micMuted
@@ -1706,6 +1918,38 @@ function MeetingRoom({
                               </>
                             );
                           })()}
+
+                          {/* CAP-002 & CAP-003: 영상 영역 내부 하단 진짜 오버레이 (독 점프 0px, 롤링 2줄) */}
+                          {overlayCaptions.length > 0 && (
+                            <div className="caption-overlay" aria-label="실시간 자막">
+                              {overlayCaptions.map((entry) => {
+                                const trText =
+                                  captionTargetLang !== 'none'
+                                    ? entry.translations[captionTargetLang]
+                                    : undefined;
+                                return (
+                                  <div
+                                    key={`${entry.speakerId}-${entry.segmentId}`}
+                                    className="caption-overlay__item"
+                                  >
+                                    <span className="caption-overlay__speaker">
+                                      {entry.speakerName}
+                                    </span>
+                                    <div className="caption-overlay__lines">
+                                      {(captionDisplayMode !== 'translated' || !trText) && (
+                                        <p
+                                          className={`caption-overlay__orig${entry.isFinal ? '' : ' is-partial'}`}
+                                        >
+                                          {entry.text}
+                                        </p>
+                                      )}
+                                      {trText && <p className="caption-overlay__trans">{trText}</p>}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
 
                         {audioPanelOpen && (
@@ -1774,7 +2018,7 @@ function MeetingRoom({
                                       updateAudioPref('echoCancellation', event.target.checked)
                                     }
                                   />
-                                  <span>에코 제거</span>
+                                  <span>울림(에코) 제거</span>
                                 </label>
                                 <label className="dc-consent-check">
                                   <input
@@ -1811,7 +2055,23 @@ function MeetingRoom({
                           </div>
                         )}
 
-                        <div className="dc-call-dock tf-call-dock" role="toolbar" aria-label="통화 미디어 제어">
+                        <div
+                          className="dc-call-dock tf-call-dock"
+                          role="toolbar"
+                          aria-label="통화 미디어 제어"
+                          onKeyDown={(e) => {
+                            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+                            const items = Array.from(
+                              e.currentTarget.querySelectorAll<HTMLElement>('button, select'),
+                            );
+                            const idx = items.indexOf(document.activeElement as HTMLElement);
+                            if (idx === -1) return;
+                            e.preventDefault();
+                            const next =
+                              items[(idx + (e.key === 'ArrowRight' ? 1 : items.length - 1)) % items.length];
+                            next?.focus();
+                          }}
+                        >
                           <button
                             type="button"
                             className={`dc-dock-btn ${
@@ -1905,11 +2165,25 @@ function MeetingRoom({
 
                           <button
                             type="button"
-                            className={`dc-dock-btn ${captionsOn ? 'dc-dock-btn--on' : ''}`}
+                            className={`dc-dock-btn ${
+                              captionsOn && captionStatus === 'connected'
+                                ? 'dc-dock-btn--on'
+                                : captionsOn && captionStatus === 'error'
+                                  ? 'dc-dock-btn--off'
+                                  : ''
+                            }`}
                             aria-pressed={captionsOn}
                             onClick={() => setCaptionsOn((prev) => !prev)}
                           >
-                            <span>{captionsOn ? 'CC 자막 켜짐' : 'CC 자막'}</span>
+                            <span>
+                              {!captionsOn
+                                ? '실시간 자막'
+                                : captionStatus === 'connecting' || captionStatus === 'reconnecting'
+                                  ? '자막 연결 중'
+                                  : captionStatus === 'error'
+                                    ? '자막 끊김'
+                                    : '실시간 자막 켜짐'}
+                            </span>
                           </button>
 
                           {captionsOn && (
@@ -1936,30 +2210,9 @@ function MeetingRoom({
                           </button>
                         </div>
 
-                        {captionsOn && latestCaption && (
-                          <div className="caption-overlay" role="status" aria-live="polite">
-                            <span className="caption-overlay__speaker">
-                              {latestCaption.speakerName}
-                            </span>
-                            <div className="caption-overlay__lines">
-                              <p
-                                className={`caption-overlay__orig${latestCaption.isFinal ? '' : ' is-partial'}`}
-                              >
-                                {latestCaption.text}
-                              </p>
-                              {captionTargetLang !== 'none' &&
-                                latestCaption.translations[captionTargetLang] && (
-                                  <p className="caption-overlay__trans">
-                                    {latestCaption.translations[captionTargetLang]}
-                                  </p>
-                                )}
-                            </div>
-                          </div>
-                        )}
-
                         <div className={`tf-call-engine${engineExpanded ? ' is-expanded' : ''}`}>
                           <div className="tf-call-engine__bar">
-                            <span className="t12 muted">실시간 WebRTC 음성·화상 연결</span>
+                            <span className="t12 muted">음성·화상 연결 상태</span>
                             <button
                               type="button"
                               className="dc-btn dc-btn--ghost tf-call-engine__toggle"

@@ -135,6 +135,7 @@ export default function Contributions() {
   const [values, setValues] = useState<Record<number, string>>({});
   const [reasons, setReasons] = useState<Record<number, string>>({});
   const [restored, setRestored] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const confirm = useConfirmFinals(projectId);
 
   /* ⚠️ **나간 사람은 `people` 에 없습니다** (결함 222). 그 사람의 기록은
@@ -148,8 +149,25 @@ export default function Contributions() {
     [everyone],
   );
 
+  // FE-007: 퇴역한 GitHub·코드 사유를 팀원 카드와 팀 경고 양쪽에서 일괄 제거한다.
+  const cleanedTeam = useMemo(() => {
+    if (!score.data) return undefined;
+    return {
+      ...score.data,
+      skipped_categories: (score.data.skipped_categories ?? []).filter((c) => c !== 'code'),
+    };
+  }, [score.data]);
+
   const members = useMemo(
-    () => (score.data ? orderForDisplay(score.data.members, everyone) : []),
+    () =>
+      score.data
+        ? orderForDisplay(score.data.members, everyone).map((mem) => ({
+            ...mem,
+            confidence_reasons: mem.confidence_reasons.filter(
+              (r) => !r.includes('GitHub') && !r.includes('코드'),
+            ),
+          }))
+        : [],
     [score.data, everyone],
   );
   const spans = useMemo(() => uncertaintySpans(members), [members]);
@@ -159,6 +177,7 @@ export default function Contributions() {
     setValues({});
     setReasons({});
     setRestored(false);
+    setDirty(false);
   }, [projectId]);
 
   const systemValues = useMemo(
@@ -175,7 +194,7 @@ export default function Contributions() {
   // 이미 확정한 값이 있으면 시스템 값으로 확정한 칸도 그대로 복원해 새로고침 후
   // "3칸 남음"으로 보이지 않게 합니다.
   useEffect(() => {
-    if (restored || !score.data || !finals.data || finals.data.finals.length === 0) return;
+    if (restored || dirty || !score.data || !finals.data || finals.data.finals.length === 0) return;
     const restore = adjustmentsToRestore(finals.data.finals, unmeasured);
     const v: Record<number, string> = {};
     const r: Record<number, string> = {};
@@ -194,7 +213,7 @@ export default function Contributions() {
     setValues(v);
     setReasons(r);
     setRestored(true);
-  }, [restored, score.data, finals.data, unmeasured]);
+  }, [restored, dirty, score.data, finals.data, unmeasured]);
 
   const drafts: Draft[] = members.map((m) => {
     const raw = values[m.user_id] ?? '';
@@ -324,20 +343,13 @@ export default function Contributions() {
     );
   }
 
-  const rawTeam = score.data;
+  const team = cleanedTeam!;
   const memberOrder = new Map(members.map((m, idx) => [m.user_id, idx]));
   const orderedFinals = finals.data
     ? [...finals.data.finals].sort(
         (a, b) => (memberOrder.get(a.user_id) ?? Number.MAX_SAFE_INTEGER) - (memberOrder.get(b.user_id) ?? Number.MAX_SAFE_INTEGER),
       )
     : [];
-  const team = {
-    ...rawTeam,
-    members: rawTeam.members.map((mem) => ({
-      ...mem,
-      confidence_reasons: mem.confidence_reasons.filter((r) => !r.includes('GitHub')),
-    })),
-  };
   // ⚠️ **나간 사람 이름도 찾을 수 있어야** 합니다 — 「측정 불가」 줄이
   //    그 사람을 부를 수 있습니다 (결함 222).
   const warnings = teamWarnings(team, everyone);
@@ -547,8 +559,8 @@ export default function Contributions() {
               {members.map((member) => {
                 const name = nameOf(member.user_id, people, formerPeople);
                 const measured = !nothingMeasured(member);
-                const system = systemLabel(systemValues.get(member.user_id), measured);
                 const rangeText = describeRange(member);
+                const systemHint = systemLabel(systemValues.get(member.user_id), measured);
                 return (
                   <label className="confirmbar__person" key={member.user_id}>
                     <span className="t13">{name}</span>
@@ -560,12 +572,13 @@ export default function Contributions() {
                         inputMode="decimal"
                         readOnly={confirmBlock === 'not-allowed'}
                         aria-readonly={confirmBlock === 'not-allowed' || undefined}
-                        placeholder={measured ? '값 입력' : '직접 입력'}
-                        aria-label={`${name} 확정값 (%) — 참고 구간 ${rangeText} (중간값 ${system})`}
+                        placeholder={measured ? systemHint : '직접 입력'}
+                        aria-label={`${name} 확정값 (%) — 참고 구간 ${rangeText}`}
                         value={values[member.user_id] ?? ''}
                         onChange={(e) => {
                           if (confirmBlock === 'not-allowed') return;
                           if (confirm.isSuccess || confirm.isError) confirm.reset();
+                          setDirty(true);
                           setValues((prev) => ({ ...prev, [member.user_id]: e.target.value }));
                         }}
                       />
@@ -595,8 +608,7 @@ export default function Contributions() {
                     <button
                       type="button"
                       className="btn btn--ghost btn--sm"
-                      style={{ fontSize: '11px', padding: '2px 8px', minHeight: '28px' }}
-                      title="각 팀원 칸에 참고 구간 중간값을 참고용으로 채워 넣습니다 (저장은 직접 확정 버튼을 눌러야 합니다)"
+                      title="각 팀원 칸에 참고 구간 기준값을 참고용으로 채워 넣습니다 (저장은 직접 확정 버튼을 눌러야 합니다)"
                       onClick={async () => {
                         const hasManual = Object.values(values).some((v) => v.trim() !== '');
                         if (hasManual) {
@@ -616,6 +628,7 @@ export default function Contributions() {
                             next[m.user_id] = sys.toFixed(1);
                           }
                         }
+                        setDirty(true);
                         setValues((prev) => ({ ...prev, ...next }));
                       }}
                     >
@@ -659,6 +672,7 @@ export default function Contributions() {
                         value={reasons[d.user_id] ?? ''}
                         onChange={(e) => {
                           if (confirmBlock === 'not-allowed') return;
+                          setDirty(true);
                           setReasons((prev) => ({ ...prev, [d.user_id]: e.target.value }));
                         }}
                       />
@@ -683,7 +697,9 @@ export default function Contributions() {
               })}</Problem>
             )}
             {confirmBlock !== 'not-allowed' && !allFilled && members.length > 0 && (
-              <Problem id="confirm-unfilled" tone="incomplete">{unfilled}칸 남음</Problem>
+              <span id="confirm-unfilled" className="visually-hidden">
+                {unfilled}명의 확정값이 아직 입력되지 않았습니다.
+              </span>
             )}
             {/* ⚠️ **꼬리를 여기 붙이지 마십시오.** 여기에 「— 사유 없는
                 조정은 …」 이 박혀 있었고, 문제가 하나뿐인 동안은 읽혔습니다.
