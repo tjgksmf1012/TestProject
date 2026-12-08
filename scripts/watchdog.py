@@ -423,7 +423,8 @@ def main() -> None:
     if not args.no_ai_hub:
         print(" * 공유 GPU AI 허브      : http://127.0.0.1:8830/health")
     if args.with_showcase:
-        print(f" * 독립 AI Showcase      : {C_BOLD}http://127.0.0.1:8820{C_RESET}")
+        print(f" * AI Showcase (외부)    : {C_BOLD}https://demo.teamflow-ai.stream{C_RESET}")
+        print(f" * AI Showcase (로컬)    : {C_BOLD}http://127.0.0.1:8820{C_RESET}")
     print(" * 상태 정책             : 지수 백오프 + 헬스체크 자동 복구")
     print(f"{C_GRAY}종료하려면 Ctrl+C 를 누르세요.{C_RESET}\n")
 

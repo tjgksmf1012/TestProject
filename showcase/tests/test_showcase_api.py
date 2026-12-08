@@ -311,10 +311,15 @@ def test_showcase_config_and_exhibition_session_reset(
         "/api/showcase/config"
     ).json()
     assert cfg_local["teamflow_app_url"] == "http://127.0.0.1:8811/app/"
-    cfg_pub = TestClient(showcase_app, base_url="https://demo.teamflow-ai.stream").get(
-        "/api/showcase/config"
-    ).json()
-    assert cfg_pub["teamflow_app_url"] == "https://teamflow-ai.stream/app/"
+    cfg_pub_res = TestClient(showcase_app, base_url="http://127.0.0.1:8820").get(
+        "/api/showcase/config",
+        headers={
+            "Host": "demo.teamflow-ai.stream",
+            "X-Forwarded-Proto": "https",
+        },
+    )
+    assert cfg_pub_res.json()["teamflow_app_url"] == "https://teamflow-ai.stream/app/"
+    assert "Secure" in cfg_pub_res.headers.get("set-cookie", "")
 
     monkeypatch.setenv("SHOWCASE_KIOSK_DEFAULT", "0")
     monkeypatch.setenv("SHOWCASE_IDLE_TIMEOUT_SEC", "45")

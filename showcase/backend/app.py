@@ -118,6 +118,26 @@ def _verify_session_cookie(raw: str | None) -> str | None:
     return sid
 
 
+def _is_https_request(request: Request) -> bool:
+    if request.url.scheme == "https":
+        return True
+    forwarded = request.headers.get("x-forwarded-proto", "")
+    return forwarded.split(",")[0].strip().lower() == "https"
+
+
+def _effective_request_hostname(request: Request) -> str:
+    raw_host = (
+        request.headers.get("x-forwarded-host")
+        or request.headers.get("host")
+        or request.url.hostname
+        or ""
+    )
+    first = raw_host.split(",")[0].strip().lower()
+    if first.startswith("["):
+        return first.split("]", 1)[0].lstrip("[")
+    return first.split(":", 1)[0]
+
+
 def _resolve_session_id(request: Request, response: Response) -> str:
     """서명된 HttpOnly 쿠키에서 세션 ID 를 검증·발급한다 (QA-P1-06)."""
     verified = _verify_session_cookie(request.cookies.get(SESSION_COOKIE_NAME))
@@ -129,7 +149,7 @@ def _resolve_session_id(request: Request, response: Response) -> str:
         value=_sign_session_id(sid),
         httponly=True,
         samesite="lax",
-        secure=(request.url.scheme == "https"),
+        secure=_is_https_request(request),
         path="/",
         max_age=7 * 24 * 3600,
     )
@@ -459,7 +479,7 @@ async def showcase_config(request: Request, response: Response) -> dict[str, Any
         idle_countdown = 15
     # P2-06: 로컬 접속(127.0.0.1/localhost) 시 로컬 본체 앱(:8811) 우선, 외부 접속 시 퍼블릭 URL
     configured_public = os.environ.get("TEAMFLOW_PUBLIC_URL", "").strip()
-    is_local_host = (request.url.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
+    is_local_host = _effective_request_hostname(request) in {"127.0.0.1", "localhost", "::1"}
     if configured_public:
         teamflow_app_url = configured_public
     elif is_local_host:
@@ -484,7 +504,7 @@ async def showcase_session_reset(request: Request, response: Response) -> dict[s
         value=_sign_session_id(sid),
         httponly=True,
         samesite="lax",
-        secure=(request.url.scheme == "https"),
+        secure=_is_https_request(request),
         path="/",
         max_age=7 * 24 * 3600,
     )
